@@ -13,9 +13,15 @@ import dev.skyblock.platform.sdk.Vertex3D
 import dev.skyblock.platform.sdk.WorldRenderContext3D
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.client.renderer.SubmitNodeCollector
+import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives
+import net.minecraft.client.renderer.state.level.CameraRenderState
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.gizmos.TextGizmo
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.phys.Vec3
+import org.joml.Vector3f
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -193,6 +199,7 @@ sealed interface WorldDrawCommand {
     data class OutlineBox(val min: Vec3d, val max: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
     data class Line(val start: Vec3d, val end: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
     data class Circle(val center: Vec3d, val radius: Double, val argb: Int, val thickness: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class BillboardedCircle(val center: Vec3d, val radius: Double, val argb: Int, val thickness: Float, val throughWall: Boolean) : WorldDrawCommand
     data class Tracer(val target: Vec3d, val argb: Int, val lineWidth: Float) : WorldDrawCommand
     data class Beacon(val pos: BlockPos3i, val argb: Int, val height: Double, val throughWall: Boolean) : WorldDrawCommand
     data class FloatingText(val pos: Vec3d, val text: String, val argb: Int, val scale: Float, val throughWall: Boolean) : WorldDrawCommand
@@ -228,6 +235,16 @@ class FabricWorldRenderContext3D(
 
     override fun drawCircle(center: Vec3d, radius: Double, argb: Int, thickness: Float, throughWall: Boolean) {
         commands.add(WorldDrawCommand.Circle(center, radius, argb, thickness, throughWall))
+    }
+
+    override fun drawBillboardedCircle(
+        center: Vec3d,
+        radius: Double,
+        argb: Int,
+        thickness: Float,
+        throughWall: Boolean,
+    ) {
+        commands.add(WorldDrawCommand.BillboardedCircle(center, radius, argb, thickness, throughWall))
     }
 
     override fun drawTracer(target: Vec3d, argb: Int, lineWidth: Float) {
@@ -266,5 +283,184 @@ class FabricWorldRenderContext3D(
 
     fun releaseAllGpuResources() {
         allocatedResources.toList().forEach { it.dispose() }
+    }
+
+    /**
+     * Submits all queued 3D draw commands into Minecraft 26.3's [SubmitNodeCollector]
+     * using [DrawableGizmoPrimitives], split between depth-tested and always-on-top groups.
+     */
+    fun flushTo(collector: SubmitNodeCollector, cameraState: CameraRenderState) {
+        if (commands.isEmpty()) return
+        val depthTested = DrawableGizmoPrimitives()
+        val throughWall = DrawableGizmoPrimitives()
+
+        for (cmd in commands) {
+            when (cmd) {
+                is WorldDrawCommand.Box -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    addFilledBox(target, cmd.min, cmd.max, cmd.argb)
+                }
+                is WorldDrawCommand.OutlineBox -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    addOutlineBox(target, cmd.min, cmd.max, cmd.argb, cmd.lineWidth)
+                }
+                is WorldDrawCommand.Line -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    target.addLine(cmd.start.toMc(), cmd.end.toMc(), cmd.argb, cmd.lineWidth)
+                }
+                is WorldDrawCommand.Circle -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    addHorizontalCircle(target, cmd.center, cmd.radius, cmd.argb, cmd.thickness)
+                }
+                is WorldDrawCommand.BillboardedCircle -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    addBillboardedCircle(target, cmd.center, cmd.radius, cmd.argb, cmd.thickness, cameraState)
+                }
+                is WorldDrawCommand.Tracer -> {
+                    val cam = cameraState.pos
+                    val start = Vec3(cam.x, cam.y, cam.z)
+                    throughWall.addLine(start, cmd.target.toMc(), cmd.argb, cmd.lineWidth)
+                }
+                is WorldDrawCommand.Beacon -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    val min = Vec3d(cmd.pos.x + 0.35, cmd.pos.y.toDouble(), cmd.pos.z + 0.35)
+                    val max = Vec3d(cmd.pos.x + 0.65, cmd.pos.y + cmd.height, cmd.pos.z + 0.65)
+                    addFilledBox(target, min, max, cmd.argb)
+                }
+                is WorldDrawCommand.FloatingText -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    val style = TextGizmo.Style.forColorAndCentered(cmd.argb).withScale(cmd.scale.coerceAtLeast(0.1f))
+                    target.addText(cmd.pos.toMc(), cmd.text, style)
+                }
+                is WorldDrawCommand.Mesh -> {
+                    val target = if (cmd.throughWall) throughWall else depthTested
+                    val verts = cmd.vertices
+                    when (cmd.shader) {
+                        ShaderKind.LINES -> {
+                            var i = 0
+                            while (i + 1 < verts.size) {
+                                val a = verts[i]
+                                val b = verts[i + 1]
+                                target.addLine(Vec3(a.x, a.y, a.z), Vec3(b.x, b.y, b.z), a.argb, 2f)
+                                i += 2
+                            }
+                        }
+                        ShaderKind.SOLID_COLOR, ShaderKind.BEACON_BEAM, ShaderKind.TEXT_BILLBOARD -> {
+                            var i = 0
+                            while (i + 3 < verts.size) {
+                                val a = verts[i]
+                                val b = verts[i + 1]
+                                val c = verts[i + 2]
+                                val d = verts[i + 3]
+                                target.addQuad(
+                                    Vec3(a.x, a.y, a.z),
+                                    Vec3(b.x, b.y, b.z),
+                                    Vec3(c.x, c.y, c.z),
+                                    Vec3(d.x, d.y, d.z),
+                                    a.argb,
+                                )
+                                i += 4
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!depthTested.isEmpty) {
+            depthTested.submit(collector, cameraState, false)
+        }
+        if (!throughWall.isEmpty) {
+            throughWall.submit(collector, cameraState, true)
+        }
+    }
+
+    private fun Vec3d.toMc(): Vec3 = Vec3(x, y, z)
+
+    private fun addFilledBox(target: DrawableGizmoPrimitives, min: Vec3d, max: Vec3d, argb: Int) {
+        val x0 = min.x; val y0 = min.y; val z0 = min.z
+        val x1 = max.x; val y1 = max.y; val z1 = max.z
+        val p000 = Vec3(x0, y0, z0); val p100 = Vec3(x1, y0, z0)
+        val p110 = Vec3(x1, y1, z0); val p010 = Vec3(x0, y1, z0)
+        val p001 = Vec3(x0, y0, z1); val p101 = Vec3(x1, y0, z1)
+        val p111 = Vec3(x1, y1, z1); val p011 = Vec3(x0, y1, z1)
+        target.addQuad(p000, p010, p110, p100, argb) // -Z
+        target.addQuad(p101, p111, p011, p001, argb) // +Z
+        target.addQuad(p001, p011, p010, p000, argb) // -X
+        target.addQuad(p100, p110, p111, p101, argb) // +X
+        target.addQuad(p001, p000, p100, p101, argb) // -Y
+        target.addQuad(p010, p011, p111, p110, argb) // +Y
+    }
+
+    private fun addOutlineBox(target: DrawableGizmoPrimitives, min: Vec3d, max: Vec3d, argb: Int, lineWidth: Float) {
+        val x0 = min.x; val y0 = min.y; val z0 = min.z
+        val x1 = max.x; val y1 = max.y; val z1 = max.z
+        val p000 = Vec3(x0, y0, z0); val p100 = Vec3(x1, y0, z0)
+        val p110 = Vec3(x1, y1, z0); val p010 = Vec3(x0, y1, z0)
+        val p001 = Vec3(x0, y0, z1); val p101 = Vec3(x1, y0, z1)
+        val p111 = Vec3(x1, y1, z1); val p011 = Vec3(x0, y1, z1)
+        // bottom
+        target.addLine(p000, p100, argb, lineWidth)
+        target.addLine(p100, p101, argb, lineWidth)
+        target.addLine(p101, p001, argb, lineWidth)
+        target.addLine(p001, p000, argb, lineWidth)
+        // top
+        target.addLine(p010, p110, argb, lineWidth)
+        target.addLine(p110, p111, argb, lineWidth)
+        target.addLine(p111, p011, argb, lineWidth)
+        target.addLine(p011, p010, argb, lineWidth)
+        // verticals
+        target.addLine(p000, p010, argb, lineWidth)
+        target.addLine(p100, p110, argb, lineWidth)
+        target.addLine(p101, p111, argb, lineWidth)
+        target.addLine(p001, p011, argb, lineWidth)
+    }
+
+    private fun addHorizontalCircle(target: DrawableGizmoPrimitives, center: Vec3d, radius: Double, argb: Int, thickness: Float) {
+        val segments = 24
+        for (i in 0 until segments) {
+            val a1 = i * 2.0 * Math.PI / segments
+            val a2 = (i + 1) * 2.0 * Math.PI / segments
+            target.addLine(
+                Vec3(center.x + cos(a1) * radius, center.y, center.z + sin(a1) * radius),
+                Vec3(center.x + cos(a2) * radius, center.y, center.z + sin(a2) * radius),
+                argb,
+                thickness,
+            )
+        }
+    }
+
+    private fun addBillboardedCircle(
+        target: DrawableGizmoPrimitives,
+        center: Vec3d,
+        radius: Double,
+        argb: Int,
+        thickness: Float,
+        cameraState: CameraRenderState,
+    ) {
+        val orientation = cameraState.orientation
+        val right = Vector3f(1f, 0f, 0f).rotate(orientation)
+        val up = Vector3f(0f, 1f, 0f).rotate(orientation)
+        val segments = 24
+        for (i in 0 until segments) {
+            val a1 = i * 2.0 * Math.PI / segments
+            val a2 = (i + 1) * 2.0 * Math.PI / segments
+            val c1 = cos(a1) * radius; val s1 = sin(a1) * radius
+            val c2 = cos(a2) * radius; val s2 = sin(a2) * radius
+            target.addLine(
+                Vec3(
+                    center.x + right.x * c1 + up.x * s1,
+                    center.y + right.y * c1 + up.y * s1,
+                    center.z + right.z * c1 + up.z * s1,
+                ),
+                Vec3(
+                    center.x + right.x * c2 + up.x * s2,
+                    center.y + right.y * c2 + up.y * s2,
+                    center.z + right.z * c2 + up.z * s2,
+                ),
+                argb,
+                thickness,
+            )
+        }
     }
 }

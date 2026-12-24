@@ -1,12 +1,17 @@
 package dev.skyblock.platform.fabric.adapter
 
 import dev.skyblock.platform.fabric.SkyblockPlatformMod
+import dev.skyblock.platform.fabric.mixin.BossHealthOverlayAccessor
+import dev.skyblock.platform.fabric.mixin.PlayerTabOverlayAccessor
 import dev.skyblock.platform.sdk.BlockPos3i
+import dev.skyblock.platform.sdk.BlockStateSnapshot
 import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSnapshot
 import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.HypixelLocation
+import dev.skyblock.platform.sdk.MapDataSnapshot
+import dev.skyblock.platform.sdk.MapDecorationSnapshot
 import dev.skyblock.platform.sdk.PartyInfo
 import dev.skyblock.platform.sdk.PartyMember
 import dev.skyblock.platform.sdk.PartyRole
@@ -26,16 +31,34 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.nbt.ByteTag
+import net.minecraft.nbt.DoubleTag
+import net.minecraft.nbt.FloatTag
+import net.minecraft.nbt.IntTag
+import net.minecraft.nbt.LongTag
+import net.minecraft.nbt.ShortTag
+import net.minecraft.nbt.StringTag
+import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.Style
+import net.minecraft.world.entity.AgeableMob
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.boss.wither.WitherBoss
+import net.minecraft.world.entity.decoration.ItemFrame
+import net.minecraft.world.entity.monster.zombie.Zombie
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.level.block.entity.SkullBlockEntity
+import net.minecraft.world.level.saveddata.maps.MapId
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.scores.DisplaySlot
 import net.minecraft.world.scores.PlayerTeam
+import java.util.Optional
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -48,6 +71,24 @@ object FabricSkyblockStateParser {
     private val latestParty = AtomicReference(PartyInfo())
     private val latestActionBar = AtomicReference("")
     private val floorRegex = Regex("The Catacombs \\(([EMF]\\d?|E)\\)")
+    private val colorToCode: Map<Int, Char> = mapOf(
+        0x000000 to '0',
+        0x0000AA to '1',
+        0x00AA00 to '2',
+        0x00AAAA to '3',
+        0xAA0000 to '4',
+        0xAA00AA to '5',
+        0xFFAA00 to '6',
+        0xAAAAAA to '7',
+        0x555555 to '8',
+        0x5555FF to '9',
+        0x55FF55 to 'a',
+        0x55FFFF to 'b',
+        0xFF5555 to 'c',
+        0xFF55FF to 'd',
+        0xFFFF55 to 'e',
+        0xFFFFFF to 'f',
+    )
 
     fun updateActionBar(text: String) {
         latestActionBar.set(text)
@@ -109,7 +150,7 @@ object FabricSkyblockStateParser {
         }
 
         val world = if (level != null && player != null) {
-            val entities = level.entitiesForRendering().take(128).map { parseEntity(it) }
+            val entities = level.entitiesForRendering().take(512).map { parseEntity(it) }
             WorldSnapshot(
                 playerPosition = Vec3d(player.x, player.y, player.z),
                 playerYaw = player.yRot,
@@ -151,6 +192,8 @@ object FabricSkyblockStateParser {
                 fps = mc.fps,
                 pingMs = ping,
                 actionBarText = latestActionBar.get(),
+                isInWater = player.isInWater,
+                serverAddress = mc.currentServer?.ip ?: "",
             )
         } else {
             PlayerSnapshot()
@@ -173,7 +216,7 @@ object FabricSkyblockStateParser {
             party = latestParty.get(),
             scoreboard = scoreboard,
             tablist = tablist,
-            bossBars = emptyList<BossBarSnapshot>(),
+            bossBars = extractBossBars(mc),
             openContainer = openContainer,
             inventory = inventory,
             world = world,
@@ -208,6 +251,12 @@ object FabricSkyblockStateParser {
                 else if (!customNameStr.isNullOrEmpty()) customNameStr
                 else e.type.description.string,
             )
+            val vel = e.deltaMovement
+            val isBaby = (e as? AgeableMob)?.isBaby == true || (e as? Zombie)?.isBaby == true
+            val isSleeping = living?.isSleeping == true
+            val itemFrame = e as? ItemFrame
+            val wither = e as? WitherBoss
+            val headItem = living?.let { parseItemOrNull(it.getItemBySlot(EquipmentSlot.HEAD)) }
             EntitySnapshot(
                 entityId = e.id,
                 uuid = e.stringUUID,
@@ -223,6 +272,19 @@ object FabricSkyblockStateParser {
                 isInvisible = e.isInvisible,
                 isAlive = e.isAlive,
                 heldItem = living?.let { parseItemOrNull(it.mainHandItem) },
+                yaw = e.yRot,
+                pitch = e.xRot,
+                velocity = Vec3d(vel.x, vel.y, vel.z),
+                isBaby = isBaby,
+                isSleeping = isSleeping,
+                uuidVersion = e.uuid.version(),
+                headItem = headItem,
+                itemFrameItem = itemFrame?.let { parseItemOrNull(it.item) },
+                itemFrameRotation = itemFrame?.rotation ?: 0,
+                itemFrameFacing = itemFrame?.direction?.serializedName,
+                witherInvulnerableTicks = wither?.invulnerableTicks ?: 0,
+                gameProfileName = playerName,
+                bbHeight = e.bbHeight,
             )
         }
     }
@@ -231,6 +293,114 @@ object FabricSkyblockStateParser {
         val level = mc.level ?: return null
         val state = level.getBlockState(BlockPos(pos.x, pos.y, pos.z))
         return BuiltInRegistries.BLOCK.getKey(state.block).toString()
+    }
+
+    fun isChunkLoaded(mc: Minecraft, blockX: Int, blockZ: Int): Boolean {
+        val level = mc.level ?: return false
+        return level.chunkSource.hasChunk(blockX shr 4, blockZ shr 4)
+    }
+
+    fun lookupLiveBlockState(mc: Minecraft, pos: BlockPos3i): BlockStateSnapshot? {
+        val level = mc.level ?: return null
+        val state = level.getBlockState(BlockPos(pos.x, pos.y, pos.z))
+        val blockId = BuiltInRegistries.BLOCK.getKey(state.block).toString()
+        val props = linkedMapOf<String, String>()
+        for (prop in state.properties) {
+            @Suppress("UNCHECKED_CAST")
+            val typed = prop as net.minecraft.world.level.block.state.properties.Property<Comparable<Any>>
+            val value = state.getValue(typed)
+            props[prop.name] = typed.getName(value)
+        }
+        return BlockStateSnapshot(
+            blockId = blockId,
+            isAir = state.isAir,
+            isSolid = state.isSolidRender,
+            isFluid = !state.fluidState.isEmpty,
+            properties = props,
+        )
+    }
+
+    fun highestNonAirY(
+        mc: Minecraft,
+        x: Int,
+        z: Int,
+        maxY: Int,
+        minY: Int,
+        ignoreBlockIds: Set<String>,
+    ): Int {
+        val level = mc.level ?: return minY
+        if (!level.chunkSource.hasChunk(x shr 4, z shr 4)) return minY
+        val mp = BlockPos.MutableBlockPos()
+        for (y in maxY downTo minY) {
+            mp.set(x, y, z)
+            val state = level.getBlockState(mp)
+            if (state.isAir) continue
+            if (ignoreBlockIds.isNotEmpty()) {
+                val id = BuiltInRegistries.BLOCK.getKey(state.block).toString()
+                if (id in ignoreBlockIds) continue
+            }
+            return y
+        }
+        return minY
+    }
+
+    fun columnBlockIds(mc: Minecraft, x: Int, z: Int, minY: Int, maxY: Int): List<String> {
+        val level = mc.level ?: return emptyList()
+        if (maxY < minY || !level.chunkSource.hasChunk(x shr 4, z shr 4)) return emptyList()
+        val out = ArrayList<String>(maxY - minY + 1)
+        val mp = BlockPos.MutableBlockPos()
+        for (y in minY..maxY) {
+            mp.set(x, y, z)
+            val state = level.getBlockState(mp)
+            out.add(BuiltInRegistries.BLOCK.getKey(state.block).toString())
+        }
+        return out
+    }
+
+    fun skullOwnerUuidAt(mc: Minecraft, pos: BlockPos3i): String? {
+        val level = mc.level ?: return null
+        val be = level.getBlockEntity(BlockPos(pos.x, pos.y, pos.z)) as? SkullBlockEntity ?: return null
+        return be.ownerProfile?.partialProfile()?.id()?.toString()
+    }
+
+    fun snapshotMapData(mapId: Int, saved: MapItemSavedData): MapDataSnapshot {
+        val decos = saved.decorations.mapIndexed { idx, d ->
+            val typeId = d.type().unwrapKey().map { it.identifier().toString() }.orElse("")
+            val key = d.name().map { it.string }.orElse("deco-$idx")
+            MapDecorationSnapshot(
+                key = key,
+                typeId = typeId,
+                x = d.x(),
+                y = d.y(),
+                rotation = d.rot(),
+            )
+        }
+        return MapDataSnapshot(
+            mapId = mapId,
+            colors = saved.colors.copyOf(),
+            decorations = decos,
+        )
+    }
+
+    fun mapData(mc: Minecraft, mapId: Int): MapDataSnapshot? {
+        val level = mc.level ?: return null
+        val saved = level.getMapData(MapId(mapId)) ?: return null
+        return snapshotMapData(mapId, saved)
+    }
+
+    fun hotbarMapData(mc: Minecraft, slotIndex: Int): MapDataSnapshot? {
+        val player = mc.player ?: return null
+        if (slotIndex !in 0..8) return null
+        val stack = player.inventory.getItem(slotIndex)
+        if (stack.isEmpty) return null
+        val id = stack.get(DataComponents.MAP_ID)?.id() ?: return null
+        return mapData(mc, id)
+    }
+
+    fun entitiesInBox(mc: Minecraft, min: Vec3d, max: Vec3d): List<EntitySnapshot> {
+        val level = mc.level ?: return emptyList()
+        val box = AABB(min.x, min.y, min.z, max.x, max.y, max.z)
+        return level.getEntities(null, box) { true }.map { parseEntity(it) }
     }
 
     fun raycastLiveBlock(mc: Minecraft, maxDistance: Double, includeFluids: Boolean): BlockPos3i? {
@@ -254,7 +424,16 @@ object FabricSkyblockStateParser {
         return null
     }
 
-    fun parseContainer(title: String, menu: AbstractContainerMenu): ContainerSnapshot {
+    @JvmOverloads
+    fun parseContainer(
+        title: String,
+        menu: AbstractContainerMenu,
+        hoveredSlotIndex: Int? = null,
+        leftPos: Int = 0,
+        topPos: Int = 0,
+        imageWidth: Int = 176,
+        imageHeight: Int = 166,
+    ): ContainerSnapshot {
         val slots = menu.slots.map { s ->
             ContainerSlot(index = s.index, item = parseItemOrNull(s.item))
         }
@@ -262,6 +441,11 @@ object FabricSkyblockStateParser {
             title = title,
             containerType = menu::class.java.simpleName,
             slots = slots,
+            hoveredSlotIndex = hoveredSlotIndex,
+            leftPos = leftPos,
+            topPos = topPos,
+            imageWidth = imageWidth,
+            imageHeight = imageHeight,
         )
     }
 
@@ -270,8 +454,12 @@ object FabricSkyblockStateParser {
 
     fun parseItem(stack: ItemStack): SkyblockItem {
         val mcId = BuiltInRegistries.ITEM.getKey(stack.item).toString()
-        val displayName = stack.hoverName.string
-        val loreLines = stack.get(DataComponents.LORE)?.lines()?.map { it.string }.orEmpty()
+        val hoverName = stack.hoverName
+        val displayName = hoverName.string
+        val formattedName = toLegacyFormattedString(hoverName)
+        val loreComponents = stack.get(DataComponents.LORE)?.lines().orEmpty()
+        val loreLines = loreComponents.map { it.string }
+        val formattedLoreLines = loreComponents.map { toLegacyFormattedString(it) }
 
         val customDataTag = stack.get(DataComponents.CUSTOM_DATA)?.copyTag()
         val extra = if (customDataTag != null && customDataTag.contains("ExtraAttributes")) {
@@ -297,12 +485,30 @@ object FabricSkyblockStateParser {
         val flatCustomData = linkedMapOf<String, String>()
         if (extra != null) {
             for (k in extra.keySet()) {
-                val s = extra.getStringOr(k, "")
-                if (s.isNotEmpty()) flatCustomData[k] = s
+                when (val tag = extra.get(k)) {
+                    is StringTag -> if (tag.value().isNotEmpty()) flatCustomData[k] = tag.value()
+                    is IntTag -> flatCustomData[k] = tag.intValue().toString()
+                    is ByteTag -> flatCustomData[k] = tag.byteValue().toString()
+                    is ShortTag -> flatCustomData[k] = tag.shortValue().toString()
+                    is LongTag -> flatCustomData[k] = tag.longValue().toString()
+                    is FloatTag -> flatCustomData[k] = tag.floatValue().toString()
+                    is DoubleTag -> flatCustomData[k] = tag.doubleValue().toString()
+                    else -> Unit
+                }
+            }
+            extra.getList("ability_scroll").ifPresent { list ->
+                val scrolls = mutableListOf<String>()
+                for (i in 0 until list.size) {
+                    list.getString(i).ifPresent { if (it.isNotEmpty()) scrolls.add(it) }
+                }
+                if (scrolls.isNotEmpty()) flatCustomData["ability_scroll"] = scrolls.joinToString(",")
             }
         }
 
-        val profileOwner = stack.get(DataComponents.PROFILE)?.name()?.orElse(null)
+        val profile = stack.get(DataComponents.PROFILE)
+        val profileOwner = profile?.name()?.orElse(null)
+        val skullTexture = profile?.partialProfile()?.properties()?.get("textures")?.firstOrNull()?.value()
+        val mapId = stack.get(DataComponents.MAP_ID)?.id()
 
         return SkyblockItem(
             minecraftId = mcId,
@@ -317,11 +523,69 @@ object FabricSkyblockStateParser {
             rarity = parseRarityFromLore(loreLines),
             loreLines = loreLines,
             customData = flatCustomData,
-            formattedName = displayName,
-            formattedLoreLines = loreLines,
+            formattedName = formattedName,
+            formattedLoreLines = formattedLoreLines,
             skullOwner = profileOwner,
+            skullTexture = skullTexture,
             isGlinting = stack.hasFoil(),
+            mapId = mapId,
         )
+    }
+
+    fun toLegacyFormattedString(component: Component): String {
+        val sb = StringBuilder()
+        var lastColor: Char? = null
+        var lastBold = false
+        var lastItalic = false
+        var lastUnderlined = false
+        var lastStrikethrough = false
+        var lastObfuscated = false
+
+        component.visit({ style, content ->
+            if (content.isNotEmpty()) {
+                val colorCode = style.color?.value?.let { colorToCode[it] }
+                val bold = style.isBold
+                val italic = style.isItalic
+                val underlined = style.isUnderlined
+                val strikethrough = style.isStrikethrough
+                val obfuscated = style.isObfuscated
+
+                val resetNeeded =
+                    (lastBold && !bold) ||
+                        (lastItalic && !italic) ||
+                        (lastUnderlined && !underlined) ||
+                        (lastStrikethrough && !strikethrough) ||
+                        (lastObfuscated && !obfuscated) ||
+                        (lastColor != null && colorCode == null)
+
+                if (resetNeeded) {
+                    sb.append("§r")
+                    lastColor = null
+                    lastBold = false
+                    lastItalic = false
+                    lastUnderlined = false
+                    lastStrikethrough = false
+                    lastObfuscated = false
+                }
+                if (colorCode != null && colorCode != lastColor) {
+                    sb.append('§').append(colorCode)
+                    lastColor = colorCode
+                    lastBold = false
+                    lastItalic = false
+                    lastUnderlined = false
+                    lastStrikethrough = false
+                    lastObfuscated = false
+                }
+                if (bold && !lastBold) { sb.append("§l"); lastBold = true }
+                if (italic && !lastItalic) { sb.append("§o"); lastItalic = true }
+                if (underlined && !lastUnderlined) { sb.append("§n"); lastUnderlined = true }
+                if (strikethrough && !lastStrikethrough) { sb.append("§m"); lastStrikethrough = true }
+                if (obfuscated && !lastObfuscated) { sb.append("§k"); lastObfuscated = true }
+                sb.append(content)
+            }
+            Optional.empty<Unit>()
+        }, Style.EMPTY)
+        return sb.toString()
     }
 
     fun parseRarityFromLore(loreLines: List<String>): SkyblockRarity {
@@ -362,7 +626,23 @@ object FabricSkyblockStateParser {
             val raw = info.tabListDisplayName?.string ?: info.profile.name
             stripFormatting(raw).trim().takeIf { it.isNotEmpty() }
         }
-        return TablistSnapshot(entries = entries)
+        val tabOverlay = mc.gui.hud.tabList as? PlayerTabOverlayAccessor
+        val header = tabOverlay?.`skyblockPlatform$getHeader`()?.let { stripFormatting(it.string) } ?: ""
+        val footer = tabOverlay?.`skyblockPlatform$getFooter`()?.let { stripFormatting(it.string) } ?: ""
+        return TablistSnapshot(header = header, footer = footer, entries = entries)
+    }
+
+    private fun extractBossBars(mc: Minecraft): List<BossBarSnapshot> {
+        val bossOverlay = mc.gui.hud.bossOverlay as? BossHealthOverlayAccessor ?: return emptyList()
+        val events = bossOverlay.`skyblockPlatform$getEvents`()
+        if (events.isEmpty()) return emptyList()
+        return events.entries.map { (id, event) ->
+            BossBarSnapshot(
+                id = id.toString(),
+                title = stripFormatting(event.name.string),
+                progress = event.progress,
+            )
+        }
     }
 
     fun stripFormatting(raw: String): String =

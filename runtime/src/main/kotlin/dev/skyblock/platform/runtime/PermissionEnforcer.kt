@@ -167,6 +167,7 @@ class TieredChatGateway(
     private val safeBurstLimit: Int = 5,
     private val highRiskBurstLimit: Int = 2,
     private val windowMs: Long = 10_000L,
+    private val richLocalSink: (String, String?, String?, String?) -> Unit = { text, _, _, _ -> localSink(text) },
 ) : ChatApi {
 
     private val safeTimestamps = ArrayDeque<Long>()
@@ -174,6 +175,15 @@ class TieredChatGateway(
 
     override fun displayLocalMessage(text: String) {
         localSink(text)
+    }
+
+    override fun displayRichLocalMessage(
+        text: String,
+        hoverText: String?,
+        runCommand: String?,
+        copyText: String?,
+    ) {
+        richLocalSink(text, hoverText, runCommand, copyText)
     }
 
     override fun showTitle(title: String, subtitle: String, fadeInTicks: Int, stayTicks: Int, fadeOutTicks: Int) {
@@ -295,6 +305,21 @@ class TieredChatGateway(
             "/requeue",
             "/downtime",
             "/sacks",
+            "/enderchest",
+            "/ec",
+            "/backpack",
+            "/bp",
+            "/storage",
+            "/pets",
+            "/wardrobe",
+            "/wd",
+            "/eq",
+            "/equipment",
+            "/p",
+            "/party",
+            "/pl",
+            "/chat",
+            "/secrets",
         )
 
         val DESTRUCTIVE_SINGLE_COMMANDS: Set<String> = setOf(

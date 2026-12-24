@@ -5,12 +5,18 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "HudMixin",
+    "ExperienceBarMixin",
+    "ScreenEffectRendererMixin",
     "AbstractContainerScreenMixin",
     "SoundEngineMixin",
     "ClientPacketListenerMixin",
+    "ClientCommonPacketListenerImplMixin",
     "ClientSuggestionProviderMixin",
     "PlayerTabOverlayMixin",
+    "PlayerTabOverlayAccessor",
+    "BossHealthOverlayAccessor",
     "EntityMixin",
+    "EntityRendererMixin",
     "AvatarRendererMixin",
     "LevelChunkMixin"
   ],

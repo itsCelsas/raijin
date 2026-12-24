@@ -8,7 +8,10 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.network.chat.ClickEvent
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.HoverEvent
+import net.minecraft.network.chat.Style
 import net.minecraft.resources.Identifier
 import net.minecraft.sounds.SoundEvent
 
@@ -30,6 +33,12 @@ data class VersionWindowDescriptor(
 interface MinecraftVersionAdapter {
     val versionWindow: VersionWindowDescriptor
     fun displayLocalChat(text: String)
+    fun displayRichLocalChat(
+        text: String,
+        hoverText: String? = null,
+        runCommand: String? = null,
+        copyText: String? = null,
+    ) = displayLocalChat(text)
     fun showTitle(title: String, subtitle: String, fadeInTicks: Int, stayTicks: Int, fadeOutTicks: Int) {}
     fun showActionBar(text: String) {}
     fun playSound(soundId: String, volume: Float, pitch: Float) {}
@@ -51,6 +60,29 @@ class Fabric263VersionAdapter : MinecraftVersionAdapter {
         val mc = Minecraft.getInstance()
         mc.execute {
             mc.player?.sendSystemMessage(Component.literal(text))
+        }
+    }
+
+    override fun displayRichLocalChat(
+        text: String,
+        hoverText: String?,
+        runCommand: String?,
+        copyText: String?,
+    ) {
+        val mc = Minecraft.getInstance()
+        var style = Style.EMPTY
+        if (!hoverText.isNullOrEmpty()) {
+            style = style.withHoverEvent(HoverEvent.ShowText(Component.literal(hoverText)))
+        }
+        if (!runCommand.isNullOrEmpty()) {
+            val normalized = if (runCommand.startsWith("/")) runCommand else "/$runCommand"
+            style = style.withClickEvent(ClickEvent.RunCommand(normalized))
+        } else if (!copyText.isNullOrEmpty()) {
+            style = style.withClickEvent(ClickEvent.CopyToClipboard(copyText))
+        }
+        val component = Component.literal(text).withStyle(style)
+        mc.execute {
+            mc.player?.sendSystemMessage(component)
         }
     }
 

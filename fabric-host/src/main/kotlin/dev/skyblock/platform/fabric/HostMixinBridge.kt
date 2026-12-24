@@ -6,13 +6,17 @@ import dev.skyblock.platform.sdk.BlockChangeEvent
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ContainerClickDecision
 import dev.skyblock.platform.sdk.ContainerClickEvent
+import dev.skyblock.platform.sdk.ContainerInputResult
+import dev.skyblock.platform.sdk.ContainerScreenRenderResult
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSnapshot
 import dev.skyblock.platform.sdk.EntityRenderOverride
 import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.GuiKeyScrollEvent
+import dev.skyblock.platform.sdk.HudRenderContext2D
 import dev.skyblock.platform.sdk.OutgoingChatEvent
+import dev.skyblock.platform.sdk.ParticleEvent
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
 import dev.skyblock.platform.sdk.SoundInterceptResult
@@ -75,6 +79,7 @@ class HostMixinBridge(
     val commandSuggestionsGate = ReentrancyGate()
     val tabListGate = ReentrancyGate()
     val blockChangeGate = ReentrancyGate()
+    val particleGate = ReentrancyGate()
 
     fun hasEntityRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasEntityRenderHooks() == true
     fun hasContainerLifecycleHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerLifecycleHooks() == true
@@ -82,15 +87,24 @@ class HostMixinBridge(
     fun hasContainerTooltipAppendHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerTooltipAppendHooks() == true
     fun hasContainerSlotOverlayHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerSlotOverlayHooks() == true
     fun hasContainerClickHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerClickHooks() == true
+    fun hasContainerPreRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerPreRenderHooks() == true
+    fun hasContainerInputHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerInputHooks() == true
+    fun hasGuiInputHooks(): Boolean = runtimeProvider()?.hooks?.hasGuiInputHooks() == true
     fun hasScreenRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasScreenRenderHooks() == true
     fun hasSoundHooks(): Boolean = runtimeProvider()?.hooks?.hasSoundHooks() == true
+    fun hasParticleHooks(): Boolean = runtimeProvider()?.hooks?.hasParticleHooks() == true
     fun hasOutgoingChatHooks(): Boolean = runtimeProvider()?.hooks?.hasOutgoingChatHooks() == true
     fun hasClientCommands(): Boolean = runtimeProvider()?.hasClientCommands() == true
     fun hasTabCompletionHooks(): Boolean = runtimeProvider()?.hooks?.hasTabCompletionHooks() == true
     fun hasTabListEntryHooks(): Boolean = runtimeProvider()?.hooks?.hasTabListEntryHooks() == true
     fun hasTitleHooks(): Boolean = runtimeProvider()?.hooks?.hasTitleHooks() == true
     fun hasVanillaHudHooks(): Boolean = runtimeProvider()?.hooks?.hasVanillaHudHooks() == true
+    fun hasVisualEnvironmentHooks(): Boolean = runtimeProvider()?.hooks?.hasVisualEnvironmentHooks() == true
     fun hasBlockChangeListeners(): Boolean = runtimeProvider()?.hasBlockChangeListeners() == true
+    fun hasMapDataListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasMapDataListeners() == true
+    fun hasEntityDeathListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityDeathListeners() == true
+    fun hasPlayerTeleportListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasPlayerTeleportListeners() == true
+    fun hasEntityMoveListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityMoveListeners() == true
 
     fun evaluateEntityRender(snapshotSupplier: () -> EntitySnapshot): EntityRenderOverride? {
         val rt = runtimeProvider() ?: return null
@@ -268,8 +282,37 @@ class HostMixinBridge(
         return rt.hooks.dispatchVisualEnvironment()
     }
 
+    fun dispatchParticle(event: ParticleEvent): ContainerClickDecision {
+        val rt = runtimeProvider() ?: return ContainerClickDecision.ALLOW
+        if (!rt.hooks.hasParticleHooks()) return ContainerClickDecision.ALLOW
+        if (!particleGate.tryEnter()) return ContainerClickDecision.ALLOW
+        return try {
+            rt.hooks.dispatchParticle(event)
+        } finally {
+            particleGate.exit()
+        }
+    }
+
+    fun dispatchContainerPreRender(
+        container: ContainerSnapshot,
+        mouseX: Int,
+        mouseY: Int,
+        ctx: HudRenderContext2D,
+    ): ContainerScreenRenderResult {
+        val rt = runtimeProvider() ?: return NO_OP_CONTAINER_PRE_RENDER
+        if (!rt.hooks.hasContainerPreRenderHooks()) return NO_OP_CONTAINER_PRE_RENDER
+        return rt.hooks.dispatchContainerPreRender(container, mouseX, mouseY, ctx)
+    }
+
+    fun dispatchContainerInput(container: ContainerSnapshot, event: GuiKeyScrollEvent): ContainerInputResult {
+        val rt = runtimeProvider() ?: return ContainerInputResult.Pass
+        if (!rt.hooks.hasContainerInputHooks()) return ContainerInputResult.Pass
+        return rt.hooks.dispatchContainerInput(container, event)
+    }
+
     companion object {
         private val NO_OP_VANILLA_HUD = VanillaHudOverride()
         private val NO_OP_VISUAL_ENV = VisualEnvironmentOverride()
+        private val NO_OP_CONTAINER_PRE_RENDER = ContainerScreenRenderResult()
     }
 }

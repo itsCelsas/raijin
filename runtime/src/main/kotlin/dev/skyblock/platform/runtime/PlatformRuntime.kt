@@ -12,6 +12,7 @@ import dev.skyblock.platform.registry.SemVer
 import dev.skyblock.platform.registry.SemVerRange
 import dev.skyblock.platform.sdk.BlockChangeEvent
 import dev.skyblock.platform.sdk.BlockPos3i
+import dev.skyblock.platform.sdk.BlockStateSnapshot
 import dev.skyblock.platform.sdk.CanonicalSlots
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
@@ -22,6 +23,9 @@ import dev.skyblock.platform.sdk.ConfigProfile
 import dev.skyblock.platform.sdk.ConfigSchema
 import dev.skyblock.platform.sdk.ConfigValues
 import dev.skyblock.platform.sdk.DoubleRangeValue
+import dev.skyblock.platform.sdk.EntityDeathEvent
+import dev.skyblock.platform.sdk.EntityMoveEvent
+import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.FeatureContext
 import dev.skyblock.platform.sdk.GeneralUiTintConfig
 import dev.skyblock.platform.sdk.HookRegistry
@@ -32,8 +36,10 @@ import dev.skyblock.platform.sdk.HypixelLocation
 import dev.skyblock.platform.sdk.KeybindCallback
 import dev.skyblock.platform.sdk.KeybindHandle
 import dev.skyblock.platform.sdk.LifecycleState
+import dev.skyblock.platform.sdk.MapDataSnapshot
 import dev.skyblock.platform.sdk.ModuleContext
 import dev.skyblock.platform.sdk.PartyInfo
+import dev.skyblock.platform.sdk.PlayerTeleportEvent
 import dev.skyblock.platform.sdk.RenderCallback3D
 import dev.skyblock.platform.sdk.ResourceHandle
 import dev.skyblock.platform.sdk.SkyblockDataProvider
@@ -45,6 +51,7 @@ import dev.skyblock.platform.sdk.ThemeTintListener
 import dev.skyblock.platform.sdk.ThemeTintProvider
 import dev.skyblock.platform.sdk.TickListener
 import dev.skyblock.platform.sdk.UiThemeTokens
+import dev.skyblock.platform.sdk.Vec3d
 import dev.skyblock.platform.sdk.WorldRenderContext3D
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -103,6 +110,22 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     var liveBlockLookup: ((BlockPos3i) -> String?)? = null
     @Volatile
     var liveRaycastLookup: ((Double, Boolean) -> BlockPos3i?)? = null
+    @Volatile
+    var liveChunkLoadedLookup: ((Int, Int) -> Boolean)? = null
+    @Volatile
+    var liveBlockStateLookup: ((BlockPos3i) -> BlockStateSnapshot?)? = null
+    @Volatile
+    var liveHighestYLookup: ((Int, Int, Int, Int, Set<String>) -> Int)? = null
+    @Volatile
+    var liveColumnIdsLookup: ((Int, Int, Int, Int) -> List<String>)? = null
+    @Volatile
+    var liveSkullUuidLookup: ((BlockPos3i) -> String?)? = null
+    @Volatile
+    var liveMapDataLookup: ((Int) -> MapDataSnapshot?)? = null
+    @Volatile
+    var liveHotbarMapDataLookup: ((Int) -> MapDataSnapshot?)? = null
+    @Volatile
+    var liveEntitiesInBoxLookup: ((Vec3d, Vec3d) -> List<EntitySnapshot>)? = null
 
     private val locationListeners = CopyOnWriteArrayList<(HypixelLocation) -> Unit>()
     private val partyListeners = CopyOnWriteArrayList<(PartyInfo) -> Unit>()
@@ -110,6 +133,10 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     private val worldChangeListeners = CopyOnWriteArrayList<() -> Unit>()
     private val serverTickListeners = CopyOnWriteArrayList<(Long) -> Unit>()
     private val blockChangeListeners = CopyOnWriteArrayList<(BlockChangeEvent) -> Unit>()
+    private val mapDataListeners = CopyOnWriteArrayList<(MapDataSnapshot) -> Unit>()
+    private val entityDeathListeners = CopyOnWriteArrayList<(EntityDeathEvent) -> Unit>()
+    private val playerTeleportListeners = CopyOnWriteArrayList<(PlayerTeleportEvent) -> Unit>()
+    private val entityMoveListeners = CopyOnWriteArrayList<(EntityMoveEvent) -> Unit>()
 
     fun updateSnapshot(newSnapshot: SkyblockStateSnapshot) {
         val previous = currentSnapshot
@@ -138,9 +165,33 @@ class HostSkyblockDataHub : SkyblockDataProvider {
         blockChangeListeners.forEach { it(event) }
     }
 
+    fun emitMapData(data: MapDataSnapshot) {
+        mapDataListeners.forEach { it(data) }
+    }
+
+    fun emitEntityDeath(event: EntityDeathEvent) {
+        entityDeathListeners.forEach { it(event) }
+    }
+
+    fun emitPlayerTeleport(event: PlayerTeleportEvent) {
+        playerTeleportListeners.forEach { it(event) }
+    }
+
+    fun emitEntityMove(event: EntityMoveEvent) {
+        entityMoveListeners.forEach { it(event) }
+    }
+
     fun hasBlockChangeListeners(): Boolean = blockChangeListeners.isNotEmpty()
 
     fun hasChatListeners(): Boolean = chatListeners.isNotEmpty()
+
+    fun hasMapDataListeners(): Boolean = mapDataListeners.isNotEmpty()
+
+    fun hasEntityDeathListeners(): Boolean = entityDeathListeners.isNotEmpty()
+
+    fun hasPlayerTeleportListeners(): Boolean = playerTeleportListeners.isNotEmpty()
+
+    fun hasEntityMoveListeners(): Boolean = entityMoveListeners.isNotEmpty()
 
     override fun snapshot(): SkyblockStateSnapshot = currentSnapshot
 
@@ -149,6 +200,35 @@ class HostSkyblockDataHub : SkyblockDataProvider {
 
     override fun raycastBlock(maxDistance: Double, includeFluids: Boolean): BlockPos3i? =
         liveRaycastLookup?.invoke(maxDistance, includeFluids)
+
+    override fun isChunkLoaded(blockX: Int, blockZ: Int): Boolean =
+        liveChunkLoadedLookup?.invoke(blockX, blockZ) ?: true
+
+    override fun blockStateAt(pos: BlockPos3i): BlockStateSnapshot? =
+        liveBlockStateLookup?.invoke(pos) ?: super.blockStateAt(pos)
+
+    override fun highestNonAirY(
+        x: Int,
+        z: Int,
+        maxY: Int,
+        minY: Int,
+        ignoreBlockIds: Set<String>,
+    ): Int = liveHighestYLookup?.invoke(x, z, maxY, minY, ignoreBlockIds) ?: 0
+
+    override fun columnBlockIds(x: Int, z: Int, minY: Int, maxY: Int): List<String> =
+        liveColumnIdsLookup?.invoke(x, z, minY, maxY) ?: emptyList()
+
+    override fun skullOwnerUuidAt(pos: BlockPos3i): String? =
+        liveSkullUuidLookup?.invoke(pos)
+
+    override fun mapData(mapId: Int): MapDataSnapshot? =
+        liveMapDataLookup?.invoke(mapId)
+
+    override fun hotbarMapData(slotIndex: Int): MapDataSnapshot? =
+        liveHotbarMapDataLookup?.invoke(slotIndex)
+
+    override fun entitiesInBox(min: Vec3d, max: Vec3d): List<EntitySnapshot> =
+        liveEntitiesInBoxLookup?.invoke(min, max) ?: super.entitiesInBox(min, max)
 
     override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle =
         SimpleHandle("location-listener") { locationListeners.remove(listener) }.also { locationListeners.add(listener) }
@@ -167,6 +247,18 @@ class HostSkyblockDataHub : SkyblockDataProvider {
 
     override fun subscribeBlockChange(listener: (BlockChangeEvent) -> Unit): ResourceHandle =
         SimpleHandle("block-change-listener") { blockChangeListeners.remove(listener) }.also { blockChangeListeners.add(listener) }
+
+    override fun subscribeMapData(listener: (MapDataSnapshot) -> Unit): ResourceHandle =
+        SimpleHandle("map-data-listener") { mapDataListeners.remove(listener) }.also { mapDataListeners.add(listener) }
+
+    override fun subscribeEntityDeath(listener: (EntityDeathEvent) -> Unit): ResourceHandle =
+        SimpleHandle("entity-death-listener") { entityDeathListeners.remove(listener) }.also { entityDeathListeners.add(listener) }
+
+    override fun subscribePlayerTeleport(listener: (PlayerTeleportEvent) -> Unit): ResourceHandle =
+        SimpleHandle("player-teleport-listener") { playerTeleportListeners.remove(listener) }.also { playerTeleportListeners.add(listener) }
+
+    override fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle =
+        SimpleHandle("entity-move-listener") { entityMoveListeners.remove(listener) }.also { entityMoveListeners.add(listener) }
 
     private class SimpleHandle(override val kind: String, private val onDispose: () -> Unit) : ResourceHandle {
         override val resourceId: String = "$kind-${System.nanoTime()}"
@@ -197,6 +289,7 @@ class PlatformRuntime(
     private val soundSink: (String, Float, Float) -> Unit = { _, _, _ -> },
     private val titleSink: (String, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     private val actionBarSink: (String) -> Unit = {},
+    private val richLocalChatSink: (String, String?, String?, String?) -> Unit = { text, _, _, _ -> localChatSink(text) },
 ) : ThemeTintProvider {
 
     val bytecodeVerifier = BytecodeSandboxVerifier()
@@ -738,15 +831,35 @@ class PlatformRuntime(
         hooks.dispatchBlockChange(event)
     }
 
+    fun emitMapData(data: MapDataSnapshot) {
+        skyblockDataHub.emitMapData(data)
+    }
+
+    fun emitEntityDeath(event: EntityDeathEvent) {
+        skyblockDataHub.emitEntityDeath(event)
+    }
+
+    fun emitPlayerTeleport(event: PlayerTeleportEvent) {
+        skyblockDataHub.emitPlayerTeleport(event)
+    }
+
+    fun emitEntityMove(event: EntityMoveEvent) {
+        skyblockDataHub.emitEntityMove(event)
+    }
+
     fun hasBlockChangeListeners(): Boolean =
         skyblockDataHub.hasBlockChangeListeners() || hooks.hasBlockChangeHooks()
 
     fun hasIncomingChatListeners(): Boolean =
         skyblockDataHub.hasChatListeners() || hooks.hasIncomingChatHooks()
 
+    fun hasParticleHooks(): Boolean = hooks.hasParticleHooks()
+
     fun hasClientCommands(): Boolean = activeCommands.isNotEmpty()
 
     fun hasWorldRenderers(): Boolean = activeWorldRenderers.isNotEmpty()
+
+    fun activeKeybinds(): List<RegisteredKeybind> = activeKeybinds.toList()
 
     fun dispatchClientCommand(rawCommandLine: String): Boolean {
         val trimmed = rawCommandLine.trim().removePrefix("/")
@@ -818,6 +931,7 @@ class PlatformRuntime(
             moduleId = manifest.id,
             permissions = manifest.permissions,
             localSink = localChatSink,
+            richLocalSink = richLocalChatSink,
             outgoingSink = outgoingChatSink,
             titleSink = titleSink,
             actionBarSink = actionBarSink,

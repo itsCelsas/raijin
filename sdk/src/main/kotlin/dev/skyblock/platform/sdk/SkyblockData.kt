@@ -75,6 +75,7 @@ data class SkyblockItem(
     val skullOwner: String? = null,
     val skullTexture: String? = null,
     val isGlinting: Boolean = false,
+    val mapId: Int? = null,
 )
 
 data class ScoreboardSnapshot(
@@ -110,17 +111,58 @@ data class ContainerSnapshot(
     val title: String,
     val containerType: String,
     val slots: List<ContainerSlot>,
+    val hoveredSlotIndex: Int? = null,
+    val leftPos: Int = 0,
+    val topPos: Int = 0,
+    val imageWidth: Int = 176,
+    val imageHeight: Int = 166,
 )
 
 data class Vec3d(val x: Double, val y: Double, val z: Double)
 
 data class BlockPos3i(val x: Int, val y: Int, val z: Int)
 
+data class BlockStateSnapshot(
+    val blockId: String,
+    val isAir: Boolean = false,
+    val isSolid: Boolean = true,
+    val isFluid: Boolean = false,
+    val properties: Map<String, String> = emptyMap(),
+)
+
+data class MapDecorationSnapshot(
+    val key: String,
+    val typeId: String,
+    val x: Byte,
+    val y: Byte,
+    val rotation: Byte,
+)
+
+data class MapDataSnapshot(
+    val mapId: Int,
+    val colors: ByteArray,
+    val decorations: List<MapDecorationSnapshot> = emptyList(),
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MapDataSnapshot) return false
+        return mapId == other.mapId && colors.contentEquals(other.colors) && decorations == other.decorations
+    }
+
+    override fun hashCode(): Int = 31 * (31 * mapId + colors.contentHashCode()) + decorations.hashCode()
+}
+
 data class BlockChangeEvent(
     val pos: BlockPos3i,
     val oldBlockId: String,
     val newBlockId: String,
 )
+
+data class EntityDeathEvent(val entity: EntitySnapshot)
+
+data class PlayerTeleportEvent(val position: Vec3d, val yaw: Float, val pitch: Float)
+
+data class EntityMoveEvent(val entityId: Int, val position: Vec3d, val delta: Vec3d)
 
 data class EntitySnapshot(
     val entityId: Int,
@@ -137,6 +179,19 @@ data class EntitySnapshot(
     val isInvisible: Boolean = false,
     val isAlive: Boolean = true,
     val heldItem: SkyblockItem? = null,
+    val yaw: Float = 0f,
+    val pitch: Float = 0f,
+    val velocity: Vec3d = Vec3d(0.0, 0.0, 0.0),
+    val isBaby: Boolean = false,
+    val isSleeping: Boolean = false,
+    val uuidVersion: Int = 0,
+    val headItem: SkyblockItem? = null,
+    val itemFrameItem: SkyblockItem? = null,
+    val itemFrameRotation: Int = 0,
+    val itemFrameFacing: String? = null,
+    val witherInvulnerableTicks: Int = 0,
+    val gameProfileName: String? = null,
+    val bbHeight: Float = 1.8f,
 )
 
 data class PlayerSnapshot(
@@ -158,6 +213,8 @@ data class PlayerSnapshot(
     val pingMs: Int = 0,
     val serverTps: Float = 20f,
     val actionBarText: String = "",
+    val isInWater: Boolean = false,
+    val serverAddress: String = "",
 )
 
 data class WorldSnapshot(
@@ -190,10 +247,35 @@ interface SkyblockDataProvider {
     fun snapshot(): SkyblockStateSnapshot
     fun blockAt(pos: BlockPos3i): String?
     fun raycastBlock(maxDistance: Double, includeFluids: Boolean = false): BlockPos3i? = null
+    fun isChunkLoaded(blockX: Int, blockZ: Int): Boolean = true
+    fun blockStateAt(pos: BlockPos3i): BlockStateSnapshot? = blockAt(pos)?.let {
+        BlockStateSnapshot(it, isAir = it == "minecraft:air" || it == "minecraft:cave_air" || it == "minecraft:void_air")
+    }
+    fun highestNonAirY(x: Int, z: Int, maxY: Int = 256, minY: Int = 0, ignoreBlockIds: Set<String> = emptySet()): Int = 0
+    fun columnBlockIds(x: Int, z: Int, minY: Int, maxY: Int): List<String> = emptyList()
+    fun skullOwnerUuidAt(pos: BlockPos3i): String? = null
+    fun mapData(mapId: Int): MapDataSnapshot? = null
+    fun hotbarMapData(slotIndex: Int = 8): MapDataSnapshot? = null
+    fun entitiesInBox(min: Vec3d, max: Vec3d): List<EntitySnapshot> =
+        snapshot().world.nearbyEntities.filter {
+            it.position.x in min.x..max.x && it.position.y in min.y..max.y && it.position.z in min.z..max.z
+        }
     fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle
     fun subscribeParty(listener: (PartyInfo) -> Unit): ResourceHandle
     fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle
     fun subscribeWorldChange(listener: () -> Unit): ResourceHandle
     fun subscribeServerTick(listener: (Long) -> Unit): ResourceHandle
     fun subscribeBlockChange(listener: (BlockChangeEvent) -> Unit): ResourceHandle
+    fun subscribeMapData(listener: (MapDataSnapshot) -> Unit): ResourceHandle = NoOpHandle("map-data-listener")
+    fun subscribeEntityDeath(listener: (EntityDeathEvent) -> Unit): ResourceHandle = NoOpHandle("entity-death-listener")
+    fun subscribePlayerTeleport(listener: (PlayerTeleportEvent) -> Unit): ResourceHandle = NoOpHandle("player-teleport-listener")
+    fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle = NoOpHandle("entity-move-listener")
+}
+
+private class NoOpHandle(override val kind: String) : ResourceHandle {
+    override val resourceId: String = "$kind-noop"
+    override var isDisposed: Boolean = false
+    override fun dispose() {
+        isDisposed = true
+    }
 }

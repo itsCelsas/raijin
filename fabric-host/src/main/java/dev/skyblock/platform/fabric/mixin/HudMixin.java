@@ -110,6 +110,33 @@ public abstract class HudMixin {
         }
     }
 
+    @Inject(method = "extractTabList", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onTabList(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
+        VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.PLAYER_TAB_LIST);
+        if (override.getHide()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "extractSelectedItemName", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onSelectedItemName(GuiGraphicsExtractor graphics, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
+        VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.HOTBAR_TOOLTIP);
+        if (override.getHide()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "extractPortalOverlay", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onPortalOverlay(GuiGraphicsExtractor graphics, float alpha, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
+        VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.PORTAL_OVERLAY);
+        if (override.getHide()) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = "setTitle", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetTitle(Component title, CallbackInfo ci) {
         if (title == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;

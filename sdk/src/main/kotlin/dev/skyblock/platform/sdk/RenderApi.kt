@@ -160,6 +160,13 @@ interface WorldRenderContext3D {
             )
         }
     }
+    fun drawBillboardedCircle(
+        center: Vec3d,
+        radius: Double,
+        argb: Int,
+        thickness: Float = 2f,
+        throughWall: Boolean = true,
+    ) = drawCircle(center, radius, argb, thickness, throughWall)
     fun drawTracer(target: Vec3d, argb: Int, lineWidth: Float = 2f) {
         drawLine(cameraPosition, target, argb, lineWidth, throughWall = true)
     }

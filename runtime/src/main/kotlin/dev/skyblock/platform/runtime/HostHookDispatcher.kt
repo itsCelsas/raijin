@@ -11,7 +11,11 @@ import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.ContainerClickDecision
 import dev.skyblock.platform.sdk.ContainerClickEvent
 import dev.skyblock.platform.sdk.ContainerClickHook
+import dev.skyblock.platform.sdk.ContainerInputHook
+import dev.skyblock.platform.sdk.ContainerInputResult
 import dev.skyblock.platform.sdk.ContainerLifecycleHook
+import dev.skyblock.platform.sdk.ContainerScreenRenderHook
+import dev.skyblock.platform.sdk.ContainerScreenRenderResult
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSlotOverlayHook
@@ -28,6 +32,8 @@ import dev.skyblock.platform.sdk.HudRenderContext2D
 import dev.skyblock.platform.sdk.IncomingChatHook
 import dev.skyblock.platform.sdk.OutgoingChatEvent
 import dev.skyblock.platform.sdk.OutgoingChatHook
+import dev.skyblock.platform.sdk.ParticleEvent
+import dev.skyblock.platform.sdk.ParticleHook
 import dev.skyblock.platform.sdk.PlayerInteractEvent
 import dev.skyblock.platform.sdk.PlayerInteractHook
 import dev.skyblock.platform.sdk.ResourceHandle
@@ -79,10 +85,14 @@ class HostHookDispatcher(
     private val titleHooks = CopyOnWriteArrayList<BoundHook<TitleActionBarHook>>()
     private val vanillaHudHooks = CopyOnWriteArrayList<BoundHook<VanillaHudHook>>()
     private val guiInputHooks = CopyOnWriteArrayList<BoundHook<GuiInputHook>>()
+    private val particleHooks = CopyOnWriteArrayList<BoundHook<ParticleHook>>()
+    private val containerPreRenderHooks = CopyOnWriteArrayList<BoundHook<ContainerScreenRenderHook>>()
+    private val containerInputHooks = CopyOnWriteArrayList<BoundHook<ContainerInputHook>>()
 
     companion object {
         private val NO_OP_VANILLA_HUD_OVERRIDE = VanillaHudOverride()
         private val NO_OP_VISUAL_ENV_OVERRIDE = VisualEnvironmentOverride()
+        private val NO_OP_CONTAINER_PRE_RENDER = ContainerScreenRenderResult()
     }
 
     fun hasEntityRenderHooks(): Boolean = entityHooks.isNotEmpty()
@@ -106,6 +116,9 @@ class HostHookDispatcher(
     fun hasTitleHooks(): Boolean = titleHooks.isNotEmpty()
     fun hasVanillaHudHooks(): Boolean = vanillaHudHooks.isNotEmpty()
     fun hasGuiInputHooks(): Boolean = guiInputHooks.isNotEmpty()
+    fun hasParticleHooks(): Boolean = particleHooks.isNotEmpty()
+    fun hasContainerPreRenderHooks(): Boolean = containerPreRenderHooks.isNotEmpty()
+    fun hasContainerInputHooks(): Boolean = containerInputHooks.isNotEmpty()
 
     fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry = object : HookRegistry {
         override fun onEntityRender(hook: EntityRenderHook): ResourceHandle =
@@ -167,6 +180,15 @@ class HostHookDispatcher(
 
         override fun onGuiInput(hook: GuiInputHook): ResourceHandle =
             register(guiInputHooks, key, tracker, "gui-input-hook", hook)
+
+        override fun onParticle(hook: ParticleHook): ResourceHandle =
+            register(particleHooks, key, tracker, "particle-hook", hook)
+
+        override fun onContainerPreRender(hook: ContainerScreenRenderHook): ResourceHandle =
+            register(containerPreRenderHooks, key, tracker, "container-pre-render-hook", hook)
+
+        override fun onContainerInput(hook: ContainerInputHook): ResourceHandle =
+            register(containerInputHooks, key, tracker, "container-input-hook", hook)
     }
 
     private fun <T> register(
@@ -191,6 +213,10 @@ class HostHookDispatcher(
         var forceVisible = false
         var hideNametag = false
         var depthTestedGlow = true
+        var hideFire = false
+        var hideNametagBackground = false
+        var shadowedNametag = false
+        var showOwnNametag = false
         var any = false
 
         for (entry in entityHooks) {
@@ -204,6 +230,10 @@ class HostHookDispatcher(
             if (res.forceVisible) forceVisible = true
             if (res.hideNametag) hideNametag = true
             if (!res.depthTestedGlow) depthTestedGlow = false
+            if (res.hideFire) hideFire = true
+            if (res.hideNametagBackground) hideNametagBackground = true
+            if (res.shadowedNametag) shadowedNametag = true
+            if (res.showOwnNametag) showOwnNametag = true
         }
         return if (any) {
             EntityRenderOverride(
@@ -215,6 +245,10 @@ class HostHookDispatcher(
                 forceVisible = forceVisible,
                 hideNametag = hideNametag,
                 depthTestedGlow = depthTestedGlow,
+                hideFire = hideFire,
+                hideNametagBackground = hideNametagBackground,
+                shadowedNametag = shadowedNametag,
+                showOwnNametag = showOwnNametag,
             )
         } else {
             null
@@ -258,6 +292,19 @@ class HostHookDispatcher(
         var noLavaFog = false
         var lavaTint: Int? = null
         var handScale: Float? = null
+        var fullBright = false
+        var disableFrontCamera = false
+        var hideBlockOverlay = false
+        var hideRecipeBook = false
+        var hideItemCooldowns = false
+        var autoSprint = false
+        var hideDefaultBlockOutline = false
+        var firstPersonOffsetX = 0f
+        var firstPersonOffsetY = 0f
+        var firstPersonOffsetZ = 0f
+        var swingSpeedMultiplier = 1f
+        var disableSwingAnimation = false
+        var disableEquipAnimation = false
         for (entry in visualEnvHooks) {
             val res = boundary.execute(entry.key, "visual-environment") { entry.hook.evaluate() } ?: continue
             if (res.overrideSkyTime != null) skyTime = res.overrideSkyTime
@@ -266,6 +313,19 @@ class HostHookDispatcher(
             if (res.disableLavaFog) noLavaFog = true
             if (res.lavaTintColor != null) lavaTint = res.lavaTintColor
             if (res.firstPersonHandScale != null) handScale = res.firstPersonHandScale
+            if (res.fullBright) fullBright = true
+            if (res.disableFrontCamera) disableFrontCamera = true
+            if (res.hideBlockOverlay) hideBlockOverlay = true
+            if (res.hideRecipeBook) hideRecipeBook = true
+            if (res.hideItemCooldowns) hideItemCooldowns = true
+            if (res.autoSprint) autoSprint = true
+            if (res.hideDefaultBlockOutline) hideDefaultBlockOutline = true
+            if (res.firstPersonOffsetX != 0f) firstPersonOffsetX = res.firstPersonOffsetX
+            if (res.firstPersonOffsetY != 0f) firstPersonOffsetY = res.firstPersonOffsetY
+            if (res.firstPersonOffsetZ != 0f) firstPersonOffsetZ = res.firstPersonOffsetZ
+            if (res.swingSpeedMultiplier != 1f) swingSpeedMultiplier = res.swingSpeedMultiplier
+            if (res.disableSwingAnimation) disableSwingAnimation = true
+            if (res.disableEquipAnimation) disableEquipAnimation = true
         }
         return VisualEnvironmentOverride(
             overrideSkyTime = skyTime,
@@ -274,6 +334,19 @@ class HostHookDispatcher(
             disableLavaFog = noLavaFog,
             lavaTintColor = lavaTint,
             firstPersonHandScale = handScale,
+            fullBright = fullBright,
+            disableFrontCamera = disableFrontCamera,
+            hideBlockOverlay = hideBlockOverlay,
+            hideRecipeBook = hideRecipeBook,
+            hideItemCooldowns = hideItemCooldowns,
+            autoSprint = autoSprint,
+            hideDefaultBlockOutline = hideDefaultBlockOutline,
+            firstPersonOffsetX = firstPersonOffsetX,
+            firstPersonOffsetY = firstPersonOffsetY,
+            firstPersonOffsetZ = firstPersonOffsetZ,
+            swingSpeedMultiplier = swingSpeedMultiplier,
+            disableSwingAnimation = disableSwingAnimation,
+            disableEquipAnimation = disableEquipAnimation,
         )
     }
 
@@ -334,6 +407,8 @@ class HostHookDispatcher(
                         badgeColor = res.badgeColor,
                         afterItem = afterItem,
                         priority = bestPriority,
+                        cancelSlotRender = res.cancelSlotRender || merged.cancelSlotRender,
+                        overlayItem = res.overlayItem ?: merged.overlayItem,
                     )
                 }
             }
@@ -489,5 +564,42 @@ class HostHookDispatcher(
             if (handled) return true
         }
         return false
+    }
+
+    fun dispatchParticle(event: ParticleEvent): ContainerClickDecision {
+        if (particleHooks.isEmpty()) return ContainerClickDecision.ALLOW
+        for (entry in particleHooks) {
+            val decision = boundary.execute(entry.key, "particle") { entry.hook.onParticle(event) }
+            if (decision == ContainerClickDecision.CANCEL) return ContainerClickDecision.CANCEL
+        }
+        return ContainerClickDecision.ALLOW
+    }
+
+    fun dispatchContainerPreRender(
+        container: ContainerSnapshot,
+        mouseX: Int,
+        mouseY: Int,
+        ctx: HudRenderContext2D,
+    ): ContainerScreenRenderResult {
+        if (containerPreRenderHooks.isEmpty()) return NO_OP_CONTAINER_PRE_RENDER
+        var cancelVanilla = false
+        for (entry in containerPreRenderHooks) {
+            val res = boundary.execute(entry.key, "container-pre-render") {
+                entry.hook.onContainerPreRender(container, mouseX, mouseY, ctx)
+            } ?: continue
+            if (res.cancelVanillaRender) cancelVanilla = true
+        }
+        return if (cancelVanilla) ContainerScreenRenderResult(cancelVanillaRender = true) else NO_OP_CONTAINER_PRE_RENDER
+    }
+
+    fun dispatchContainerInput(container: ContainerSnapshot, event: GuiKeyScrollEvent): ContainerInputResult {
+        if (containerInputHooks.isEmpty()) return ContainerInputResult.Pass
+        for (entry in containerInputHooks) {
+            val res = boundary.execute(entry.key, "container-input") {
+                entry.hook.onContainerInput(container, event)
+            } ?: continue
+            if (res != ContainerInputResult.Pass) return res
+        }
+        return ContainerInputResult.Pass
     }
 }

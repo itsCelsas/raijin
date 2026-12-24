@@ -86,6 +86,14 @@ interface ChatApi {
     /** Client-side display only; requires no permission. */
     fun displayLocalMessage(text: String)
 
+    /** Client-side display with optional hover text, run command, or copy-to-clipboard action. */
+    fun displayRichLocalMessage(
+        text: String,
+        hoverText: String? = null,
+        runCommand: String? = null,
+        copyText: String? = null,
+    ) = displayLocalMessage(text)
+
     /** Client-side title display only; requires no permission. */
     fun showTitle(
         title: String,

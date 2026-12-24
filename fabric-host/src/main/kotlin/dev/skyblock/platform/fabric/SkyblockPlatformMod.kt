@@ -22,13 +22,20 @@ import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.ContainerClickDecision
 import dev.skyblock.platform.sdk.ContainerClickEvent
+import dev.skyblock.platform.sdk.ContainerInputResult
+import dev.skyblock.platform.sdk.ContainerScreenRenderResult
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSnapshot
+import dev.skyblock.platform.sdk.EntityDeathEvent
+import dev.skyblock.platform.sdk.EntityMoveEvent
 import dev.skyblock.platform.sdk.EntityRenderOverride
 import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.GuiKeyScrollEvent
+import dev.skyblock.platform.sdk.MapDataSnapshot
 import dev.skyblock.platform.sdk.OutgoingChatEvent
+import dev.skyblock.platform.sdk.ParticleEvent
+import dev.skyblock.platform.sdk.PlayerTeleportEvent
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
 import dev.skyblock.platform.sdk.SoundInterceptResult
@@ -42,6 +49,7 @@ import dev.skyblock.platform.sdk.VisualEnvironmentOverride
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
@@ -89,6 +97,7 @@ object SkyblockPlatformMod : ClientModInitializer {
     private lateinit var openGuiKey: KeyMapping
     private lateinit var hotReloadKey: KeyMapping
     private var tickCounter: Long = 0L
+    private val previouslyDownKeybinds = mutableSetOf<Int>()
 
     override fun onInitializeClient() {
         val dataRoot = FabricLoader.getInstance().configDir.resolve(MOD_ID)
@@ -103,12 +112,39 @@ object SkyblockPlatformMod : ClientModInitializer {
             soundSink = { id, vol, pitch -> versionAdapter.playSound(id, vol, pitch) },
             titleSink = { title, sub, fi, st, fo -> versionAdapter.showTitle(title, sub, fi, st, fo) },
             actionBarSink = { versionAdapter.showActionBar(it) },
+            richLocalChatSink = { text, hover, runCmd, copyText ->
+                versionAdapter.displayRichLocalChat(text, hover, runCmd, copyText)
+            },
         )
         runtime.skyblockDataHub.liveBlockLookup = { pos ->
             FabricSkyblockStateParser.lookupLiveBlock(Minecraft.getInstance(), pos)
         }
         runtime.skyblockDataHub.liveRaycastLookup = { maxDist, fluids ->
             FabricSkyblockStateParser.raycastLiveBlock(Minecraft.getInstance(), maxDist, fluids)
+        }
+        runtime.skyblockDataHub.liveChunkLoadedLookup = { x, z ->
+            FabricSkyblockStateParser.isChunkLoaded(Minecraft.getInstance(), x, z)
+        }
+        runtime.skyblockDataHub.liveBlockStateLookup = { pos ->
+            FabricSkyblockStateParser.lookupLiveBlockState(Minecraft.getInstance(), pos)
+        }
+        runtime.skyblockDataHub.liveHighestYLookup = { x, z, maxY, minY, ignore ->
+            FabricSkyblockStateParser.highestNonAirY(Minecraft.getInstance(), x, z, maxY, minY, ignore)
+        }
+        runtime.skyblockDataHub.liveColumnIdsLookup = { x, z, minY, maxY ->
+            FabricSkyblockStateParser.columnBlockIds(Minecraft.getInstance(), x, z, minY, maxY)
+        }
+        runtime.skyblockDataHub.liveSkullUuidLookup = { pos ->
+            FabricSkyblockStateParser.skullOwnerUuidAt(Minecraft.getInstance(), pos)
+        }
+        runtime.skyblockDataHub.liveMapDataLookup = { id ->
+            FabricSkyblockStateParser.mapData(Minecraft.getInstance(), id)
+        }
+        runtime.skyblockDataHub.liveHotbarMapDataLookup = { slot ->
+            FabricSkyblockStateParser.hotbarMapData(Minecraft.getInstance(), slot)
+        }
+        runtime.skyblockDataHub.liveEntitiesInBoxLookup = { min, max ->
+            FabricSkyblockStateParser.entitiesInBox(Minecraft.getInstance(), min, max)
         }
 
         clickGuiController = ClickGuiController(runtime, registry)
@@ -138,13 +174,42 @@ object SkyblockPlatformMod : ClientModInitializer {
             KeyMapping("key.skyblock_platform.hot_reload", InputConstants.KEY_R, keyCategory)
         )
 
-        // Client Tick: update thin parser snapshot, dispatch ticks, check keybinds
+        // World change event
+        ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register { _, _ ->
+            previouslyDownKeybinds.clear()
+            runtime.emitWorldChange()
+        }
+
+        // Client Tick: update thin parser snapshot, dispatch ticks, auto-sprint, check keybinds
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
             tickCounter++
-            if (mc.player != null) {
+            val player = mc.player
+            if (player != null) {
                 runtime.skyblockDataHub.updateSnapshot(versionAdapter.extractSkyblockSnapshot())
+                if (runtime.hooks.hasVisualEnvironmentHooks()) {
+                    val env = runtime.hooks.dispatchVisualEnvironment()
+                    if (env.autoSprint && mc.options.keyUp.isDown && !player.isShiftKeyDown && !player.horizontalCollision) {
+                        player.isSprinting = true
+                    }
+                }
             }
             runtime.tick(tickCounter)
+
+            if (mc.gui.screen() == null && mc.isWindowActive) {
+                val activeCodes = runtime.activeKeybinds().map { it.defaultKeyCode }.toSet()
+                for (code in activeCodes) {
+                    if (code <= 0) continue
+                    val down = InputConstants.isKeyDown(code)
+                    if (down && previouslyDownKeybinds.add(code)) {
+                        runtime.dispatchKeybindPress(code)
+                    } else if (!down) {
+                        previouslyDownKeybinds.remove(code)
+                    }
+                }
+                previouslyDownKeybinds.retainAll(activeCodes)
+            } else if (previouslyDownKeybinds.isNotEmpty()) {
+                previouslyDownKeybinds.clear()
+            }
 
             while (openGuiKey.consumeClick()) {
                 openClickGui()
@@ -182,18 +247,34 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
 
-        // 3D World render bridge
-        LevelRenderEvents.END_MAIN.register { _ ->
-            if (!runtime.hasWorldRenderers()) return@register
-            val mc = Minecraft.getInstance()
-            val player = mc.player ?: return@register
+        // 3D World render bridge (MC 26.3 SubmitNodeCollector + DrawableGizmoPrimitives)
+        LevelRenderEvents.COLLECT_SUBMITS.register { context ->
+            val hasRenderers = runtime.hasWorldRenderers()
+            val hasHighlights = runtime.hooks.hasBlockHighlightHooks()
+            if (!hasRenderers && !hasHighlights) return@register
+            val cameraState = context.levelState().cameraRenderState
+            val camPos = cameraState.pos
             val worldCtx = FabricWorldRenderContext3D(
-                Vec3d(player.x, player.y, player.z),
-                0f,
-                cameraYaw = player.yRot,
-                cameraPitch = player.xRot,
+                Vec3d(camPos.x, camPos.y, camPos.z),
+                cameraState.cameraEntityPartialTicks,
+                cameraYaw = cameraState.yRot,
+                cameraPitch = cameraState.xRot,
             )
-            runtime.renderWorldOverlays(worldCtx)
+            if (hasRenderers) {
+                runtime.renderWorldOverlays(worldCtx)
+            }
+            if (hasHighlights) {
+                val highlights = runtime.hooks.dispatchBlockHighlights(runtime.skyblockDataHub.snapshot().world)
+                for (hl in highlights) {
+                    worldCtx.drawBlockHighlight(
+                        pos = hl.pos,
+                        fillArgb = hl.fillColor,
+                        outlineArgb = hl.outlineColor,
+                        throughWall = hl.throughWall,
+                    )
+                }
+            }
+            worldCtx.flushTo(context.submitNodeCollector(), cameraState)
         }
 
         // Client commands: /sbplatform [gui|hud|modules|dev|reload]
@@ -280,15 +361,24 @@ object SkyblockPlatformMod : ClientModInitializer {
     fun hasContainerTooltipAppendHooks(): Boolean = mixinBridge.hasContainerTooltipAppendHooks()
     fun hasContainerSlotOverlayHooks(): Boolean = mixinBridge.hasContainerSlotOverlayHooks()
     fun hasContainerClickHooks(): Boolean = mixinBridge.hasContainerClickHooks()
+    fun hasContainerPreRenderHooks(): Boolean = mixinBridge.hasContainerPreRenderHooks()
+    fun hasContainerInputHooks(): Boolean = mixinBridge.hasContainerInputHooks()
+    fun hasGuiInputHooks(): Boolean = mixinBridge.hasGuiInputHooks()
     fun hasScreenRenderHooks(): Boolean = mixinBridge.hasScreenRenderHooks()
     fun hasSoundHooks(): Boolean = mixinBridge.hasSoundHooks()
+    fun hasParticleHooks(): Boolean = mixinBridge.hasParticleHooks()
     fun hasOutgoingChatHooks(): Boolean = mixinBridge.hasOutgoingChatHooks()
     fun hasClientCommands(): Boolean = mixinBridge.hasClientCommands()
     fun hasTabCompletionHooks(): Boolean = mixinBridge.hasTabCompletionHooks()
     fun hasTabListEntryHooks(): Boolean = mixinBridge.hasTabListEntryHooks()
     fun hasTitleHooks(): Boolean = mixinBridge.hasTitleHooks()
     fun hasVanillaHudHooks(): Boolean = mixinBridge.hasVanillaHudHooks()
+    fun hasVisualEnvironmentHooks(): Boolean = mixinBridge.hasVisualEnvironmentHooks()
     fun hasBlockChangeListeners(): Boolean = mixinBridge.hasBlockChangeListeners()
+    fun hasMapDataListeners(): Boolean = mixinBridge.hasMapDataListeners()
+    fun hasEntityDeathListeners(): Boolean = mixinBridge.hasEntityDeathListeners()
+    fun hasPlayerTeleportListeners(): Boolean = mixinBridge.hasPlayerTeleportListeners()
+    fun hasEntityMoveListeners(): Boolean = mixinBridge.hasEntityMoveListeners()
 
     fun dispatchVanillaHud(element: VanillaHudElement): VanillaHudOverride =
         mixinBridge.dispatchVanillaHud(element)
@@ -354,4 +444,41 @@ object SkyblockPlatformMod : ClientModInitializer {
 
     fun dispatchVisualEnvironment(): VisualEnvironmentOverride =
         mixinBridge.dispatchVisualEnvironment()
+
+    fun dispatchParticle(event: ParticleEvent): ContainerClickDecision =
+        mixinBridge.dispatchParticle(event)
+
+    fun dispatchContainerPreRender(
+        container: ContainerSnapshot,
+        mouseX: Int,
+        mouseY: Int,
+        graphics: net.minecraft.client.gui.GuiGraphicsExtractor,
+    ): ContainerScreenRenderResult {
+        if (!mixinBridge.hasContainerPreRenderHooks()) return ContainerScreenRenderResult()
+        val ctx = versionAdapter.createHudContext(graphics, runtime.currentTokens())
+        return mixinBridge.dispatchContainerPreRender(container, mouseX, mouseY, ctx)
+    }
+
+    fun dispatchContainerInput(container: ContainerSnapshot, event: GuiKeyScrollEvent): ContainerInputResult =
+        mixinBridge.dispatchContainerInput(container, event)
+
+    fun emitServerTick(serverTick: Long) {
+        if (::runtime.isInitialized) runtime.emitServerTick(serverTick)
+    }
+
+    fun emitMapData(data: MapDataSnapshot) {
+        if (::runtime.isInitialized) runtime.emitMapData(data)
+    }
+
+    fun emitEntityDeath(event: EntityDeathEvent) {
+        if (::runtime.isInitialized) runtime.emitEntityDeath(event)
+    }
+
+    fun emitPlayerTeleport(event: PlayerTeleportEvent) {
+        if (::runtime.isInitialized) runtime.emitPlayerTeleport(event)
+    }
+
+    fun emitEntityMove(event: EntityMoveEvent) {
+        if (::runtime.isInitialized) runtime.emitEntityMove(event)
+    }
 }

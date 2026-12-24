@@ -16,6 +16,10 @@ data class EntityRenderOverride(
     val forceVisible: Boolean = false,
     val hideNametag: Boolean = false,
     val depthTestedGlow: Boolean = true,
+    val hideFire: Boolean = false,
+    val hideNametagBackground: Boolean = false,
+    val shadowedNametag: Boolean = false,
+    val showOwnNametag: Boolean = false,
 )
 
 fun interface EntityRenderHook {
@@ -54,6 +58,19 @@ fun interface SoundInterceptHook {
     fun onSound(event: SoundEvent): SoundInterceptResult
 }
 
+data class ParticleEvent(
+    val particleId: String,
+    val position: Vec3d,
+    val offset: Vec3d = Vec3d(0.0, 0.0, 0.0),
+    val maxSpeed: Float = 0f,
+    val count: Int = 1,
+    val overrideLimiter: Boolean = false,
+)
+
+fun interface ParticleHook {
+    fun onParticle(event: ParticleEvent): ContainerClickDecision
+}
+
 data class VisualEnvironmentOverride(
     val overrideSkyTime: Long? = null,
     val screenDimAlpha: Float? = null,
@@ -61,6 +78,19 @@ data class VisualEnvironmentOverride(
     val disableLavaFog: Boolean = false,
     val lavaTintColor: Int? = null,
     val firstPersonHandScale: Float? = null,
+    val fullBright: Boolean = false,
+    val disableFrontCamera: Boolean = false,
+    val hideBlockOverlay: Boolean = false,
+    val hideRecipeBook: Boolean = false,
+    val hideItemCooldowns: Boolean = false,
+    val autoSprint: Boolean = false,
+    val hideDefaultBlockOutline: Boolean = false,
+    val firstPersonOffsetX: Float = 0f,
+    val firstPersonOffsetY: Float = 0f,
+    val firstPersonOffsetZ: Float = 0f,
+    val swingSpeedMultiplier: Float = 1f,
+    val disableSwingAnimation: Boolean = false,
+    val disableEquipAnimation: Boolean = false,
 )
 
 fun interface VisualEnvironmentHook {
@@ -107,7 +137,29 @@ data class ContainerSlotOverlay(
     val badgeColor: Int = 0xFFFFFFFF.toInt(),
     val afterItem: Boolean = false,
     val priority: Int = 0,
+    val cancelSlotRender: Boolean = false,
+    val overlayItem: SkyblockItem? = null,
 )
+
+data class ContainerScreenRenderResult(val cancelVanillaRender: Boolean = false)
+
+fun interface ContainerScreenRenderHook {
+    fun onContainerPreRender(container: ContainerSnapshot, mouseX: Int, mouseY: Int, ctx: HudRenderContext2D): ContainerScreenRenderResult
+}
+
+sealed interface ContainerInputResult {
+    data object Pass : ContainerInputResult
+    data object Cancel : ContainerInputResult
+    data class ForwardSlotClick(
+        val slotIndex: Int,
+        val action: ClickAction = ClickAction.LEFT,
+        val hotbarButton: Int = 0,
+    ) : ContainerInputResult
+}
+
+fun interface ContainerInputHook {
+    fun onContainerInput(container: ContainerSnapshot, event: GuiKeyScrollEvent): ContainerInputResult
+}
 
 fun interface ContainerSlotOverlayHook {
     fun evaluate(container: ContainerSnapshot, slot: ContainerSlot): ContainerSlotOverlay?
@@ -233,6 +285,9 @@ enum class VanillaHudElement {
     FIRE_OVERLAY,
     WATER_OVERLAY,
     PORTAL_OVERLAY,
+    XP_BAR,
+    HOTBAR_TOOLTIP,
+    BLOCK_OVERLAY,
 }
 
 data class VanillaHudOverride(
@@ -295,4 +350,7 @@ interface HookRegistry {
     fun onTitleOrActionBar(hook: TitleActionBarHook): ResourceHandle
     fun onVanillaHud(hook: VanillaHudHook): ResourceHandle
     fun onGuiInput(hook: GuiInputHook): ResourceHandle
+    fun onParticle(hook: ParticleHook): ResourceHandle
+    fun onContainerPreRender(hook: ContainerScreenRenderHook): ResourceHandle
+    fun onContainerInput(hook: ContainerInputHook): ResourceHandle
 }
