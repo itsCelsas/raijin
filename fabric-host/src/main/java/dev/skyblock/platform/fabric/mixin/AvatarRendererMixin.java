@@ -2,6 +2,7 @@ package dev.skyblock.platform.fabric.mixin;
 
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
 import dev.skyblock.platform.sdk.EntityRenderOverride;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.network.chat.Component;
@@ -34,8 +35,11 @@ public abstract class AvatarRendererMixin {
     private void skyblockPlatform$hideNametag(Avatar entity, double distanceToCameraSq, CallbackInfoReturnable<Boolean> cir) {
         if (entity == null || !SkyblockPlatformMod.INSTANCE.hasEntityRenderHooks()) return;
         EntityRenderOverride override = SkyblockPlatformMod.INSTANCE.dispatchEntityRenderFor(entity);
-        if (override != null && override.getHideNametag()) {
+        if (override == null) return;
+        if (override.getHideNametag()) {
             cir.setReturnValue(false);
+        } else if (override.getShowOwnNametag() && entity == Minecraft.getInstance().player) {
+            cir.setReturnValue(true);
         }
     }
 }

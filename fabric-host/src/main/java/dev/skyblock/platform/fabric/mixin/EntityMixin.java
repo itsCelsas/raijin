@@ -47,4 +47,15 @@ public abstract class EntityMixin {
             cir.setReturnValue(false);
         }
     }
+
+    @Inject(method = "displayFireAnimation", at = @At("RETURN"), cancellable = true)
+    private void skyblockPlatform$onDisplayFireAnimation(CallbackInfoReturnable<Boolean> cir) {
+        if (!cir.getReturnValue() || !SkyblockPlatformMod.INSTANCE.hasEntityRenderHooks()) return;
+        Entity self = (Entity) (Object) this;
+        if (self.level() == null || !self.level().isClientSide()) return;
+        EntityRenderOverride override = SkyblockPlatformMod.INSTANCE.dispatchEntityRenderFor(self);
+        if (override != null && override.getHideFire()) {
+            cir.setReturnValue(false);
+        }
+    }
 }

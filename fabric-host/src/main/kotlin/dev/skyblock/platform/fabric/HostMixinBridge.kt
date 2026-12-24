@@ -3,6 +3,7 @@ package dev.skyblock.platform.fabric
 import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.sdk.BlockChangeEvent
+import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ContainerClickDecision
 import dev.skyblock.platform.sdk.ContainerClickEvent
@@ -17,6 +18,7 @@ import dev.skyblock.platform.sdk.GuiKeyScrollEvent
 import dev.skyblock.platform.sdk.HudRenderContext2D
 import dev.skyblock.platform.sdk.OutgoingChatEvent
 import dev.skyblock.platform.sdk.ParticleEvent
+import dev.skyblock.platform.sdk.PlayerInteractEvent
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
 import dev.skyblock.platform.sdk.SoundInterceptResult
@@ -80,8 +82,11 @@ class HostMixinBridge(
     val tabListGate = ReentrancyGate()
     val blockChangeGate = ReentrancyGate()
     val particleGate = ReentrancyGate()
+    val playerInteractGate = ReentrancyGate()
 
     fun hasEntityRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasEntityRenderHooks() == true
+    fun hasPlayerInteractHooks(): Boolean = runtimeProvider()?.hooks?.hasPlayerInteractHooks() == true
+    fun hasBossBarHooks(): Boolean = runtimeProvider()?.hooks?.hasBossBarHooks() == true
     fun hasContainerLifecycleHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerLifecycleHooks() == true
     fun hasContainerTooltipRewriteHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerTooltipRewriteHooks() == true
     fun hasContainerTooltipAppendHooks(): Boolean = runtimeProvider()?.hooks?.hasContainerTooltipAppendHooks() == true
@@ -308,6 +313,23 @@ class HostMixinBridge(
         val rt = runtimeProvider() ?: return ContainerInputResult.Pass
         if (!rt.hooks.hasContainerInputHooks()) return ContainerInputResult.Pass
         return rt.hooks.dispatchContainerInput(container, event)
+    }
+
+    fun dispatchPlayerInteract(event: PlayerInteractEvent): ContainerClickDecision {
+        val rt = runtimeProvider() ?: return ContainerClickDecision.ALLOW
+        if (!rt.hooks.hasPlayerInteractHooks()) return ContainerClickDecision.ALLOW
+        if (!playerInteractGate.tryEnter()) return ContainerClickDecision.ALLOW
+        return try {
+            rt.hooks.dispatchPlayerInteract(event)
+        } finally {
+            playerInteractGate.exit()
+        }
+    }
+
+    fun dispatchBossBar(bossBar: BossBarSnapshot): String? {
+        val rt = runtimeProvider() ?: return null
+        if (!rt.hooks.hasBossBarHooks()) return null
+        return rt.hooks.dispatchBossBar(bossBar)
     }
 
     companion object {

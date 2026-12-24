@@ -18,6 +18,7 @@ import dev.skyblock.platform.registry.RegistryRelease
 import dev.skyblock.platform.runtime.HotReloadServer
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.sdk.BlockChangeEvent
+import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.ContainerClickDecision
@@ -35,6 +36,7 @@ import dev.skyblock.platform.sdk.GuiKeyScrollEvent
 import dev.skyblock.platform.sdk.MapDataSnapshot
 import dev.skyblock.platform.sdk.OutgoingChatEvent
 import dev.skyblock.platform.sdk.ParticleEvent
+import dev.skyblock.platform.sdk.PlayerInteractEvent
 import dev.skyblock.platform.sdk.PlayerTeleportEvent
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
@@ -236,10 +238,17 @@ object SkyblockPlatformMod : ClientModInitializer {
             if (result is ChatInterceptResult.Rewrite) Component.literal(result.replacementText) else message
         }
 
-        // 2D HUD render bridge + live Dev Overlay
+        // 2D HUD render bridge + live Dev Overlay + screenDimAlpha
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "module_huds")) { graphics, deltaTracker ->
             val tokens = runtime.currentTokens()
             val hudCtx = versionAdapter.createHudContext(graphics, tokens)
+            if (runtime.hooks.hasVisualEnvironmentHooks()) {
+                val dimAlpha = runtime.hooks.dispatchVisualEnvironment().screenDimAlpha
+                if (dimAlpha != null && dimAlpha > 0f) {
+                    val alphaByte = (dimAlpha.coerceIn(0f, 1f) * 255f).toInt()
+                    hudCtx.fillRect(0, 0, hudCtx.viewportWidth, hudCtx.viewportHeight, alphaByte shl 24)
+                }
+            }
             runtime.renderHudWidgets(hudCtx, previewMode = false)
             devOverlayController.visible = clickGuiController.devOverlayVisible
             if (devOverlayController.visible) {
@@ -356,6 +365,8 @@ object SkyblockPlatformMod : ClientModInitializer {
     // --- Mixin Bridge Entrypoints (Java-callable) ---
 
     fun hasEntityRenderHooks(): Boolean = mixinBridge.hasEntityRenderHooks()
+    fun hasPlayerInteractHooks(): Boolean = mixinBridge.hasPlayerInteractHooks()
+    fun hasBossBarHooks(): Boolean = mixinBridge.hasBossBarHooks()
     fun hasContainerLifecycleHooks(): Boolean = mixinBridge.hasContainerLifecycleHooks()
     fun hasContainerTooltipRewriteHooks(): Boolean = mixinBridge.hasContainerTooltipRewriteHooks()
     fun hasContainerTooltipAppendHooks(): Boolean = mixinBridge.hasContainerTooltipAppendHooks()
@@ -461,6 +472,12 @@ object SkyblockPlatformMod : ClientModInitializer {
 
     fun dispatchContainerInput(container: ContainerSnapshot, event: GuiKeyScrollEvent): ContainerInputResult =
         mixinBridge.dispatchContainerInput(container, event)
+
+    fun dispatchPlayerInteract(event: PlayerInteractEvent): ContainerClickDecision =
+        mixinBridge.dispatchPlayerInteract(event)
+
+    fun dispatchBossBar(bossBar: BossBarSnapshot): String? =
+        mixinBridge.dispatchBossBar(bossBar)
 
     fun emitServerTick(serverTick: Long) {
         if (::runtime.isInitialized) runtime.emitServerTick(serverTick)
