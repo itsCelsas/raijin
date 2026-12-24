@@ -13,12 +13,12 @@ import dev.skyblock.platform.sdk.VanillaHudElement
 import dev.skyblock.platform.sdk.VanillaHudOverride
 
 /**
- * Built-in Core module providing baseline Economy & HUD features using the exact same SDK APIs
+ * Built-in Strata Core module providing baseline Economy & HUD features using the exact same SDK APIs
  * as external sandboxed modules.
  */
 class BuiltinCoreModule : SkyblockModule {
     override val id: String = "platform-core"
-    override val name: String = "Core"
+    override val name: String = StrataBrand.CORE_MODULE_NAME
     override val version: String = "1.0.0"
 
     override fun features(): List<SkyblockFeature> = listOf(
@@ -32,7 +32,7 @@ class BuiltinCoreModule : SkyblockModule {
             id = "hud.stats_bar",
             canonical = true,
             name = "Stats Bar",
-            description = "Compact HP, Defense, and Mana HUD bar.",
+            description = "Compact Strata HP, Defense, and Mana HUD bar.",
             category = FeatureCategory.ECONOMY_HUD,
             hudAnchors = listOf("hud.stats_bar.main"),
         )
@@ -89,7 +89,7 @@ class BuiltinCoreModule : SkyblockModule {
             id = "hud.scoreboard_theme",
             canonical = true,
             name = "Scoreboard Theme",
-            description = "Replaces vanilla sidebar with a themed, repositionable HUD widget.",
+            description = "Replaces the vanilla sidebar with a themed, repositionable Strata HUD widget.",
             category = FeatureCategory.ECONOMY_HUD,
             hudAnchors = listOf("hud.scoreboard.main"),
         )

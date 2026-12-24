@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "skyblock-platform",
   "version": "${version}",
-  "name": "SkyBlock Modding Platform",
-  "description": "Sandboxed, hot-reloadable Hypixel SkyBlock modding platform with unified ClickGUI, shared HUD editor, and Git provenance verification.",
+  "name": "Strata",
+  "description": "One host. Sandboxed SkyBlock modules.",
   "authors": [
-    "SkyBlock Platform Contributors"
+    "Strata Contributors"
   ],
   "license": "MIT",
+  "icon": "assets/skyblock-platform/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": [

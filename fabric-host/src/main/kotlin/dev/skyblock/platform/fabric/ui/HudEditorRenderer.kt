@@ -268,7 +268,7 @@ class HudEditorRenderer(
         // Optional hint text
         bar.hintRect?.let { hr ->
             UiDrawPrimitives.drawVerticalDivider(canvas, bar.profileRect.right, divY, divH, 0xFF222530.toInt())
-            val hint = "R-Click to edit"
+            val hint = "Strata HUD · R-Click"
             UiDrawPrimitives.drawTextTruncated(canvas, hint, (hr.x + 6).toFloat(), textY, hr.w - 8, 0xFF676F80.toInt(), scale)
         }
 

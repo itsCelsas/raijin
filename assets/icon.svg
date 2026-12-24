@@ -1,4 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#dc2626"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">SP</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#151b27"/>
+      <stop offset="100%" stop-color="#090c12"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="24%" r="62%">
+      <stop offset="0%" stop-color="#5b9cf6" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#5b9cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#b8dcff"/>
+      <stop offset="48%" stop-color="#6aa9ff"/>
+      <stop offset="100%" stop-color="#4485ee"/>
+    </linearGradient>
+    <linearGradient id="topLeft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3568bd"/>
+      <stop offset="100%" stop-color="#244b8f"/>
+    </linearGradient>
+    <linearGradient id="topRight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5b9cf6"/>
+      <stop offset="100%" stop-color="#3a75d4"/>
+    </linearGradient>
+    <linearGradient id="midLeft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#254270"/>
+      <stop offset="100%" stop-color="#305791"/>
+    </linearGradient>
+    <linearGradient id="midRight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#487ec9"/>
+      <stop offset="100%" stop-color="#3463a8"/>
+    </linearGradient>
+    <linearGradient id="baseLeft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#252d3d"/>
+      <stop offset="100%" stop-color="#303b50"/>
+    </linearGradient>
+    <linearGradient id="baseRight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#45536e"/>
+      <stop offset="100%" stop-color="#323e54"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App / Mod Icon Tile -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#bgGrad)"/>
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#topGlow)"/>
+  <rect x="18" y="18" width="476" height="476" rx="102" fill="none" stroke="#2a3449" stroke-width="4"/>
+
+  <!-- Strata Emblem: 3 clearly separated isometric layers with crisp negative-space channels -->
+  <g transform="translate(0, 4)">
+    <!-- Bottom Stratum (Version Adapter Foundation) -->
+    <polygon points="78,328 256,430 256,466 78,364" fill="url(#baseLeft)"/>
+    <polygon points="434,328 256,430 256,466 434,364" fill="url(#baseRight)"/>
+    <polygon points="78,328 118,305 256,384 394,305 434,328 256,430" fill="#3a465e"/>
+
+    <!-- Middle Stratum (Host Core + Sandbox Boundary) -->
+    <polygon points="78,242 256,344 256,380 78,278" fill="url(#midLeft)"/>
+    <polygon points="434,242 256,344 256,380 434,278" fill="url(#midRight)"/>
+    <polygon points="78,242 118,219 256,298 394,219 434,242 256,344" fill="#4f88d6"/>
+
+    <!-- Top Stratum (Sandboxed Module Slot Block) -->
+    <polygon points="94,148 256,242 256,278 94,184" fill="url(#topLeft)"/>
+    <polygon points="418,148 256,242 256,278 418,184" fill="url(#topRight)"/>
+    <polygon points="256,54 418,148 256,242 94,148" fill="url(#topFace)"/>
+
+    <!-- Recessed Canonical Slot Tile on Top Face -->
+    <polygon points="256,96 346,148 256,200 166,148" fill="#162847" fill-opacity="0.34"/>
+    <polygon points="256,113 316,148 256,183 196,148" fill="#eaf4ff" fill-opacity="0.94"/>
+  </g>
 </svg>

@@ -46,7 +46,7 @@ class DevOverlayRenderer(
         val hdrMetaY = cr.y + (headerH - canvas.lineHeight(metaScale)) / 2f + 0.5f
         UiDrawPrimitives.drawTextTruncated(
             canvas,
-            snap.activeDevModuleId ?: "no-dev-module",
+            snap.activeDevModuleId ?: "strata-dev",
             (cr.x + 21).toFloat(),
             hdrTextY,
             cr.w - 34 - reloadW,
@@ -155,7 +155,7 @@ class DevOverlayRenderer(
 
         val thTextY = tr.y + (termHdrH - canvas.lineHeight(textScale)) / 2f + 0.5f
         val thMetaY = tr.y + (termHdrH - canvas.lineHeight(metaScale)) / 2f + 0.5f
-        val diagTitle = "Dev Diagnostics (${snap.diagnostics.size})"
+        val diagTitle = "Strata Dev (${snap.diagnostics.size})"
         canvas.drawText(diagTitle, (tr.x + 11).toFloat(), thTextY, 0xFFEDF0F5.toInt(), textScale)
         val titleW = canvas.measureText(diagTitle, textScale)
         if (tr.w > titleW + 110) {
