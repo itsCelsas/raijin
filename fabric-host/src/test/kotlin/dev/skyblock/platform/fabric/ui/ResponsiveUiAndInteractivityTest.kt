@@ -578,6 +578,40 @@ class ResponsiveUiAndInteractivityTest {
         hud.cycleProfile()
         assertNull(hud.contextMenu, "Cycling HUD profile must dismiss stale context menu")
         assertEquals("alt-dungeons", runtime.activeProviderForSlot("dungeon.map"), "Enabled provider remains reflected after switching to profile without explicit override")
+
+        // 5. Hybrid feature+exported-package modules (like NoammAddons) still appear in Modules -> Installed
+        val hybridMod = makeRichConfigModule()
+        val hybridRuntime = PlatformRuntime(tempDir.resolve("hybrid-installed"))
+        hybridRuntime.registerInMemoryModule(
+            module = hybridMod,
+            channel = ModuleChannel.LOCAL_DEV,
+            exportedPackages = listOf("com.example.api"),
+        )
+        val hybridModules = ModulesOverlayController(hybridRuntime, ModuleRegistryIndex())
+        assertEquals(listOf("rich-config-mod"), hybridModules.installedRows().map { it.record.manifest.id })
+        assertEquals(listOf("rich-config-mod"), hybridModules.libraryModules().map { it.manifest.id })
+
+        // 6. Module features in FeatureCategory.GENERAL appear beneath ClickGUI in the GENERAL column
+        val generalMod = object : SkyblockModule {
+            override val id = "general-qol"
+            override val name = "General QoL"
+            override val version = "1.0.0"
+            override fun features(): List<SkyblockFeature> = listOf(
+                object : SkyblockFeature {
+                    override val descriptor = FeatureDescriptor(
+                        id = "general.visual_qol",
+                        canonical = false,
+                        name = "Visual & General QoL",
+                        description = "General visual toggles.",
+                        category = FeatureCategory.GENERAL,
+                    )
+                    override fun onEnable(context: FeatureContext) {}
+                }
+            )
+        }
+        hybridRuntime.registerInMemoryModule(generalMod, ModuleChannel.LOCAL_DEV)
+        val hybridGui = ClickGuiController(hybridRuntime, ModuleRegistryIndex())
+        assertEquals(listOf("general.visual_qol"), hybridGui.rowsForCategory(FeatureCategory.GENERAL).map { it.featureId })
     }
 
     private class HeadlessTestCanvas(override val pixelDensity: Int = 3) : UiCanvas {

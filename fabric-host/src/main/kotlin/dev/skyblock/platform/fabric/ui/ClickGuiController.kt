@@ -360,7 +360,6 @@ class ClickGuiController(
     }
 
     fun rowsForCategory(category: FeatureCategory): List<CatalogFeatureRow> {
-        if (category == FeatureCategory.GENERAL) return emptyList()
         val rows = linkedMapOf<String, CatalogFeatureRow>()
         val query = searchQuery.trim().lowercase()
 

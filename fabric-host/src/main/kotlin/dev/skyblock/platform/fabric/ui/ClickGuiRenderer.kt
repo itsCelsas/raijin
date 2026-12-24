@@ -306,6 +306,7 @@ class ClickGuiRenderer(
         if (col.category == FeatureCategory.GENERAL) {
             renderGeneralColumnBody(
                 canvas = canvas,
+                col = col,
                 x = x,
                 startY = startY,
                 w = contentW,
@@ -347,20 +348,22 @@ class ClickGuiRenderer(
         }
     }
 
+    private fun measureClickGuiThemeSettingsHeight(density: UiDensityProfile): Int =
+        (density.settingRowHeight + 2) + // UI Tint swatches
+            density.sliderRowHeight +     // Surface Tint
+            density.sliderRowHeight +     // Opacity
+            density.settingRowHeight +    // Tint HUDs
+            density.settingRowHeight +    // UI Scale
+            density.settingRowHeight      // Reset Layout
+
     private fun measureColumnContentHeight(col: ColumnLayoutState, density: UiDensityProfile): Int {
-        if (col.category == FeatureCategory.GENERAL) {
-            var h = density.rowHeight // ClickGUI Theme row
-            if (controller.clickGuiThemeExpanded) {
-                h += density.settingRowHeight + 2 // UI Tint swatches
-                h += density.sliderRowHeight      // Surface Tint
-                h += density.sliderRowHeight      // Opacity
-                h += density.settingRowHeight     // Tint HUDs
-                h += density.settingRowHeight     // UI Scale
-                h += density.settingRowHeight     // Reset Layout
-            }
-            return h
-        }
         var total = 0
+        if (col.category == FeatureCategory.GENERAL) {
+            total += density.rowHeight // ClickGUI Theme row
+            if (controller.clickGuiThemeExpanded) {
+                total += measureClickGuiThemeSettingsHeight(density)
+            }
+        }
         for (row in controller.rowsForCategory(col.category)) {
             total += density.rowHeight
             val exp = controller.expandedFeatureKey
@@ -926,6 +929,7 @@ class ClickGuiRenderer(
 
     private fun renderGeneralColumnBody(
         canvas: UiCanvas,
+        col: ColumnLayoutState,
         x: Int,
         startY: Int,
         w: Int,
@@ -969,11 +973,10 @@ class ClickGuiRenderer(
             )
         }
         y += rowH
-        if (!controller.clickGuiThemeExpanded) return
-
-        val bodyH = measureColumnContentHeight(controller.column(FeatureCategory.GENERAL)!!, density) - rowH
-        canvas.fillRect(x, y, w, bodyH, tokens.expandedBodyBackground)
-        canvas.fillRect(x, y, 2, bodyH, tokens.accentColor)
+        if (controller.clickGuiThemeExpanded) {
+            val bodyH = measureClickGuiThemeSettingsHeight(density)
+            canvas.fillRect(x, y, w, bodyH, tokens.expandedBodyBackground)
+            canvas.fillRect(x, y, 2, bodyH, tokens.accentColor)
 
         // 1. UI Tint swatches
         val swRowH = density.settingRowHeight + 2
@@ -1065,6 +1068,23 @@ class ClickGuiRenderer(
         if (interactive && resetClip != null) {
             clickRegions.add(ClickRegion(resetClip, onLeft = { controller.resetLayout(lastViewportW, lastViewportH) }))
         }
+        y += resetRowH
+        }
+
+        // Render module-provided General features beneath ClickGUI
+        renderCategoryFeatureRows(
+            canvas = canvas,
+            col = col,
+            x = x,
+            startY = y,
+            w = w,
+            clipRect = clipRect,
+            tokens = tokens,
+            density = density,
+            mouseX = mouseX,
+            mouseY = mouseY,
+            interactive = interactive,
+        )
     }
 
     private fun renderThemeSliderRow(

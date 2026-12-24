@@ -86,7 +86,7 @@ class ModulesOverlayController(
 
     fun installedRows(): List<InstalledModuleAccordionRow> {
         val q = searchOrGitUrl.trim().lowercase()
-        val modules = runtime.loadedModules().filter { !it.manifest.isLibraryModule }
+        val modules = runtime.loadedModules().filter { it.featuresById.isNotEmpty() || !it.manifest.isLibraryModule }
         return modules
             .filter { mod ->
                 q.isEmpty() ||

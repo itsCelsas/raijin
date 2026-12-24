@@ -452,6 +452,7 @@ class PlatformRuntime(
         channel: ModuleChannel = ModuleChannel.STANDARD_VERIFIED,
         permissions: PermissionManifest = PermissionManifest(),
         commitSha: String = "builtin",
+        exportedPackages: List<String> = emptyList(),
     ) {
         val manifest = ModuleManifest(
             id = module.id,
@@ -461,6 +462,7 @@ class PlatformRuntime(
             repository = "https://github.com/skyblock-platform/${module.id}",
             license = "MIT",
             entrypoint = module::class.java.name,
+            exportedPackages = exportedPackages,
             permissions = permissions,
             features = module.features().map { it.descriptor },
         )
