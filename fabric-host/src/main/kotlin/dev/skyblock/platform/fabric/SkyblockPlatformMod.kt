@@ -129,7 +129,7 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         runtime = PlatformRuntime(
             dataRoot = dataRoot,
-            localChatSink = { versionAdapter.displayLocalChat(it) },
+            localChatSink = { versionAdapter.displayLocalChat(StrataBrand.formatChatMessage(it)) },
             outgoingChatSink = { versionAdapter.sendOutgoingChatOrCommand(it) },
             clipboardReader = { versionAdapter.readClipboard() },
             clipboardWriter = { versionAdapter.writeClipboard(it) },
@@ -314,27 +314,26 @@ object SkyblockPlatformMod : ClientModInitializer {
             worldCtx.flushTo(context.submitNodeCollector(), cameraState)
         }
 
-        // Client commands: /sbplatform [gui|hud|modules|dev|reload]
+        // Client commands: /strata [gui|hud|modules|dev|reload] (with /sbplatform alias)
         ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
-            dispatcher.register(
-                ClientCommands.literal("sbplatform")
-                    .executes { openClickGui(); 1 }
-                    .then(ClientCommands.literal("gui").executes { openClickGui(); 1 })
-                    .then(ClientCommands.literal("hud").executes { openHudEditor(); 1 })
-                    .then(ClientCommands.literal("modules").executes {
+            StrataBrand.registerClientCommands(
+                dispatcher = dispatcher,
+                literal = { name -> ClientCommands.literal(name) },
+                actions = StrataCommandActions(
+                    openClickGui = { openClickGui() },
+                    openHudEditor = { openHudEditor() },
+                    openModules = {
                         clickGuiController.modulesOverlayOpen = true
                         openClickGui()
-                        1
-                    })
-                    .then(ClientCommands.literal("dev").executes {
+                    },
+                    toggleDevOverlay = {
                         devOverlayController.visible = !devOverlayController.visible
                         clickGuiController.devOverlayVisible = devOverlayController.visible
-                        1
-                    })
-                    .then(ClientCommands.literal("reload").executes {
+                    },
+                    reloadActiveDevModule = {
                         devOverlayController.reloadActiveDevModule()
-                        1
-                    })
+                    },
+                ),
             )
         }
 

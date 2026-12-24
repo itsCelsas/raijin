@@ -2,6 +2,7 @@ package dev.skyblock.platform.fabric.ui
 
 import com.mojang.blaze3d.platform.InputConstants
 import dev.skyblock.platform.fabric.SkyblockPlatformMod
+import dev.skyblock.platform.fabric.StrataBrand
 import dev.skyblock.platform.registry.RegistryRelease
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
@@ -26,7 +27,7 @@ class ClickGuiScreen(
     private val onPlaySound: (String) -> Unit = { id -> SkyblockPlatformMod.versionAdapter.playSound(id, 0.8f, 1.0f) },
     private val onReadClipboard: () -> String? = { SkyblockPlatformMod.versionAdapter.readClipboard() },
     private val onToggleDevOverlay: (Boolean) -> Unit = { visible -> SkyblockPlatformMod.devOverlayController.visible = visible },
-) : Screen(Component.literal("SkyBlock Platform ClickGUI")) {
+) : Screen(Component.literal(StrataBrand.CLICKGUI_TITLE)) {
 
     private val renderer = ClickGuiRenderer(
         controller = controller,

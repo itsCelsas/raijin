@@ -1421,7 +1421,7 @@ class ClickGuiRenderer(
 
         val footerY = y + h - footerH
         UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, footerY, w - 2, 0xFF222530.toInt())
-        val statusText = modulesController.lastStatusMessage ?: "Fabric $runningMcVersion · ${modulesController.installedRows().size} modules"
+        val statusText = modulesController.lastStatusMessage ?: "Strata · Fabric $runningMcVersion · ${modulesController.installedRows().size} modules"
         UiDrawPrimitives.drawTextTruncated(canvas, statusText, (x + 12).toFloat(), footerY + (footerH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, w - 24, 0xFF676F80.toInt(), density.metaTextScale)
         UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, 0xFF262A35.toInt())
     }
@@ -1568,7 +1568,7 @@ class ClickGuiRenderer(
         // Clean Search... field (matches Odin/Noamm bottom search bar)
         val searchRect = UiRect(dx + 2, dy + 2, (searchEndX - dx - 4).coerceAtLeast(48), dockH - 4)
         val caret = if (searchFocused && (cursorBlinkFrame / 20L) % 2L == 0L) "|" else ""
-        val searchText = if (controller.searchQuery.isEmpty() && !searchFocused) "Search..." else "${controller.searchQuery}$caret"
+        val searchText = if (controller.searchQuery.isEmpty() && !searchFocused) "Search Strata..." else "${controller.searchQuery}$caret"
         val searchColor = if (controller.searchQuery.isEmpty() && !searchFocused) 0xFF6B7280.toInt() else 0xFFF2F5FA.toInt()
         UiDrawPrimitives.drawTextTruncated(canvas, searchText, (dx + 10).toFloat(), textY, searchRect.w - 14, searchColor, scale)
         if (interactive) {
@@ -1668,7 +1668,7 @@ class ClickGuiRenderer(
                 val oidcW = canvas.measureText("OIDC OK", metaScale)
                 canvas.drawText("OIDC OK", (x + w - pad - oidcW).toFloat(), (y + pad + 1).toFloat(), tokens.semanticVerifiedGreen, metaScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, "Install ${modal.release.manifest.name}", (x + pad).toFloat(), (y + pad).toFloat(), w - pad * 2 - oidcW - 10, 0xFFF2F5FA.toInt(), titleScale)
-                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · sandboxed", (x + pad).toFloat(), (y + pad + 15).toFloat(), w - pad * 2, 0xFF676F80.toInt(), metaScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · Strata sandbox", (x + pad).toFloat(), (y + pad + 15).toFloat(), w - pad * 2, 0xFF676F80.toInt(), metaScale)
 
                 val div1Y = y + pad + 29
                 UiDrawPrimitives.drawHorizontalDivider(canvas, x + pad, div1Y, w - pad * 2, 0xFF1F222C.toInt())
@@ -1746,7 +1746,7 @@ class ClickGuiRenderer(
                 val targetName = alpha?.targets?.firstOrNull()?.substringAfterLast('.') ?: "Minecraft"
                 UiDrawPrimitives.drawTextTruncated(canvas, "Ships raw Mixins targeting $targetName.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFEDF0F5.toInt(), bodyScale)
                 py += 13
-                UiDrawPrimitives.drawTextTruncated(canvas, "Bypasses sandbox and permissions completely.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFC7CEDB.toInt(), bodyScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "Bypasses Strata sandbox and permissions.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFC7CEDB.toInt(), bodyScale)
                 py += 18
 
                 canvas.drawText("Core PR", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)

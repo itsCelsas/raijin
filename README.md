@@ -1,10 +1,29 @@
-# SkyBlock Platform
+<p align="center">
+  <img src="assets/logo-dark.png" alt="Strata logo" width="680" />
+</p>
 
-A Fabric-based modding platform for modern Hypixel SkyBlock with hot-reloadable sandboxed Kotlin and Java modules, feature-first provider switching, unified HUD and config management, and Git-backed provenance verification.
+# Strata
+
+One host. Sandboxed SkyBlock modules.
+
+Strata is a Fabric modding platform for modern Hypixel SkyBlock. It runs Kotlin and Java modules inside bytecode-verified isolated classloaders with per-feature crash circuit breakers, localhost hot reload, feature-first provider switching, a unified ClickGUI and HUD editor, and Git-backed OIDC provenance verification.
+
+## In-Game Commands and Keybinds
+
+- `/strata` (or `/sbplatform`) opens the unified ClickGUI. Subcommands: `gui`, `hud`, `modules`, `dev`, `reload`.
+- `Right Shift` opens the Strata ClickGUI.
+- `Ctrl + R` hot-reloads the active local development module without restarting Minecraft.
+
+## Brand Assets
+
+- [assets/logo.svg](assets/logo.svg)
+- [assets/icon.svg](assets/icon.svg)
+- [assets/logo-dark.png](assets/logo-dark.png)
+- [assets/logo-icon.png](assets/logo-icon.png)
 
 ## Documentation
 
-- [Platform Specification](docs/spec.md)
+- [Strata Platform Specification](docs/spec.md)
 - ClickGUI UI Mockups:
   - [01 Feature Catalog ClickGUI](docs/ui/01-feature-catalog-clickgui.svg)
   - [02 Modules and Packs Browser](docs/ui/02-modules-browser-clickgui.svg)
