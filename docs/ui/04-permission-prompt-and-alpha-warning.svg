@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bgWorld4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1118"/>
+      <stop offset="100%" stop-color="#0b0e14"/>
+    </linearGradient>
+    <filter id="dlgShad4" x="-14%" y="-14%" width="128%" height="128%">
+      <feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#000000" flood-opacity="0.72"/>
+    </filter>
+    <clipPath id="alphaClip"><rect x="670" y="200" width="396" height="296" rx="8"/></clipPath>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+    </style>
+  </defs>
+
+  <!-- Dimmed ClickGUI columns behind modals (consistent 5-column spacing) -->
+  <rect width="1280" height="720" fill="url(#bgWorld4)"/>
+  <g opacity="0.2">
+    <rect x="44" y="42" width="232" height="528" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="294" y="42" width="222" height="236" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="534" y="42" width="222" height="236" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="774" y="42" width="222" height="207" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="1014" y="42" width="222" height="32" rx="7" fill="#171920" stroke="#252832"/>
+  </g>
+
+  <text x="412" y="182" text-anchor="middle" class="sans" font-size="11" font-weight="600" letter-spacing="0.06em" fill="#676f80">STANDARD GIT INSTALL</text>
+  <text x="868" y="182" text-anchor="middle" class="sans" font-size="11" font-weight="600" letter-spacing="0.06em" fill="#8f585d">OPT-IN ALPHA MIXIN</text>
+
+  <!-- LEFT DIALOG: Standard Sandboxed Permission Prompt -->
+  <g filter="url(#dlgShad4)">
+    <rect x="214" y="200" width="396" height="296" rx="8" fill="#121317" stroke="#272b36" stroke-width="1"/>
+  </g>
+
+  <text x="234" y="229" class="sans" font-size="14" font-weight="600" fill="#f2f5fa">Install Acme Dungeons</text>
+  <text x="590" y="229" text-anchor="end" class="mono" font-size="10.5" fill="#3fb950">OIDC ✓</text>
+  <text x="234" y="247" class="mono" font-size="10.5" fill="#676f80">acme/dungeons @ a8f3c12 · MIT · sandboxed</text>
+  <line x1="234" y1="262" x2="590" y2="262" stroke="#1f222c"/>
+
+  <text x="234" y="286" class="sans" font-size="11.5" fill="#7d8596">Network</text>
+  <text x="316" y="286" class="mono" font-size="11" fill="#edf0f5">api.hypixel.net</text>
+  <text x="590" y="286" text-anchor="end" class="sans" font-size="10.5" fill="#5a6273">only</text>
+
+  <text x="234" y="316" class="sans" font-size="11.5" fill="#7d8596">Chat</text>
+  <text x="316" y="316" class="sans" font-size="11.5" fill="#edf0f5">Party chat, /warp, /joininstance</text>
+  <text x="316" y="332" class="sans" font-size="10.5" fill="#5a6273">Destructive commands hard-blocked</text>
+
+  <text x="234" y="362" class="sans" font-size="11.5" fill="#7d8596">Clipboard</text>
+  <text x="316" y="362" class="sans" font-size="11.5" fill="#edf0f5">Write only</text>
+
+  <line x1="234" y1="382" x2="590" y2="382" stroke="#1f222c"/>
+  <text x="234" y="405" class="sans" font-size="11.5" fill="#828a9c">Enables <tspan fill="#edf0f5" font-weight="600">Dungeon Map</tspan> only. 13 other features stay off.</text>
+
+  <line x1="214" y1="438" x2="610" y2="438" stroke="#1f222c"/>
+  <text x="234" y="471" class="sans" font-size="11.5" fill="#676f80">Source</text>
+  <rect x="414" y="453" width="68" height="27" rx="5" fill="#181a22" stroke="#282c38"/>
+  <text x="448" y="471" text-anchor="middle" class="sans" font-size="11.5" fill="#c7cedb">Cancel</text>
+  <rect x="490" y="453" width="100" height="27" rx="5" fill="#5b9cf6"/>
+  <text x="540" y="471" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#ffffff">Allow</text>
+
+  <!-- RIGHT DIALOG: Opt-in Alpha Mixin Warning (seamless clipped top red accent) -->
+  <g filter="url(#dlgShad4)">
+    <g clip-path="url(#alphaClip)">
+      <rect x="670" y="200" width="396" height="296" fill="#121317"/>
+      <rect x="670" y="200" width="396" height="3" fill="#da3633"/>
+    </g>
+    <rect x="670" y="200" width="396" height="296" rx="8" fill="none" stroke="#5c2329" stroke-width="1"/>
+  </g>
+
+  <text x="690" y="229" class="sans" font-size="14" font-weight="600" fill="#f2f5fa">Unsandboxed Alpha Mixin</text>
+  <text x="1046" y="229" text-anchor="end" class="mono" font-size="10" fill="#f85149">RESTART</text>
+  <text x="690" y="247" class="mono" font-size="10.5" fill="#828a9c">kuudra-bossbar-alpha · Fabric 26.3 only</text>
+  <line x1="690" y1="262" x2="1046" y2="262" stroke="#241b20"/>
+
+  <text x="690" y="286" class="sans" font-size="12" fill="#edf0f5">Ships raw Fabric Mixins targeting <tspan class="mono" fill="#f85149">BossHealthOverlay</tspan>.</text>
+  <text x="690" y="305" class="sans" font-size="12" fill="#c7cedb">Bypasses sandbox and permissions completely.</text>
+
+  <text x="690" y="338" class="sans" font-size="11.5" fill="#7d8596">Core PR</text>
+  <text x="760" y="338" class="mono" font-size="11" fill="#5b9cf6">platform-core#142</text>
+  <text x="690" y="362" class="sans" font-size="11.5" fill="#7d8596">Commit</text>
+  <text x="760" y="362" class="mono" font-size="11" fill="#c7cedb">kuudra-dev/bossbar @ 91d4f02</text>
+
+  <line x1="690" y1="382" x2="1046" y2="382" stroke="#241b20"/>
+  <rect x="690" y="398" width="14" height="14" rx="3" fill="#da3633"/>
+  <path d="M693.5 405 L696 407.5 L700.5 402.5" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="712" y="409" class="sans" font-size="11.5" fill="#edf0f5">I read the source and accept unsandboxed risk</text>
+
+  <line x1="670" y1="438" x2="1066" y2="438" stroke="#241b20"/>
+  <text x="690" y="471" class="sans" font-size="11.5" fill="#676f80">Open PR</text>
+  <rect x="846" y="453" width="68" height="27" rx="5" fill="#181a22" stroke="#282c38"/>
+  <text x="880" y="471" text-anchor="middle" class="sans" font-size="11.5" fill="#c7cedb">Cancel</text>
+  <rect x="922" y="453" width="124" height="27" rx="5" fill="#da3633"/>
+  <text x="984" y="471" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#ffffff">Install &amp; Restart</text>
+</svg>

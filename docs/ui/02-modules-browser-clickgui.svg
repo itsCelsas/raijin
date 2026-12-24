@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bgWorld2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1118"/>
+      <stop offset="100%" stop-color="#0b0e14"/>
+    </linearGradient>
+    <filter id="modalShadow2" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.72"/>
+    </filter>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+    </style>
+  </defs>
+
+  <!-- Dimmed ClickGUI columns behind compact Modules overlay -->
+  <rect width="1280" height="720" fill="url(#bgWorld2)"/>
+  <g opacity="0.2">
+    <rect x="44" y="42" width="232" height="528" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="294" y="42" width="222" height="236" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="534" y="42" width="222" height="236" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="774" y="42" width="222" height="207" rx="7" fill="#121317" stroke="#252832"/>
+    <rect x="1014" y="42" width="222" height="32" rx="7" fill="#171920" stroke="#252832"/>
+  </g>
+
+  <!-- COMPACT FLOATING MODULES OVERLAY (680 x 476) -->
+  <g filter="url(#modalShadow2)">
+    <rect x="300" y="106" width="680" height="476" rx="8" fill="#121317" stroke="#262a35" stroke-width="1"/>
+  </g>
+
+  <!-- Slim Top Bar -->
+  <path d="M308 106 H972 A8 8 0 0 1 980 114 V146 H300 V114 A8 8 0 0 1 308 106 Z" fill="#16181f"/>
+  <line x1="300" y1="146" x2="980" y2="146" stroke="#232732"/>
+
+  <text x="318" y="130" class="sans" font-size="12" font-weight="600" fill="#f2f5fa">Installed (4)</text>
+  <line x1="318" y1="145" x2="386" y2="145" stroke="#5b9cf6" stroke-width="2"/>
+  <text x="404" y="130" class="sans" font-size="12" fill="#7d8596">Registry</text>
+  <text x="470" y="130" class="sans" font-size="12" fill="#7d8596">Libraries (2)</text>
+  <text x="556" y="130" class="sans" font-size="12" fill="#7d8596">Alpha (Off)</text>
+
+  <!-- Inline Search / Paste Git URL -->
+  <rect x="646" y="114" width="286" height="24" rx="4" fill="#0f1015" stroke="#262a35"/>
+  <text x="656" y="130" class="sans" font-size="11" fill="#676f80">Search modules or paste Git repo URL...</text>
+  <text x="962" y="131" text-anchor="end" class="sans" font-size="13" fill="#676f80">×</text>
+
+  <!-- ACCORDION ROW 1: Acme Dungeons (EXPANDED INLINE) -->
+  <rect x="301" y="147" width="678" height="36" fill="#181c26"/>
+  <rect x="301" y="147" width="2.5" height="36" fill="#5b9cf6"/>
+  <circle cx="316" cy="165" r="3" fill="#3fb950"/>
+  <text x="328" y="169" class="sans" font-size="12.5" font-weight="600" fill="#f2f5fa">Acme Dungeons</text>
+  <text x="430" y="169" class="mono" font-size="10.5" fill="#676f80">v1.2.0 · github.com/acme/dungeons</text>
+  <text x="942" y="169" text-anchor="end" class="mono" font-size="10.5" fill="#9aa2b1">4/14 on</text>
+  <text x="962" y="169" text-anchor="end" class="sans" font-size="10.5" fill="#5b9cf6">▾</text>
+
+  <!-- Expanded Accordion Body (generous vertical spacing) -->
+  <rect x="301" y="183" width="678" height="178" fill="#0e0f13"/>
+  <rect x="301" y="183" width="2.5" height="178" fill="#2c3d59"/>
+
+  <text x="318" y="203" class="mono" font-size="10.5" fill="#3fb950">OIDC ✓</text>
+  <text x="366" y="203" class="mono" font-size="10.5" fill="#7d8596">a8f3c12 · 26.3+26.4 · perms: api.hypixel.net, party chat · dep: dungeon-core ^2.1</text>
+
+  <!-- Compact 2-Column Clickable Feature Grid -->
+  <rect x="318" y="216" width="312" height="24" rx="4" fill="#182030"/>
+  <rect x="318" y="216" width="2" height="24" fill="#5b9cf6"/>
+  <text x="328" y="232" class="sans" font-size="11.5" fill="#edf0f5">Dungeon Map</text>
+  <text x="620" y="232" text-anchor="end" class="mono" font-size="9.5" fill="#5b9cf6">on</text>
+
+  <rect x="318" y="244" width="312" height="24" rx="4" fill="#182030"/>
+  <rect x="318" y="244" width="2" height="24" fill="#5b9cf6"/>
+  <text x="328" y="260" class="sans" font-size="11.5" fill="#edf0f5">Starred Mob Highlights</text>
+  <text x="620" y="260" text-anchor="end" class="mono" font-size="9.5" fill="#5b9cf6">on</text>
+
+  <rect x="318" y="272" width="312" height="24" rx="4" fill="#182030"/>
+  <rect x="318" y="272" width="2" height="24" fill="#5b9cf6"/>
+  <text x="328" y="288" class="sans" font-size="11.5" fill="#edf0f5">300 Score Callout</text>
+  <text x="620" y="288" text-anchor="end" class="mono" font-size="9.5" fill="#5b9cf6">on</text>
+
+  <rect x="646" y="216" width="316" height="24" rx="4" fill="#13151b"/>
+  <text x="656" y="232" class="sans" font-size="11.5" fill="#828a9c">Secret Waypoints</text>
+  <text x="952" y="232" text-anchor="end" class="mono" font-size="9.5" fill="#4f5666">off</text>
+
+  <rect x="646" y="244" width="316" height="24" rx="4" fill="#13151b"/>
+  <text x="656" y="260" class="sans" font-size="11.5" fill="#828a9c">Blood Camp Timer</text>
+  <text x="952" y="260" text-anchor="end" class="mono" font-size="9.5" fill="#4f5666">off</text>
+
+  <rect x="646" y="272" width="316" height="24" rx="4" fill="#13151b"/>
+  <text x="656" y="288" class="sans" font-size="11.5" fill="#676f80">Terminal Solvers</text>
+  <text x="952" y="288" text-anchor="end" class="sans" font-size="10" fill="#d29922">Odin active</text>
+
+  <text x="318" y="315" class="sans" font-size="10.5" fill="#5a6273">+ 8 more features in pack</text>
+
+  <!-- Inline Action Bar -->
+  <line x1="318" y1="328" x2="962" y2="328" stroke="#1b1e27"/>
+  <text x="318" y="348" class="sans" font-size="11.5" font-weight="600" fill="#5b9cf6">Enable Whole Pack</text>
+  <text x="456" y="348" class="sans" font-size="11.5" fill="#828a9c">Disable All</text>
+  <text x="546" y="348" class="sans" font-size="11.5" fill="#828a9c">Git Source</text>
+  <text x="962" y="348" text-anchor="end" class="sans" font-size="11.5" fill="#f85149">Uninstall</text>
+
+  <line x1="300" y1="361" x2="980" y2="361" stroke="#222530"/>
+
+  <!-- ACCORDION ROW 2: Odin Legit Suite -->
+  <circle cx="316" cy="383" r="3" fill="#3fb950"/>
+  <text x="328" y="387" class="sans" font-size="12.5" font-weight="500" fill="#dce1ea">Odin Legit Suite</text>
+  <text x="434" y="387" class="mono" font-size="10.5" fill="#5a6273">v2.4.1 · github.com/odin-legit/suite</text>
+  <rect x="814" y="373" width="66" height="20" rx="4" fill="#1a2436" stroke="#2c4469"/>
+  <text x="847" y="387" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#79b8ff">Update</text>
+  <text x="942" y="387" text-anchor="end" class="mono" font-size="10.5" fill="#7d8596">6/18 on</text>
+  <text x="962" y="387" text-anchor="end" class="sans" font-size="10.5" fill="#5a6273">▸</text>
+  <line x1="316" y1="404" x2="964" y2="404" stroke="#1b1e27"/>
+
+  <!-- ACCORDION ROW 3: SkyEconomy Pack -->
+  <circle cx="316" cy="426" r="3" fill="#3fb950"/>
+  <text x="328" y="430" class="sans" font-size="12.5" font-weight="500" fill="#dce1ea">SkyEconomy Pack</text>
+  <text x="444" y="430" class="mono" font-size="10.5" fill="#5a6273">v0.9.3 · github.com/skyecon/pack</text>
+  <text x="942" y="430" text-anchor="end" class="mono" font-size="10.5" fill="#7d8596">2/9 on</text>
+  <text x="962" y="430" text-anchor="end" class="sans" font-size="10.5" fill="#5a6273">▸</text>
+  <line x1="316" y1="447" x2="964" y2="447" stroke="#1b1e27"/>
+
+  <!-- ACCORDION ROW 4: Garden Utils -->
+  <circle cx="316" cy="469" r="3" fill="#3fb950"/>
+  <text x="328" y="473" class="sans" font-size="12.5" font-weight="500" fill="#dce1ea">Garden Utils</text>
+  <text x="412" y="473" class="mono" font-size="10.5" fill="#5a6273">v1.0.4 · github.com/garden-sb/utils</text>
+  <text x="942" y="473" text-anchor="end" class="mono" font-size="10.5" fill="#7d8596">1/5 on</text>
+  <text x="962" y="473" text-anchor="end" class="sans" font-size="10.5" fill="#5a6273">▸</text>
+
+  <!-- Clean Status Footer (Zero duplication of Alpha tab) -->
+  <line x1="300" y1="544" x2="980" y2="544" stroke="#222530"/>
+  <text x="318" y="567" class="mono" font-size="10.5" fill="#676f80">Fabric 26.3 · All 4 modules OIDC verified · 2 shared libraries active</text>
+  <text x="962" y="567" text-anchor="end" class="sans" font-size="11" fill="#5b9cf6">Check Updates</text>
+
+  <!-- Consistent Bottom Dock (pixel-identical to 01, with Modules active) -->
+  <g>
+    <rect x="372" y="622" width="536" height="36" rx="8" fill="#121317" stroke="#252832"/>
+    <circle cx="389" cy="639.5" r="4" fill="none" stroke="#5a6273" stroke-width="1.3"/>
+    <line x1="392" y1="642.5" x2="395" y2="645.5" stroke="#5a6273" stroke-width="1.3" stroke-linecap="round"/>
+    <text x="403" y="644" class="sans" font-size="11.5" fill="#5a6273">Search features or settings...</text>
+    <text x="614" y="644" text-anchor="end" class="mono" font-size="10" fill="#4f5666">/</text>
+
+    <line x1="628" y1="630" x2="628" y2="650" stroke="#232732"/>
+    <rect x="633" y="627" width="64" height="26" rx="5" fill="#1c2434"/>
+    <text x="665" y="644" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#5b9cf6">Modules</text>
+
+    <line x1="702" y1="630" x2="702" y2="650" stroke="#232732"/>
+    <text x="730" y="644" text-anchor="middle" class="sans" font-size="11.5" fill="#9aa2b1">HUD</text>
+
+    <line x1="758" y1="630" x2="758" y2="650" stroke="#232732"/>
+    <text x="798" y="644" text-anchor="middle" class="sans" font-size="11.5" fill="#9aa2b1">M7 ▾</text>
+
+    <line x1="838" y1="630" x2="838" y2="650" stroke="#232732"/>
+    <circle cx="854" cy="640" r="2.8" fill="#3fb950"/>
+    <text x="864" y="644" class="sans" font-size="11.5" fill="#9aa2b1">Dev</text>
+  </g>
+</svg>

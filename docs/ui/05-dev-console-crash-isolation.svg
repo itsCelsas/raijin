@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="liveWorld5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1118"/>
+      <stop offset="55%" stop-color="#141b28"/>
+      <stop offset="100%" stop-color="#0c1018"/>
+    </linearGradient>
+    <filter id="devShad" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+    <style>
+      .sans { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+    </style>
+  </defs>
+
+  <!-- LIVE MINECRAFT VIEWPORT (Proves game stays running at 240 FPS while 1 feature crashes!) -->
+  <rect width="1280" height="720" fill="url(#liveWorld5)"/>
+  <g opacity="0.24" stroke="#2c3547" fill="none">
+    <polygon points="480,240 800,240 1160,640 120,640" fill="#0f141e"/>
+    <line x1="480" y1="240" x2="120" y2="40"/>
+    <line x1="800" y1="240" x2="1160" y2="40"/>
+  </g>
+  <!-- Crosshair -->
+  <g opacity="0.55" stroke="#d0d7e3" stroke-width="1.3">
+    <line x1="633" y1="360" x2="647" y2="360"/>
+    <line x1="640" y1="353" x2="640" y2="367"/>
+  </g>
+
+  <!-- Live Running Dungeon Map (Top-Left — completely unaffected by sibling crash!) -->
+  <rect x="18" y="18" width="152" height="174" rx="5" fill="#0c0e14" fill-opacity="0.86" stroke="#232836"/>
+  <g transform="translate(29, 28)">
+    <rect x="0" y="14" width="21" height="21" rx="2" fill="#2ea043"/>
+    <rect x="25" y="14" width="21" height="21" rx="2" fill="#8957e5"/>
+    <rect x="50" y="14" width="46" height="21" rx="2" fill="#388bfd"/>
+    <rect x="25" y="39" width="21" height="21" rx="2" fill="#d29922"/>
+    <rect x="50" y="39" width="21" height="21" rx="2" fill="#2ea043"/>
+    <rect x="75" y="39" width="21" height="21" rx="2" fill="#da3633"/>
+    <rect x="25" y="64" width="21" height="21" rx="2" fill="#2ea043"/>
+    <rect x="50" y="64" width="21" height="21" rx="2" fill="#30363d"/>
+    <rect x="100" y="14" width="21" height="21" rx="2" fill="#30363d"/>
+    <circle cx="62" cy="24.5" r="3.4" fill="#ffffff" stroke="#0d1117" stroke-width="1.1"/>
+    <text x="0" y="114" class="mono" font-size="10" fill="#e6edf3">304 S+ · 48/49</text>
+    <text x="0" y="130" class="mono" font-size="10" fill="#3fb950">240 FPS · OK</text>
+  </g>
+
+  <!-- Live Hotbar at Bottom Center -->
+  <g opacity="0.45">
+    <rect x="458" y="676" width="364" height="30" rx="2" fill="#12161f" stroke="#2d3444"/>
+    <line x1="498" y1="676" x2="498" y2="706" stroke="#2d3444"/>
+    <line x1="538" y1="676" x2="538" y2="706" stroke="#2d3444"/>
+    <line x1="578" y1="676" x2="578" y2="706" stroke="#2d3444"/>
+    <line x1="618" y1="676" x2="618" y2="706" stroke="#2d3444"/>
+    <line x1="658" y1="676" x2="658" y2="706" stroke="#2d3444"/>
+    <line x1="698" y1="676" x2="698" y2="706" stroke="#2d3444"/>
+    <line x1="738" y1="676" x2="738" y2="706" stroke="#2d3444"/>
+    <line x1="778" y1="676" x2="778" y2="706" stroke="#2d3444"/>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- TOP-RIGHT FLOATING CLICKGUI DEV COLUMN (242px wide!)      -->
+  <!-- ========================================================= -->
+  <g filter="url(#devShad)">
+    <rect x="1020" y="18" width="242" height="240" rx="7" fill="#121317" fill-opacity="0.95" stroke="#252832"/>
+    <path d="M1027 18 H1255 A7 7 0 0 1 1262 25 V48 H1020 V25 A7 7 0 0 1 1027 18 Z" fill="#171920"/>
+    <line x1="1020" y1="48" x2="1262" y2="48" stroke="#232630"/>
+    <circle cx="1034" cy="33" r="3" fill="#3fb950"/>
+    <text x="1044" y="37" class="mono" font-size="11" font-weight="600" fill="#edf0f5">acme-dungeons</text>
+    <text x="1250" y="37" text-anchor="end" class="mono" font-size="10" fill="#5b9cf6">142ms</text>
+
+    <!-- Local status + Reload button -->
+    <text x="1032" y="69" class="mono" font-size="10" fill="#676f80">sandbox on · localhost</text>
+    <rect x="1192" y="55" width="58" height="20" rx="4" fill="#1b2638" stroke="#2c4469"/>
+    <text x="1221" y="69" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#79b8ff">Reload</text>
+    <line x1="1030" y1="84" x2="1252" y2="84" stroke="#1d2029"/>
+
+    <!-- Feature Health Rows (Compact 28px each) -->
+    <circle cx="1034" cy="103" r="2.8" fill="#3fb950"/>
+    <text x="1044" y="107" class="mono" font-size="11" fill="#c7cedb">dungeon.map</text>
+    <text x="1250" y="107" text-anchor="end" class="mono" font-size="10" fill="#5a6273">0.3ms</text>
+
+    <rect x="1025" y="118" width="232" height="26" rx="4" fill="#1f1519"/>
+    <circle cx="1034" cy="131" r="2.8" fill="#f85149"/>
+    <text x="1044" y="135" class="mono" font-size="11" font-weight="600" fill="#f2f5fa">score_callout</text>
+    <text x="1250" y="135" text-anchor="end" class="mono" font-size="10" fill="#f85149">paused</text>
+
+    <circle cx="1034" cy="159" r="2.8" fill="#d29922"/>
+    <text x="1044" y="163" class="mono" font-size="11" fill="#e6edf3">secret_ping</text>
+    <text x="1250" y="163" text-anchor="end" class="mono" font-size="10" fill="#d29922">blocked</text>
+
+    <circle cx="1034" cy="187" r="2.8" fill="#3fb950"/>
+    <text x="1044" y="191" class="mono" font-size="11" fill="#c7cedb">star_mobs</text>
+    <text x="1250" y="191" text-anchor="end" class="mono" font-size="10" fill="#5a6273">0.1ms</text>
+
+    <circle cx="1034" cy="215" r="2.8" fill="#3fb950"/>
+    <text x="1044" y="219" class="mono" font-size="11" fill="#c7cedb">blood_timer</text>
+    <text x="1250" y="219" text-anchor="end" class="mono" font-size="10" fill="#5a6273">0.0ms</text>
+
+    <line x1="1030" y1="232" x2="1252" y2="232" stroke="#1d2029"/>
+    <text x="1141" y="248" text-anchor="middle" class="sans" font-size="9.5" fill="#5a6273">Ctrl+R reloads without restarting MC</text>
+  </g>
+
+  <!-- ========================================================= -->
+  <!-- BOTTOM-LEFT COMPACT DIAGNOSTICS TERMINAL (Above chat!)    -->
+  <!-- ========================================================= -->
+  <g filter="url(#devShad)">
+    <rect x="18" y="424" width="564" height="234" rx="7" fill="#101217" fill-opacity="0.94" stroke="#252934"/>
+    <!-- Slim Header -->
+    <path d="M25 424 H575 A7 7 0 0 1 582 431 V452 H18 V431 A7 7 0 0 1 25 424 Z" fill="#16181f"/>
+    <line x1="18" y1="452" x2="582" y2="452" stroke="#222631"/>
+    <text x="30" y="442" class="sans" font-size="11.5" font-weight="600" fill="#edf0f5">Dev Diagnostics (2)</text>
+    <text x="158" y="442" class="sans" font-size="11" fill="#676f80">Stdout</text>
+    <text x="570" y="442" text-anchor="end" class="sans" font-size="11" fill="#676f80">Clear  ·  ×</text>
+
+    <!-- Entry 1: Per-Feature Circuit Breaker Crash -->
+    <rect x="28" y="464" width="2.5" height="86" rx="1.2" fill="#f85149"/>
+    <text x="40" y="477" class="sans" font-size="12" font-weight="600" fill="#f2f5fa">score_callout paused</text>
+    <text x="172" y="477" class="sans" font-size="11" fill="#828a9c">NullPointerException (game kept running)</text>
+    <text x="570" y="477" text-anchor="end" class="sans" font-size="11" font-weight="600" fill="#5b9cf6">Retry</text>
+
+    <text x="40" y="497" class="mono" font-size="10.5" fill="#f85149">Cannot invoke DungeonRoom.getSecrets() because room is null</text>
+    <text x="40" y="514" class="mono" font-size="10.5" fill="#5b9cf6">  at com.acme.ScoreCallout.onChat(ScoreCallout.kt:48)</text>
+    <text x="40" y="531" class="mono" font-size="10.5" fill="#676f80">  at platform.runtime.FeatureBoundary.dispatch(Boundary.kt:94)</text>
+    <text x="40" y="547" class="mono" font-size="10" fill="#3fb950">  Swept 2 listeners · save file to auto-reload</text>
+
+    <line x1="28" y1="562" x2="570" y2="562" stroke="#1c202a"/>
+
+    <!-- Entry 2: Dev Mode Sandbox Violation -->
+    <rect x="28" y="574" width="2.5" height="72" rx="1.2" fill="#d29922"/>
+    <text x="40" y="587" class="sans" font-size="12" font-weight="600" fill="#f2f5fa">secret_ping blocked by sandbox</text>
+    <text x="570" y="587" text-anchor="end" class="mono" font-size="10" fill="#d29922">SecretPing.kt:31</text>
+
+    <text x="40" y="606" class="mono" font-size="10.5" fill="#d29922">Forbidden API: java/nio/file/Files.readString</text>
+    <text x="40" y="623" class="mono" font-size="10.5" fill="#3fb950">Fix: sdk.storage.readText("routes.json")</text>
+    <text x="40" y="640" class="sans" font-size="10.5" fill="#7d8596">Blocked in dev mode so you catch violations before release.</text>
+  </g>
+</svg>
