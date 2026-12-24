@@ -29,8 +29,6 @@ dependencies {
     include(project(":sdk"))
     include(project(":registry"))
     include(project(":runtime"))
-    include("org.ow2.asm:asm:$asmVersion")
-    include("org.ow2.asm:asm-tree:$asmVersion")
 
     testImplementation("org.junit.jupiter:junit-jupiter-api:$junitVersion")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:$junitVersion")

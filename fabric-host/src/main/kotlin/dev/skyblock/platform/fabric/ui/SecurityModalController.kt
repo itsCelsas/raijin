@@ -1,0 +1,98 @@
+package dev.skyblock.platform.fabric.ui
+
+import dev.skyblock.platform.registry.AlphaInstallDecision
+import dev.skyblock.platform.registry.AlphaMixinPolicy
+import dev.skyblock.platform.registry.ClipboardPermission
+import dev.skyblock.platform.registry.RegistryRelease
+
+sealed interface ActiveSecurityModal {
+    data class StandardPermissionPrompt(
+        val release: RegistryRelease,
+        val requestedFeatureId: String?,
+        val requestedFeatureName: String?,
+        val otherFeaturesCount: Int,
+        val networkSummary: String,
+        val chatSummary: String,
+        val clipboardSummary: String,
+    ) : ActiveSecurityModal
+
+    data class AlphaMixinWarning(
+        val release: RegistryRelease,
+        val targetMcVersion: String,
+        var riskAcknowledged: Boolean = false,
+    ) : ActiveSecurityModal
+}
+
+/**
+ * Pure-logic controller for `04-permission-prompt-and-alpha-warning.svg`.
+ */
+class SecurityModalController(
+    private val runningMcVersion: String,
+) {
+    var activeModal: ActiveSecurityModal? = null
+        private set
+
+    fun openInstallPrompt(release: RegistryRelease, requestedFeatureId: String? = null) {
+        if (release.manifest.isAlphaMixinModule) {
+            activeModal = ActiveSecurityModal.AlphaMixinWarning(
+                release = release,
+                targetMcVersion = runningMcVersion,
+                riskAcknowledged = false,
+            )
+            return
+        }
+
+        val perms = release.manifest.permissions
+        val networkSummary = if (perms.httpDomains.isEmpty()) "None" else perms.httpDomains.joinToString(", ")
+        val chatParts = mutableListOf<String>()
+        if ("chat.send.party" in perms.chat) chatParts.add("Party chat")
+        if ("chat.send.guild" in perms.chat) chatParts.add("Guild chat")
+        if ("chat.send.safe_commands" in perms.chat) chatParts.add("/warp, /joininstance")
+        if ("chat.send.high_risk" in perms.chat) chatParts.add("High-risk outgoing chat")
+        val chatSummary = if (chatParts.isEmpty()) "Local display only" else chatParts.joinToString(", ")
+
+        val clipSummary = when {
+            ClipboardPermission.READ in perms.clipboard && ClipboardPermission.WRITE in perms.clipboard -> "Read & Write"
+            ClipboardPermission.WRITE in perms.clipboard -> "Write only"
+            ClipboardPermission.READ in perms.clipboard -> "Read only"
+            else -> "None"
+        }
+
+        val reqFeature = requestedFeatureId?.let { id -> release.manifest.features.firstOrNull { it.id == id } }
+        val otherCount = (release.manifest.features.size - if (reqFeature != null) 1 else 0).coerceAtLeast(0)
+
+        activeModal = ActiveSecurityModal.StandardPermissionPrompt(
+            release = release,
+            requestedFeatureId = reqFeature?.id,
+            requestedFeatureName = reqFeature?.name,
+            otherFeaturesCount = otherCount,
+            networkSummary = networkSummary,
+            chatSummary = chatSummary,
+            clipboardSummary = clipSummary,
+        )
+    }
+
+    fun toggleAlphaRiskCheckbox() {
+        val modal = activeModal as? ActiveSecurityModal.AlphaMixinWarning ?: return
+        modal.riskAcknowledged = !modal.riskAcknowledged
+    }
+
+    fun confirmAlphaInstall(unsafeAlphaEnabled: Boolean): AlphaInstallDecision {
+        val modal = activeModal as? ActiveSecurityModal.AlphaMixinWarning
+            ?: return AlphaInstallDecision(false, false, "No alpha modal active")
+        val decision = AlphaMixinPolicy.canInstall(
+            manifest = modal.release.manifest,
+            unsafeAlphaEnabled = unsafeAlphaEnabled,
+            userAcknowledgedRisk = modal.riskAcknowledged,
+            targetMcVersion = modal.targetMcVersion,
+        )
+        if (decision.allowed) {
+            activeModal = null
+        }
+        return decision
+    }
+
+    fun dismiss() {
+        activeModal = null
+    }
+}

@@ -1,0 +1,186 @@
+package dev.skyblock.platform.fabric.adapter
+
+import dev.skyblock.platform.sdk.BlockPos3i
+import dev.skyblock.platform.sdk.GpuResourceHandle
+import dev.skyblock.platform.sdk.HudRenderContext2D
+import dev.skyblock.platform.sdk.ShaderKind
+import dev.skyblock.platform.sdk.SkyblockItem
+import dev.skyblock.platform.sdk.UiThemeTokens
+import dev.skyblock.platform.sdk.Vec3d
+import dev.skyblock.platform.sdk.Vertex3D
+import dev.skyblock.platform.sdk.WorldRenderContext3D
+import net.minecraft.client.gui.Font
+import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.resources.Identifier
+import net.minecraft.world.item.ItemStack
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 2D HUD render bridge translating SDK draw calls onto Minecraft 26.3's [GuiGraphicsExtractor].
+ */
+class FabricHudRenderContext2D(
+    private val graphics: GuiGraphicsExtractor,
+    private val font: Font,
+    override val theme: UiThemeTokens,
+) : HudRenderContext2D {
+
+    override val viewportWidth: Int get() = graphics.guiWidth()
+    override val viewportHeight: Int get() = graphics.guiHeight()
+
+    override fun fillRect(x: Int, y: Int, width: Int, height: Int, argb: Int) {
+        graphics.fill(x, y, x + width, y + height, argb)
+    }
+
+    override fun fillRoundedRect(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
+        val r = radius.coerceIn(0, minOf(width, height) / 2)
+        if (r <= 1) {
+            graphics.fill(x, y, x + width, y + height, argb)
+            return
+        }
+        // Clean pixel-crisp rounded box fill
+        graphics.fill(x + r, y, x + width - r, y + height, argb)
+        graphics.fill(x, y + r, x + r, y + height - r, argb)
+        graphics.fill(x + width - r, y + r, x + width, y + height - r, argb)
+        if (r >= 2) {
+            graphics.fill(x + 1, y + 1, x + r, y + r, argb)
+            graphics.fill(x + width - r, y + 1, x + width - 1, y + r, argb)
+            graphics.fill(x + 1, y + height - r, x + r, y + height - 1, argb)
+            graphics.fill(x + width - r, y + height - r, x + width - 1, y + height - 1, argb)
+        }
+    }
+
+    override fun fillGradientRect(x: Int, y: Int, width: Int, height: Int, topArgb: Int, bottomArgb: Int) {
+        graphics.fillGradient(x, y, x + width, y + height, topArgb, bottomArgb)
+    }
+
+    override fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int) {
+        val t = thickness.coerceAtLeast(1)
+        graphics.fill(x, y, x + width, y + t, argb)
+        graphics.fill(x, y + height - t, x + width, y + height, argb)
+        graphics.fill(x, y + t, x + t, y + height - t, argb)
+        graphics.fill(x + width - t, y + t, x + width, y + height - t, argb)
+    }
+
+    override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
+        graphics.text(font, text, x, y, argb, shadow)
+    }
+
+    override fun textWidth(text: String): Int = font.width(text)
+
+    override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
+        val id = Identifier.tryParse(item.minecraftId) ?: return
+        val mcItem = BuiltInRegistries.ITEM.getValue(id)
+        graphics.item(ItemStack(mcItem, item.count.coerceAtLeast(1)), x, y)
+    }
+
+    override fun drawTexture(
+        textureId: String,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        u0: Float,
+        v0: Float,
+        u1: Float,
+        v1: Float,
+    ) {
+        val id = Identifier.tryParse(textureId) ?: return
+        graphics.blit(id, x, y, x + width, y + height, u0, u1, v0, v1)
+    }
+
+    override fun pushScissor(x: Int, y: Int, width: Int, height: Int) {
+        graphics.enableScissor(x, y, x + width, y + height)
+    }
+
+    override fun popScissor() {
+        graphics.disableScissor()
+    }
+
+    override fun pushMatrix() {
+        graphics.pose().pushMatrix()
+    }
+
+    override fun popMatrix() {
+        graphics.pose().popMatrix()
+    }
+
+    override fun translate(dx: Float, dy: Float) {
+        graphics.pose().translate(dx, dy)
+    }
+
+    override fun scale(sx: Float, sy: Float) {
+        graphics.pose().scale(sx, sy)
+    }
+}
+
+sealed interface WorldDrawCommand {
+    data class Box(val min: Vec3d, val max: Vec3d, val argb: Int, val throughWall: Boolean) : WorldDrawCommand
+    data class OutlineBox(val min: Vec3d, val max: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class Line(val start: Vec3d, val end: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class Beacon(val pos: BlockPos3i, val argb: Int, val height: Double, val throughWall: Boolean) : WorldDrawCommand
+    data class FloatingText(val pos: Vec3d, val text: String, val argb: Int, val scale: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class Mesh(val shader: ShaderKind, val vertices: List<Vertex3D>, val throughWall: Boolean) : WorldDrawCommand
+}
+
+/**
+ * Version-independent 3D world render bridge queuing batched world primitives and
+ * binding GPU resource allocations to host lifecycle cleanup.
+ */
+class FabricWorldRenderContext3D(
+    override val cameraPosition: Vec3d,
+    override val partialTicks: Float,
+) : WorldRenderContext3D {
+
+    val commands = mutableListOf<WorldDrawCommand>()
+    private val seq = AtomicInteger(0)
+    private val allocatedResources = CopyOnWriteArrayList<GpuResourceHandle>()
+
+    override fun drawBox(min: Vec3d, max: Vec3d, argb: Int, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.Box(min, max, argb, throughWall))
+    }
+
+    override fun drawOutlineBox(min: Vec3d, max: Vec3d, argb: Int, lineWidth: Float, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.OutlineBox(min, max, argb, lineWidth, throughWall))
+    }
+
+    override fun drawLine(start: Vec3d, end: Vec3d, argb: Int, lineWidth: Float, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.Line(start, end, argb, lineWidth, throughWall))
+    }
+
+    override fun drawBeaconBeam(pos: BlockPos3i, argb: Int, height: Double, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.Beacon(pos, argb, height, throughWall))
+    }
+
+    override fun drawFloatingText(pos: Vec3d, text: String, argb: Int, scale: Float, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.FloatingText(pos, text, argb, scale, throughWall))
+    }
+
+    override fun drawVertexMesh(shader: ShaderKind, vertices: List<Vertex3D>, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.Mesh(shader, vertices, throughWall))
+    }
+
+    override fun allocateGpuResource(label: String, estimatedBytes: Long, onRelease: () -> Unit): GpuResourceHandle {
+        val disposed = AtomicBoolean(false)
+        val handle = object : GpuResourceHandle {
+            override val resourceId: String = "gpu-$label-${seq.incrementAndGet()}"
+            override val kind: String = "gpu-resource"
+            override val estimatedBytes: Long = estimatedBytes
+            override val isDisposed: Boolean get() = disposed.get()
+            override fun dispose() {
+                if (disposed.compareAndSet(false, true)) {
+                    allocatedResources.remove(this)
+                    onRelease()
+                }
+            }
+        }
+        allocatedResources.add(handle)
+        return handle
+    }
+
+    fun releaseAllGpuResources() {
+        allocatedResources.toList().forEach { it.dispose() }
+    }
+}
