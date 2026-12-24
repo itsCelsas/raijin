@@ -1,0 +1,856 @@
+package dev.skyblock.platform.runtime
+
+import dev.skyblock.platform.registry.DependencyResolver
+import dev.skyblock.platform.registry.ModuleChannel
+import dev.skyblock.platform.registry.ModuleManifest
+import dev.skyblock.platform.registry.ModuleTomlParser
+import dev.skyblock.platform.registry.PermissionManifest
+import dev.skyblock.platform.registry.ProvenanceAttestation
+import dev.skyblock.platform.registry.ProvenanceResult
+import dev.skyblock.platform.registry.ProvenanceVerifier
+import dev.skyblock.platform.registry.SemVer
+import dev.skyblock.platform.registry.SemVerRange
+import dev.skyblock.platform.sdk.BlockPos3i
+import dev.skyblock.platform.sdk.CanonicalSlots
+import dev.skyblock.platform.sdk.ChatInterceptResult
+import dev.skyblock.platform.sdk.ChatMessage
+import dev.skyblock.platform.sdk.CleanupCallback
+import dev.skyblock.platform.sdk.ConfigChangeListener
+import dev.skyblock.platform.sdk.ConfigProfile
+import dev.skyblock.platform.sdk.ConfigSchema
+import dev.skyblock.platform.sdk.ConfigValues
+import dev.skyblock.platform.sdk.FeatureContext
+import dev.skyblock.platform.sdk.GeneralUiTintConfig
+import dev.skyblock.platform.sdk.HookRegistry
+import dev.skyblock.platform.sdk.HudAnchor
+import dev.skyblock.platform.sdk.HudRenderContext2D
+import dev.skyblock.platform.sdk.HudWidget
+import dev.skyblock.platform.sdk.HypixelLocation
+import dev.skyblock.platform.sdk.KeybindCallback
+import dev.skyblock.platform.sdk.KeybindHandle
+import dev.skyblock.platform.sdk.LifecycleState
+import dev.skyblock.platform.sdk.ModuleContext
+import dev.skyblock.platform.sdk.PartyInfo
+import dev.skyblock.platform.sdk.RenderCallback3D
+import dev.skyblock.platform.sdk.ResourceHandle
+import dev.skyblock.platform.sdk.SkyblockDataProvider
+import dev.skyblock.platform.sdk.SkyblockFeature
+import dev.skyblock.platform.sdk.SkyblockModule
+import dev.skyblock.platform.sdk.SkyblockStateSnapshot
+import dev.skyblock.platform.sdk.ThemeTintListener
+import dev.skyblock.platform.sdk.ThemeTintProvider
+import dev.skyblock.platform.sdk.TickListener
+import dev.skyblock.platform.sdk.UiThemeTokens
+import dev.skyblock.platform.sdk.WorldRenderContext3D
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.jar.JarFile
+
+data class ModuleLoadResult(
+    val success: Boolean,
+    val moduleId: String?,
+    val durationMs: Long,
+    val message: String,
+    val sandboxViolations: List<SandboxViolation> = emptyList(),
+)
+
+data class LoadedModuleRecord(
+    val manifest: ModuleManifest,
+    val instance: SkyblockModule,
+    val channel: ModuleChannel,
+    val archivePath: Path?,
+    val classLoader: IsolatedModuleClassLoader?,
+    val commitSha: String,
+    val featuresById: Map<String, SkyblockFeature>,
+    val lastReloadMs: Long,
+)
+
+data class RegisteredHudWidget(
+    val key: FeatureKey,
+    val widget: HudWidget,
+)
+
+data class RegisteredKeybind(
+    val key: FeatureKey,
+    val keybindId: String,
+    val displayName: String,
+    val defaultKeyCode: Int,
+    val onPress: () -> Unit,
+)
+
+/**
+ * Mutable in-host SkyBlock data snapshot hub backing [SkyblockDataProvider].
+ */
+class HostSkyblockDataHub : SkyblockDataProvider {
+    @Volatile
+    private var currentSnapshot: SkyblockStateSnapshot = SkyblockStateSnapshot()
+    private val locationListeners = CopyOnWriteArrayList<(HypixelLocation) -> Unit>()
+    private val partyListeners = CopyOnWriteArrayList<(PartyInfo) -> Unit>()
+    private val chatListeners = CopyOnWriteArrayList<(ChatMessage) -> Unit>()
+
+    fun updateSnapshot(newSnapshot: SkyblockStateSnapshot) {
+        val previous = currentSnapshot
+        currentSnapshot = newSnapshot
+        if (previous.location != newSnapshot.location) {
+            locationListeners.forEach { it(newSnapshot.location) }
+        }
+        if (previous.party != newSnapshot.party) {
+            partyListeners.forEach { it(newSnapshot.party) }
+        }
+    }
+
+    fun emitChat(message: ChatMessage) {
+        chatListeners.forEach { it(message) }
+    }
+
+    override fun snapshot(): SkyblockStateSnapshot = currentSnapshot
+
+    override fun blockAt(pos: BlockPos3i): String? = currentSnapshot.world.sampledBlocks[pos]
+
+    override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle =
+        SimpleHandle("location-listener") { locationListeners.remove(listener) }.also { locationListeners.add(listener) }
+
+    override fun subscribeParty(listener: (PartyInfo) -> Unit): ResourceHandle =
+        SimpleHandle("party-listener") { partyListeners.remove(listener) }.also { partyListeners.add(listener) }
+
+    override fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle =
+        SimpleHandle("chat-listener") { chatListeners.remove(listener) }.also { chatListeners.add(listener) }
+
+    private class SimpleHandle(override val kind: String, private val onDispose: () -> Unit) : ResourceHandle {
+        override val resourceId: String = "$kind-${System.nanoTime()}"
+        @Volatile
+        override var isDisposed: Boolean = false
+        override fun dispose() {
+            if (!isDisposed) {
+                isDisposed = true
+                onDispose()
+            }
+        }
+    }
+}
+
+/**
+ * Central platform runtime orchestrating bytecode verification, isolated classloaders,
+ * shared library wiring, permission enforcement, crash isolation, canonical slot provider switching,
+ * shared HUD anchors, General UI Tint propagation, and hot reload.
+ */
+class PlatformRuntime(
+    private val dataRoot: Path,
+    private val provenanceVerifier: ProvenanceVerifier? = null,
+    private val localChatSink: (String) -> Unit = {},
+    private val outgoingChatSink: (String) -> Unit = {},
+    private val clipboardReader: () -> String? = { null },
+    private val clipboardWriter: (String) -> Unit = {},
+    private val httpTransport: HttpTransport = JvmHttpTransport(),
+) : ThemeTintProvider {
+
+    val bytecodeVerifier = BytecodeSandboxVerifier()
+    val skyblockDataHub = HostSkyblockDataHub()
+
+    private val diagSeq = AtomicInteger(0)
+    private val diagnosticEntries = CopyOnWriteArrayList<DiagnosticEntry>()
+    private val asyncExecutor = HostScheduler.newDaemonExecutor()
+
+    val boundary = FeatureBoundary(
+        onFeatureTrip = { key, error, swept ->
+            localChatSink("[Platform] ${key.featureId} paused due to ${error::class.simpleName} (swept $swept resources)")
+        },
+        onDiagnostic = { entry ->
+            recordDiagnostic(entry)
+        },
+    )
+    val hooks = HostHookDispatcher(boundary)
+
+    private val loadedModules = linkedMapOf<String, LoadedModuleRecord>()
+    private val featureContexts = ConcurrentHashMap<FeatureKey, RuntimeFeatureContext>()
+    private val activeTickListeners = CopyOnWriteArrayList<Pair<FeatureKey, TickListener>>()
+    private val activeHudWidgets = CopyOnWriteArrayList<RegisteredHudWidget>()
+    private val activeWorldRenderers = CopyOnWriteArrayList<Pair<FeatureKey, RenderCallback3D>>()
+    private val activeKeybinds = CopyOnWriteArrayList<RegisteredKeybind>()
+    private val activeThemeListeners = CopyOnWriteArrayList<Pair<FeatureKey, ThemeTintListener>>()
+    private val activeSchedulers = ConcurrentHashMap<FeatureKey, HostScheduler>()
+
+    private val profiles = linkedMapOf("M7" to ConfigProfile("M7"), "Default" to ConfigProfile("Default"))
+    @Volatile
+    var activeProfileName: String = "M7"
+        private set
+
+    @Volatile
+    private var uiTintConfig: GeneralUiTintConfig = GeneralUiTintConfig()
+
+    @Volatile
+    private var uiThemeTokens: UiThemeTokens = uiTintConfig.toTokens()
+
+    @Volatile
+    var unsafeAlphaEnabled: Boolean = false
+
+    val activeProfile: ConfigProfile
+        get() = profiles.getOrPut(activeProfileName) { ConfigProfile(activeProfileName) }
+
+    fun availableProfiles(): List<String> = profiles.keys.toList()
+
+    fun switchProfile(profileName: String) {
+        profiles.computeIfAbsent(profileName) { ConfigProfile(profileName) }
+        activeProfileName = profileName
+    }
+
+    override fun currentConfig(): GeneralUiTintConfig = uiTintConfig
+
+    override fun currentTokens(): UiThemeTokens = uiThemeTokens
+
+    fun updateUiTint(newConfig: GeneralUiTintConfig) {
+        uiTintConfig = newConfig
+        uiThemeTokens = newConfig.toTokens()
+        for ((key, listener) in activeThemeListeners) {
+            boundary.execute(key, "theme-changed") { listener.onThemeChanged(uiThemeTokens) }
+        }
+    }
+
+    fun diagnostics(): List<DiagnosticEntry> = diagnosticEntries.toList()
+
+    fun clearDiagnostics() = diagnosticEntries.clear()
+
+    private fun recordDiagnostic(entry: DiagnosticEntry) {
+        diagnosticEntries.add(entry)
+        while (diagnosticEntries.size > 100) {
+            diagnosticEntries.removeAt(0)
+        }
+    }
+
+    fun loadedModules(): List<LoadedModuleRecord> = synchronized(loadedModules) { loadedModules.values.toList() }
+
+    fun getModule(moduleId: String): LoadedModuleRecord? = synchronized(loadedModules) { loadedModules[moduleId] }
+
+    fun classLoaderFor(moduleId: String): IsolatedModuleClassLoader? = getModule(moduleId)?.classLoader
+
+    fun featureState(moduleId: String, featureId: String): LifecycleState =
+        boundary.stateOf(FeatureKey(moduleId, featureId))
+
+    fun featureHealthForModule(moduleId: String): List<FeatureHealthSnapshot> {
+        val record = getModule(moduleId) ?: return emptyList()
+        return record.featuresById.keys.map { fid -> boundary.healthSnapshot(FeatureKey(moduleId, fid)) }
+    }
+
+    /**
+     * Loads (or reloads) a module archive (JAR or class directory) after provenance and ASM bytecode verification.
+     * Local dev mode STILL enforces the bytecode sandbox and emits actionable diagnostics on violation.
+     */
+    @Synchronized
+    fun loadModuleFromArchive(
+        archivePath: Path,
+        channel: ModuleChannel,
+        attestation: ProvenanceAttestation? = null,
+        commitSha: String = "localdev",
+    ): ModuleLoadResult {
+        val startNs = System.nanoTime()
+        val manifest = runCatching { readManifestFromArchive(archivePath) }.getOrElse { err ->
+            return ModuleLoadResult(false, null, elapsedMs(startNs), "Failed to read module.toml: ${err.message}")
+        }
+
+        // 1. Supply chain OIDC provenance verification for non-dev verified releases
+        var verifiedCommit = commitSha
+        if (channel == ModuleChannel.STANDARD_VERIFIED && provenanceVerifier != null) {
+            val archiveBytes = Files.readAllBytes(archivePath)
+            when (val prov = provenanceVerifier.verify(manifest, archiveBytes, attestation)) {
+                is ProvenanceResult.Rejected -> {
+                    return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), "Provenance rejected (${prov.code}): ${prov.reason}")
+                }
+                is ProvenanceResult.Verified -> {
+                    verifiedCommit = prov.shortCommitSha
+                }
+            }
+        }
+
+        // 2. Static ASM Bytecode Sandbox Verification (ALWAYS active for standard AND local dev!)
+        if (channel != ModuleChannel.ALPHA_MIXIN) {
+            val verification = bytecodeVerifier.verifyArchive(archivePath)
+            if (!verification.passed) {
+                for (v in verification.violations) {
+                    recordDiagnostic(
+                        DiagnosticEntry(
+                            id = diagSeq.incrementAndGet(),
+                            kind = DiagnosticKind.SANDBOX_VIOLATION,
+                            moduleId = manifest.id,
+                            featureId = null,
+                            title = "${manifest.id} blocked by sandbox (${v.locationLabel})",
+                            detail = "Forbidden API: ${v.forbiddenApi}",
+                            suggestedFix = "Fix: ${v.suggestedFix}",
+                        )
+                    )
+                }
+                return ModuleLoadResult(
+                    success = false,
+                    moduleId = manifest.id,
+                    durationMs = elapsedMs(startNs),
+                    message = "Sandbox verifier rejected ${manifest.id}: ${verification.violations.first().forbiddenApi}",
+                    sandboxViolations = verification.violations,
+                )
+            }
+        }
+
+        // 3. Validate shared library dependencies
+        val bindings = mutableListOf<ExportedLibraryBinding>()
+        for ((depId, requiredRange) in manifest.dependencies) {
+            val dep = loadedModules[depId]
+                ?: return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), "Missing library dependency '$depId' ($requiredRange)")
+            if (!requiredRange.matches(dep.manifest.version)) {
+                return ModuleLoadResult(
+                    false,
+                    manifest.id,
+                    elapsedMs(startNs),
+                    "Dependency '$depId' version ${dep.manifest.version} does not match required $requiredRange",
+                )
+            }
+            val depLoader = dep.classLoader
+            if (depLoader != null && dep.manifest.exportedPackages.isNotEmpty()) {
+                bindings.add(ExportedLibraryBinding(depId, dep.manifest.exportedPackages, depLoader))
+            }
+        }
+
+        // Remember previously enabled features if hot-reloading an already loaded module
+        val previouslyEnabled = loadedModules[manifest.id]?.let { existing ->
+            existing.featuresById.keys.filter { fid ->
+                val state = boundary.stateOf(FeatureKey(manifest.id, fid))
+                state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
+            }
+        }.orEmpty()
+
+        if (loadedModules.containsKey(manifest.id)) {
+            unloadModule(manifest.id)
+        }
+
+        // 4. Construct isolated child-first ClassLoader and instantiate module entrypoint
+        val loader = IsolatedModuleClassLoader(
+            moduleId = manifest.id,
+            urls = arrayOf(archivePath.toUri().toURL()),
+            hostParent = SkyblockModule::class.java.classLoader,
+            libraryBindings = bindings,
+        )
+
+        val moduleInstance = try {
+            val cls = loader.loadClass(manifest.entrypoint)
+            cls.getDeclaredConstructor().newInstance() as SkyblockModule
+        } catch (t: Throwable) {
+            try {
+                loader.close()
+            } catch (_: Throwable) {
+            }
+            return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), "Failed to instantiate entrypoint '${manifest.entrypoint}': ${t.message}")
+        }
+
+        val duration = elapsedMs(startNs)
+        registerModuleInternal(
+            manifest = manifest,
+            instance = moduleInstance,
+            channel = channel,
+            archivePath = archivePath,
+            classLoader = loader,
+            commitSha = verifiedCommit,
+            reloadDurationMs = duration,
+        )
+
+        // Restore previously enabled features on hot reload (resets crashed circuit breakers too!)
+        for (fid in previouslyEnabled) {
+            if (loadedModules[manifest.id]?.featuresById?.containsKey(fid) == true) {
+                enableFeature(manifest.id, fid)
+            }
+        }
+
+        if (previouslyEnabled.isNotEmpty()) {
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.HOT_RELOAD,
+                    moduleId = manifest.id,
+                    featureId = null,
+                    title = "Hot reloaded ${manifest.id} in ${duration}ms",
+                    detail = "Restored ${previouslyEnabled.size} feature(s) with persisted config and fresh ClassLoader.",
+                )
+            )
+        }
+
+        return ModuleLoadResult(true, manifest.id, duration, "Loaded ${manifest.id} v${manifest.version} in ${duration}ms")
+    }
+
+    /**
+     * Loads a batch of archives in dependency order (shared libraries first).
+     */
+    fun loadArchivesInOrder(
+        archives: List<Pair<Path, ModuleChannel>>,
+    ): List<ModuleLoadResult> {
+        val manifestMap = archives.associateBy { readManifestFromArchive(it.first).id }
+        val manifests = manifestMap.values.map { readManifestFromArchive(it.first) }
+        val ordered = DependencyResolver.resolveLoadOrder(manifests)
+        return ordered.map { m ->
+            val (path, channel) = manifestMap.getValue(m.id)
+            loadModuleFromArchive(path, channel)
+        }
+    }
+
+    /**
+     * Registers an in-memory module instance (useful for core built-in features and unit tests).
+     */
+    @Synchronized
+    fun registerInMemoryModule(
+        module: SkyblockModule,
+        channel: ModuleChannel = ModuleChannel.STANDARD_VERIFIED,
+        permissions: PermissionManifest = PermissionManifest(),
+        commitSha: String = "builtin",
+    ) {
+        val manifest = ModuleManifest(
+            id = module.id,
+            name = module.name,
+            version = SemVer.parse(module.version),
+            sdkVersion = SemVerRange.parse("^1.0"),
+            repository = "https://github.com/skyblock-platform/${module.id}",
+            license = "MIT",
+            entrypoint = module::class.java.name,
+            permissions = permissions,
+            features = module.features().map { it.descriptor },
+        )
+        registerModuleInternal(manifest, module, channel, null, null, commitSha, 0L)
+    }
+
+    private fun registerModuleInternal(
+        manifest: ModuleManifest,
+        instance: SkyblockModule,
+        channel: ModuleChannel,
+        archivePath: Path?,
+        classLoader: IsolatedModuleClassLoader?,
+        commitSha: String,
+        reloadDurationMs: Long,
+    ) {
+        val modCtx = createModuleContext(manifest)
+        instance.onLoad(modCtx)
+        val features = instance.features().associateBy { it.descriptor.id }
+        val record = LoadedModuleRecord(
+            manifest = manifest,
+            instance = instance,
+            channel = channel,
+            archivePath = archivePath,
+            classLoader = classLoader,
+            commitSha = commitSha,
+            featuresById = features,
+            lastReloadMs = reloadDurationMs,
+        )
+        loadedModules[manifest.id] = record
+
+        for ((fid, feature) in features) {
+            val key = FeatureKey(manifest.id, fid)
+            val fCtx = createFeatureContext(manifest, feature)
+            featureContexts[key] = fCtx
+            boundary.setState(key, LifecycleState.LOADED)
+            boundary.executeLifecycle(key, "onLoad") { feature.onLoad(fCtx) }
+            boundary.setState(key, LifecycleState.DISABLED)
+        }
+    }
+
+    @Synchronized
+    fun unloadModule(moduleId: String) {
+        val record = loadedModules.remove(moduleId) ?: return
+        for (fid in record.featuresById.keys) {
+            disableFeature(moduleId, fid)
+            val key = FeatureKey(moduleId, fid)
+            boundary.removeFeature(key)
+            featureContexts.remove(key)
+            activeSchedulers.remove(key)
+        }
+        try {
+            record.instance.onUnload(createModuleContext(record.manifest))
+        } catch (_: Throwable) {
+        }
+        try {
+            record.classLoader?.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Synchronized
+    fun enableFeature(moduleId: String, featureId: String): Boolean {
+        val record = loadedModules[moduleId] ?: return false
+        val feature = record.featuresById[featureId] ?: return false
+        val key = FeatureKey(moduleId, featureId)
+
+        // Enforce mutual exclusion on canonical feature slots
+        val canonicalSlot = CanonicalSlots.find(featureId)
+        if (canonicalSlot != null && canonicalSlot.mutuallyExclusive) {
+            val previousProvider = activeProfile.activeSlotProviders[canonicalSlot.id]
+            if (previousProvider != null && previousProvider != moduleId) {
+                disableFeature(previousProvider, canonicalSlot.id)
+            }
+            activeProfile.activeSlotProviders[canonicalSlot.id] = moduleId
+        }
+
+        val ctx = featureContexts.getOrPut(key) { createFeatureContext(record.manifest, feature) }
+        boundary.setState(key, LifecycleState.ENABLED)
+        val ok = boundary.executeLifecycle(key, "onEnable") { feature.onEnable(ctx) }
+        if (ok) {
+            activeProfile.enabledFeatures.add(key.toString())
+        }
+        return ok
+    }
+
+    @Synchronized
+    fun disableFeature(moduleId: String, featureId: String): Int {
+        val record = loadedModules[moduleId] ?: return 0
+        val feature = record.featuresById[featureId] ?: return 0
+        val key = FeatureKey(moduleId, featureId)
+        val ctx = featureContexts[key]
+        if (ctx != null && boundary.stateOf(key) == LifecycleState.ENABLED) {
+            try {
+                feature.onDisable(ctx)
+            } catch (_: Throwable) {
+            }
+        }
+        val swept = boundary.trackerFor(key).sweepAll()
+        boundary.setState(key, LifecycleState.DISABLED)
+        activeProfile.enabledFeatures.remove(key.toString())
+        return swept
+    }
+
+    @Synchronized
+    fun toggleFeature(moduleId: String, featureId: String): Boolean {
+        val state = featureState(moduleId, featureId)
+        return if (state == LifecycleState.ENABLED) {
+            disableFeature(moduleId, featureId)
+            false
+        } else {
+            enableFeature(moduleId, featureId)
+        }
+    }
+
+    @Synchronized
+    fun enableWholePack(moduleId: String) {
+        val record = loadedModules[moduleId] ?: return
+        for (fid in record.featuresById.keys) {
+            enableFeature(moduleId, fid)
+        }
+    }
+
+    @Synchronized
+    fun disableAllInPack(moduleId: String) {
+        val record = loadedModules[moduleId] ?: return
+        for (fid in record.featuresById.keys) {
+            disableFeature(moduleId, fid)
+        }
+    }
+
+    /**
+     * Switches the active provider for a canonical feature slot while preserving shared HUD anchors.
+     */
+    @Synchronized
+    fun switchCanonicalProvider(canonicalSlotId: String, newModuleId: String): Boolean {
+        val resolvedSlot = CanonicalSlots.resolveCanonicalId(canonicalSlotId)
+        val currentProvider = activeProfile.activeSlotProviders[resolvedSlot]
+        if (currentProvider != null && currentProvider != newModuleId) {
+            disableFeature(currentProvider, resolvedSlot)
+        }
+        activeProfile.activeSlotProviders[resolvedSlot] = newModuleId
+        return enableFeature(newModuleId, resolvedSlot)
+    }
+
+    fun activeProviderForSlot(canonicalSlotId: String): String? {
+        val resolved = CanonicalSlots.resolveCanonicalId(canonicalSlotId)
+        activeProfile.activeSlotProviders[resolved]?.let { return it }
+        return loadedModules.values.firstOrNull { mod ->
+            mod.featuresById.containsKey(resolved)
+        }?.manifest?.id
+    }
+
+    fun installedProvidersForSlot(canonicalSlotId: String): List<LoadedModuleRecord> {
+        val resolved = CanonicalSlots.resolveCanonicalId(canonicalSlotId)
+        return loadedModules().filter { it.featuresById.containsKey(resolved) }
+    }
+
+    @Synchronized
+    fun retryCrashedFeature(moduleId: String, featureId: String): Boolean {
+        val key = FeatureKey(moduleId, featureId)
+        boundary.trackerFor(key).sweepAll()
+        return enableFeature(moduleId, featureId)
+    }
+
+    fun setFeatureConfig(moduleId: String, featureId: String, configKey: String, value: Any) {
+        val key = FeatureKey(moduleId, featureId)
+        val ctx = featureContexts[key] ?: return
+        ctx.config.set(configKey, value)
+    }
+
+    fun getFeatureConfig(moduleId: String, featureId: String): ConfigValues? =
+        featureContexts[FeatureKey(moduleId, featureId)]?.config
+
+    fun getFeatureSchema(moduleId: String, featureId: String): ConfigSchema =
+        getModule(moduleId)?.featuresById?.get(featureId)?.configSchema() ?: ConfigSchema.EMPTY
+
+    // --- Shared HUD Anchors ---
+
+    fun registeredHudWidgets(): List<RegisteredHudWidget> = activeHudWidgets.toList()
+
+    fun hudAnchor(anchorKey: String): HudAnchor? = activeProfile.hudAnchors[anchorKey]
+
+    fun updateHudAnchor(anchor: HudAnchor) {
+        activeProfile.hudAnchors[anchor.anchorKey] = anchor
+    }
+
+    fun resetHudAnchor(anchorKey: String) {
+        val widget = activeHudWidgets.firstOrNull { it.widget.anchorKey == anchorKey }?.widget ?: return
+        activeProfile.hudAnchors[anchorKey] = HudAnchor(
+            anchorKey = widget.anchorKey,
+            x = widget.defaultX,
+            y = widget.defaultY,
+            scale = 1.0,
+            visible = true,
+            sharedCanonical = widget.sharedCanonical,
+        )
+    }
+
+    // --- Host Tick, Render, Chat, and Keybind Dispatch ---
+
+    fun tick(tickCount: Long) {
+        for ((key, listener) in activeTickListeners) {
+            boundary.execute(key, "tick") { listener.onTick(tickCount) }
+        }
+        for (scheduler in activeSchedulers.values) {
+            scheduler.onHostTick()
+        }
+    }
+
+    fun renderHudWidgets(ctx: HudRenderContext2D, previewMode: Boolean = false) {
+        for (entry in activeHudWidgets) {
+            val anchor = activeProfile.hudAnchors.getOrPut(entry.widget.anchorKey) {
+                HudAnchor(
+                    anchorKey = entry.widget.anchorKey,
+                    x = entry.widget.defaultX,
+                    y = entry.widget.defaultY,
+                    scale = 1.0,
+                    visible = true,
+                    sharedCanonical = entry.widget.sharedCanonical,
+                )
+            }
+            if (!anchor.visible && !previewMode) continue
+            boundary.execute(entry.key, "hud-render") {
+                ctx.pushMatrix()
+                ctx.translate(anchor.x.toFloat(), anchor.y.toFloat())
+                ctx.scale(anchor.scale.toFloat(), anchor.scale.toFloat())
+                entry.widget.render(ctx, previewMode)
+                ctx.popMatrix()
+            }
+        }
+    }
+
+    fun renderWorldOverlays(ctx: WorldRenderContext3D) {
+        for ((key, callback) in activeWorldRenderers) {
+            boundary.execute(key, "world-render-3d") { callback.renderWorld(ctx) }
+        }
+    }
+
+    fun dispatchIncomingChat(message: ChatMessage): ChatInterceptResult {
+        skyblockDataHub.emitChat(message)
+        return hooks.dispatchIncomingChat(message)
+    }
+
+    fun dispatchKeybindPress(keyCode: Int) {
+        for (kb in activeKeybinds) {
+            if (kb.defaultKeyCode == keyCode) {
+                boundary.execute(kb.key, "keybind:${kb.keybindId}") { kb.onPress() }
+            }
+        }
+    }
+
+    fun shutdown() {
+        loadedModules().map { it.manifest.id }.forEach { unloadModule(it) }
+        asyncExecutor.shutdownNow()
+    }
+
+    private fun readManifestFromArchive(archivePath: Path): ModuleManifest {
+        val text = if (Files.isDirectory(archivePath)) {
+            val file = archivePath.resolve("module.toml")
+            if (!Files.exists(file)) error("Missing module.toml in $archivePath")
+            Files.readString(file, StandardCharsets.UTF_8)
+        } else {
+            JarFile(archivePath.toFile()).use { jar ->
+                val entry = jar.getJarEntry("module.toml")
+                    ?: error("Missing module.toml at root of archive $archivePath")
+                jar.getInputStream(entry).readBytes().toString(StandardCharsets.UTF_8)
+            }
+        }
+        return ModuleTomlParser.parse(text)
+    }
+
+    private fun createModuleContext(manifest: ModuleManifest): ModuleContext {
+        val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
+        val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
+        return object : ModuleContext {
+            override val moduleId: String = manifest.id
+            override val moduleVersion: String = manifest.version.toString()
+            override val storage = storage
+            override val http = http
+            override val theme: ThemeTintProvider = this@PlatformRuntime
+            override val skyblockData: SkyblockDataProvider = skyblockDataHub
+            override fun logInfo(message: String) = localChatSink("[${manifest.id}] $message")
+            override fun logWarn(message: String) = localChatSink("[${manifest.id} WARN] $message")
+            override fun logError(message: String, cause: Throwable?) =
+                localChatSink("[${manifest.id} ERROR] $message ${cause?.message ?: ""}".trim())
+        }
+    }
+
+    private fun createFeatureContext(manifest: ModuleManifest, feature: SkyblockFeature): RuntimeFeatureContext {
+        val key = FeatureKey(manifest.id, feature.descriptor.id)
+        val tracker = boundary.trackerFor(key)
+        val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
+        val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
+        val chat = TieredChatGateway(manifest.id, manifest.permissions, localChatSink, outgoingChatSink)
+        val clipboard = ScopedClipboardImpl(manifest.id, manifest.permissions, clipboardReader, clipboardWriter)
+        val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor)
+        activeSchedulers[key] = scheduler
+
+        val configMap = activeProfile.featureConfigs.getOrPut(key.toString()) {
+            mutableMapOf<String, Any>().apply {
+                for (field in feature.configSchema().fields) {
+                    val def = field.defaultValue
+                    if (def != null && def != Unit) put(field.key, def)
+                }
+            }
+        }
+        val configValues = ProfileBackedConfigValues(configMap)
+
+        return RuntimeFeatureContext(
+            moduleId = manifest.id,
+            featureId = feature.descriptor.id,
+            config = configValues,
+            storage = storage,
+            http = http,
+            chat = chat,
+            clipboard = clipboard,
+            scheduler = scheduler,
+            hooks = hooks.registryFor(key, tracker),
+            skyblockData = skyblockDataHub,
+            theme = this,
+            tracker = tracker,
+            key = key,
+        )
+    }
+
+    private inner class RuntimeFeatureContext(
+        override val moduleId: String,
+        override val featureId: String,
+        override val config: ProfileBackedConfigValues,
+        override val storage: ScopedStorageImpl,
+        override val http: DomainPinnedHttpClient,
+        override val chat: TieredChatGateway,
+        override val clipboard: ScopedClipboardImpl,
+        override val scheduler: HostScheduler,
+        override val hooks: HookRegistry,
+        override val skyblockData: SkyblockDataProvider,
+        override val theme: ThemeTintProvider,
+        private val tracker: FeatureResourceTracker,
+        private val key: FeatureKey,
+    ) : FeatureContext {
+
+        override fun registerHudWidget(widget: HudWidget): ResourceHandle {
+            val reg = RegisteredHudWidget(key, widget)
+            activeHudWidgets.add(reg)
+            // Seed anchor only if not already positioned by player (preserves shared canonical anchors!)
+            activeProfile.hudAnchors.putIfAbsent(
+                widget.anchorKey,
+                HudAnchor(
+                    anchorKey = widget.anchorKey,
+                    x = widget.defaultX,
+                    y = widget.defaultY,
+                    scale = 1.0,
+                    visible = true,
+                    sharedCanonical = widget.sharedCanonical,
+                ),
+            )
+            return tracker.track("hud-widget:${widget.anchorKey}") {
+                activeHudWidgets.remove(reg)
+            }
+        }
+
+        override fun registerWorldRenderer(renderer: RenderCallback3D): ResourceHandle {
+            val pair = key to renderer
+            activeWorldRenderers.add(pair)
+            return tracker.track("world-renderer-3d") {
+                activeWorldRenderers.remove(pair)
+            }
+        }
+
+        override fun registerKeybind(
+            keybindId: String,
+            displayName: String,
+            defaultKeyCode: Int,
+            onPress: KeybindCallback,
+        ): KeybindHandle {
+            val reg = RegisteredKeybind(key, keybindId, displayName, defaultKeyCode) { onPress.onPress() }
+            activeKeybinds.add(reg)
+            val h = tracker.track("keybind:$keybindId") { activeKeybinds.remove(reg) }
+            return object : KeybindHandle {
+                override val keybindId: String = keybindId
+                override val defaultKeyCode: Int = defaultKeyCode
+                override val resourceId: String = h.resourceId
+                override val kind: String = h.kind
+                override val isDisposed: Boolean get() = h.isDisposed
+                override fun dispose() = h.dispose()
+            }
+        }
+
+        override fun onTick(listener: TickListener): ResourceHandle {
+            val pair = key to listener
+            activeTickListeners.add(pair)
+            return tracker.track("tick-listener") { activeTickListeners.remove(pair) }
+        }
+
+        override fun onConfigChanged(listener: ConfigChangeListener): ResourceHandle {
+            config.addListener(listener)
+            return tracker.track("config-listener") { config.removeListener(listener) }
+        }
+
+        override fun onThemeChanged(listener: ThemeTintListener): ResourceHandle {
+            val pair = key to listener
+            activeThemeListeners.add(pair)
+            return tracker.track("theme-listener") { activeThemeListeners.remove(pair) }
+        }
+
+        override fun trackResource(kind: String, cleanup: CleanupCallback): ResourceHandle =
+            tracker.track(kind) { cleanup.cleanup() }
+
+        override fun logInfo(message: String) = localChatSink("[$featureId] $message")
+        override fun logWarn(message: String) = localChatSink("[$featureId WARN] $message")
+    }
+
+    private class ProfileBackedConfigValues(
+        private val backing: MutableMap<String, Any>,
+    ) : ConfigValues {
+        private val listeners = CopyOnWriteArrayList<ConfigChangeListener>()
+
+        fun addListener(listener: ConfigChangeListener) = listeners.add(listener)
+        fun removeListener(listener: ConfigChangeListener) = listeners.remove(listener)
+
+        override fun getBoolean(key: String, default: Boolean): Boolean =
+            (backing[key] as? Boolean) ?: default
+
+        override fun getDouble(key: String, default: Double): Double =
+            (backing[key] as? Number)?.toDouble() ?: default
+
+        override fun getString(key: String, default: String): String =
+            (backing[key] as? String) ?: default
+
+        override fun getColor(key: String, default: Int): Int =
+            (backing[key] as? Number)?.toInt() ?: default
+
+        override fun getKeybind(key: String, default: Int): Int =
+            (backing[key] as? Number)?.toInt() ?: default
+
+        override fun set(key: String, value: Any) {
+            backing[key] = value
+            listeners.forEach { it.onChanged(key, value) }
+        }
+
+        override fun snapshot(): Map<String, Any> = backing.toMap()
+    }
+
+    private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
+}

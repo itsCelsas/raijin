@@ -59,6 +59,22 @@ interface ModuleContext {
     fun logError(message: String, cause: Throwable? = null)
 }
 
+fun interface TickListener {
+    fun onTick(tickCount: Long)
+}
+
+fun interface ThemeTintListener {
+    fun onThemeChanged(tokens: UiThemeTokens)
+}
+
+fun interface KeybindCallback {
+    fun onPress()
+}
+
+fun interface CleanupCallback {
+    fun cleanup()
+}
+
 /**
  * Context passed to an individual feature during lifecycle callbacks.
  * Every registration made through this context is tracked and automatically
@@ -83,13 +99,13 @@ interface FeatureContext {
         keybindId: String,
         displayName: String,
         defaultKeyCode: Int,
-        onPress: () -> Unit,
+        onPress: KeybindCallback,
     ): KeybindHandle
 
-    fun onTick(listener: (tickCount: Long) -> Unit): ResourceHandle
+    fun onTick(listener: TickListener): ResourceHandle
     fun onConfigChanged(listener: ConfigChangeListener): ResourceHandle
-    fun onThemeChanged(listener: (UiThemeTokens) -> Unit): ResourceHandle
-    fun trackResource(kind: String, cleanup: () -> Unit): ResourceHandle
+    fun onThemeChanged(listener: ThemeTintListener): ResourceHandle
+    fun trackResource(kind: String, cleanup: CleanupCallback): ResourceHandle
     fun logInfo(message: String)
     fun logWarn(message: String)
 }
