@@ -1,23 +1,42 @@
 package dev.skyblock.platform.fabric.mixin;
 
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
+import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser;
+import dev.skyblock.platform.sdk.ChatInterceptResult;
+import dev.skyblock.platform.sdk.TitleEvent;
+import dev.skyblock.platform.sdk.TitleKind;
 import dev.skyblock.platform.sdk.VanillaHudElement;
 import dev.skyblock.platform.sdk.VanillaHudOverride;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.Hud;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Host-owned production Mixin exposing safe, hot-reloadable vanilla HUD hide/reposition hooks
- * so standard modules never ship raw Mixins.
+ * Host-owned production Mixin exposing safe, hot-reloadable vanilla HUD hide/reposition
+ * and title/subtitle/action-bar intercept hooks.
  */
 @Mixin(Hud.class)
 public abstract class HudMixin {
+
+    @Shadow
+    public abstract void setTitle(Component title);
+
+    @Shadow
+    public abstract void setSubtitle(Component subtitle);
+
+    @Shadow
+    public abstract void setOverlayMessage(Component message, boolean animateColor);
+
+    @Unique
+    private static final ThreadLocal<Boolean> SKYBLOCK_PLATFORM_REENTRANT = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Inject(method = "extractScoreboardSidebar", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onScoreboard(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
@@ -72,11 +91,71 @@ public abstract class HudMixin {
         }
     }
 
+    @Inject(method = "extractFood", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onFood(GuiGraphicsExtractor graphics, Player player, int y, int x, CallbackInfo ci) {
+        VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.FOOD);
+        if (override.getHide()) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = "extractOverlayMessage", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onActionBar(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.ACTION_BAR);
         if (override.getHide()) {
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "setTitle", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onSetTitle(Component title, CallbackInfo ci) {
+        if (title == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.TITLE, title.getString()));
+        if (res instanceof ChatInterceptResult.Cancel) {
+            ci.cancel();
+        } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
+            ci.cancel();
+            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            try {
+                this.setTitle(Component.literal(rewrite.getReplacementText()));
+            } finally {
+                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+            }
+        }
+    }
+
+    @Inject(method = "setSubtitle", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onSetSubtitle(Component subtitle, CallbackInfo ci) {
+        if (subtitle == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.SUBTITLE, subtitle.getString()));
+        if (res instanceof ChatInterceptResult.Cancel) {
+            ci.cancel();
+        } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
+            ci.cancel();
+            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            try {
+                this.setSubtitle(Component.literal(rewrite.getReplacementText()));
+            } finally {
+                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+            }
+        }
+    }
+
+    @Inject(method = "setOverlayMessage", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onSetOverlayMessage(Component message, boolean animateColor, CallbackInfo ci) {
+        if (message == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
+        FabricSkyblockStateParser.INSTANCE.updateActionBar(message.getString());
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.ACTION_BAR, message.getString()));
+        if (res instanceof ChatInterceptResult.Cancel) {
+            ci.cancel();
+        } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
+            ci.cancel();
+            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            try {
+                this.setOverlayMessage(Component.literal(rewrite.getReplacementText()), animateColor);
+            } finally {
+                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+            }
         }
     }
 }

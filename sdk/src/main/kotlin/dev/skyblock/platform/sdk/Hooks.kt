@@ -11,6 +11,11 @@ data class EntityRenderOverride(
     val outlineGlowColor: Int? = null,
     val tintColor: Int? = null,
     val customNametag: String? = null,
+    val hidden: Boolean = false,
+    val opacity: Float? = null,
+    val forceVisible: Boolean = false,
+    val hideNametag: Boolean = false,
+    val depthTestedGlow: Boolean = true,
 )
 
 fun interface EntityRenderHook {
@@ -26,6 +31,10 @@ data class BlockHighlightOverlay(
 
 fun interface BlockHighlightHook {
     fun collectHighlights(world: WorldSnapshot): List<BlockHighlightOverlay>
+}
+
+fun interface BlockChangeHook {
+    fun onBlockChange(event: BlockChangeEvent)
 }
 
 data class SoundEvent(
@@ -45,10 +54,50 @@ fun interface SoundInterceptHook {
     fun onSound(event: SoundEvent): SoundInterceptResult
 }
 
+data class VisualEnvironmentOverride(
+    val overrideSkyTime: Long? = null,
+    val screenDimAlpha: Float? = null,
+    val disableBlindnessFog: Boolean = false,
+    val disableLavaFog: Boolean = false,
+    val lavaTintColor: Int? = null,
+    val firstPersonHandScale: Float? = null,
+)
+
+fun interface VisualEnvironmentHook {
+    fun evaluate(): VisualEnvironmentOverride?
+}
+
+enum class PlayerInteractKind {
+    LEFT_CLICK_BLOCK,
+    RIGHT_CLICK_BLOCK,
+    RIGHT_CLICK_AIR,
+    RIGHT_CLICK_ENTITY,
+}
+
+data class PlayerInteractEvent(
+    val kind: PlayerInteractKind,
+    val blockPos: BlockPos3i? = null,
+    val targetEntity: EntitySnapshot? = null,
+    val heldItem: SkyblockItem? = null,
+)
+
+fun interface PlayerInteractHook {
+    fun onInteract(event: PlayerInteractEvent): ContainerClickDecision
+}
+
 // --- Containers & Items ---
 
 fun interface ContainerTooltipHook {
     fun appendTooltipLines(item: SkyblockItem, existingLines: List<String>): List<String>
+}
+
+fun interface ContainerTooltipRewriteHook {
+    fun rewriteTooltipLines(
+        containerTitle: String,
+        slotIndex: Int?,
+        item: SkyblockItem,
+        existingLines: List<String>,
+    ): List<String>?
 }
 
 data class ContainerSlotOverlay(
@@ -56,10 +105,17 @@ data class ContainerSlotOverlay(
     val borderColor: Int? = null,
     val badgeText: String? = null,
     val badgeColor: Int = 0xFFFFFFFF.toInt(),
+    val afterItem: Boolean = false,
+    val priority: Int = 0,
 )
 
 fun interface ContainerSlotOverlayHook {
     fun evaluate(container: ContainerSnapshot, slot: ContainerSlot): ContainerSlotOverlay?
+}
+
+interface ContainerLifecycleHook {
+    fun onContainerOpen(container: ContainerSnapshot) {}
+    fun onContainerClose(containerTitle: String) {}
 }
 
 enum class ClickAction {
@@ -87,7 +143,11 @@ fun interface ContainerClickHook {
     fun onSlotClick(event: ContainerClickEvent): ContainerClickDecision
 }
 
-// --- Chat & Titles ---
+fun interface ScreenRenderHook {
+    fun onScreenRender(screenTitle: String, mouseX: Int, mouseY: Int, ctx: HudRenderContext2D)
+}
+
+// --- Chat, Commands, Tab Completion & Titles ---
 
 sealed interface ChatInterceptResult {
     data object Pass : ChatInterceptResult
@@ -97,6 +157,51 @@ sealed interface ChatInterceptResult {
 
 fun interface IncomingChatHook {
     fun onIncomingChat(message: ChatMessage): ChatInterceptResult
+}
+
+data class OutgoingChatEvent(
+    val message: String,
+    val isCommand: Boolean,
+)
+
+/**
+ * Rewrites user-typed outgoing chat or command text (for example alias expansion or class name resolution).
+ * Host still enforces hard-blocked destructive command protection on the rewritten output.
+ */
+fun interface OutgoingChatHook {
+    fun onOutgoingChat(event: OutgoingChatEvent): ChatInterceptResult
+}
+
+data class CommandSuggestionEntry(
+    val text: String,
+    val tooltip: String? = null,
+)
+
+data class TabCompletionContext(
+    val command: String?,
+    val start: Int,
+    val length: Int,
+    val entries: List<CommandSuggestionEntry>,
+)
+
+data class TabCompletionResult(
+    val start: Int,
+    val length: Int,
+    val entries: List<CommandSuggestionEntry>,
+)
+
+interface TabCompletionHook {
+    fun rewritePlayerNames(names: Collection<String>): Collection<String> = names
+    fun rewriteCommandSuggestions(context: TabCompletionContext): TabCompletionResult =
+        TabCompletionResult(context.start, context.length, context.entries)
+}
+
+fun interface TabListEntryHook {
+    fun rewriteEntry(rawEntry: String): String?
+}
+
+fun interface BossBarHook {
+    fun rewriteBossBar(bossBar: BossBarSnapshot): String?
 }
 
 enum class TitleKind {
@@ -123,6 +228,11 @@ enum class VanillaHudElement {
     ARMOR,
     FOOD,
     ACTION_BAR,
+    PLAYER_TAB_LIST,
+    EFFECTS_OVERLAY,
+    FIRE_OVERLAY,
+    WATER_OVERLAY,
+    PORTAL_OVERLAY,
 }
 
 data class VanillaHudOverride(
@@ -141,6 +251,12 @@ data class GuiKeyScrollEvent(
     val screenTitle: String,
     val keyCode: Int? = null,
     val scrollDeltaY: Double = 0.0,
+    val charTyped: Char? = null,
+    val mouseButton: Int? = null,
+    val mouseX: Double = 0.0,
+    val mouseY: Double = 0.0,
+    val ctrlDown: Boolean = false,
+    val shiftDown: Boolean = false,
 )
 
 fun interface GuiInputHook {
@@ -154,11 +270,28 @@ fun interface GuiInputHook {
 interface HookRegistry {
     fun onEntityRender(hook: EntityRenderHook): ResourceHandle
     fun onBlockHighlight(hook: BlockHighlightHook): ResourceHandle
+    fun onBlockChange(hook: BlockChangeHook): ResourceHandle
     fun onSound(hook: SoundInterceptHook): ResourceHandle
+    fun onVisualEnvironment(hook: VisualEnvironmentHook): ResourceHandle
+    fun onPlayerInteract(hook: PlayerInteractHook): ResourceHandle
     fun onContainerTooltip(hook: ContainerTooltipHook): ResourceHandle
+    fun onContainerTooltipRewrite(hook: ContainerTooltipRewriteHook): ResourceHandle
     fun onContainerSlotOverlay(hook: ContainerSlotOverlayHook): ResourceHandle
+    fun onContainerLifecycle(hook: ContainerLifecycleHook): ResourceHandle
+    fun onContainerLifecycle(
+        onOpen: (ContainerSnapshot) -> Unit = {},
+        onClose: (String) -> Unit = {},
+    ): ResourceHandle = onContainerLifecycle(object : ContainerLifecycleHook {
+        override fun onContainerOpen(container: ContainerSnapshot) = onOpen(container)
+        override fun onContainerClose(containerTitle: String) = onClose(containerTitle)
+    })
     fun onContainerClick(hook: ContainerClickHook): ResourceHandle
+    fun onScreenRender(hook: ScreenRenderHook): ResourceHandle
     fun onIncomingChat(hook: IncomingChatHook): ResourceHandle
+    fun onOutgoingChat(hook: OutgoingChatHook): ResourceHandle
+    fun onTabCompletion(hook: TabCompletionHook): ResourceHandle
+    fun onTabListEntry(hook: TabListEntryHook): ResourceHandle
+    fun onBossBar(hook: BossBarHook): ResourceHandle
     fun onTitleOrActionBar(hook: TitleActionBarHook): ResourceHandle
     fun onVanillaHud(hook: VanillaHudHook): ResourceHandle
     fun onGuiInput(hook: GuiInputHook): ResourceHandle

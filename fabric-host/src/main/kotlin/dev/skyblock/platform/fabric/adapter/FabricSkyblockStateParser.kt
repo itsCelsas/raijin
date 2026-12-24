@@ -1,6 +1,7 @@
 package dev.skyblock.platform.fabric.adapter
 
 import dev.skyblock.platform.sdk.BlockPos3i
+import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSnapshot
 import dev.skyblock.platform.sdk.EntitySnapshot
@@ -8,6 +9,7 @@ import dev.skyblock.platform.sdk.HypixelLocation
 import dev.skyblock.platform.sdk.PartyInfo
 import dev.skyblock.platform.sdk.PartyMember
 import dev.skyblock.platform.sdk.PartyRole
+import dev.skyblock.platform.sdk.PlayerSnapshot
 import dev.skyblock.platform.sdk.ScoreboardSnapshot
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SkyblockRarity
@@ -20,24 +22,35 @@ import net.hypixel.modapi.packet.impl.clientbound.ClientboundPartyInfoPacket
 import net.hypixel.modapi.packet.impl.clientbound.event.ClientboundLocationPacket
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen
+import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
 import net.minecraft.world.scores.DisplaySlot
 import net.minecraft.world.scores.PlayerTeam
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Thin built-in SkyBlock data parser bridging Hypixel Mod API, Minecraft 26.3 DataComponents,
- * Scoreboard, Tablist, open containers, inventory, and nearby entities into stable SDK snapshots.
+ * Scoreboard, Tablist, open containers, inventory, player state, and nearby entities into stable SDK snapshots.
  */
 object FabricSkyblockStateParser {
 
     private val latestLocation = AtomicReference(HypixelLocation())
     private val latestParty = AtomicReference(PartyInfo())
+    private val latestActionBar = AtomicReference("")
+    private val floorRegex = Regex("The Catacombs \\(([EMF]\\d?|E)\\)")
+
+    fun updateActionBar(text: String) {
+        latestActionBar.set(text)
+    }
 
     fun registerHypixelModApiHandlers() {
         try {
@@ -95,40 +108,124 @@ object FabricSkyblockStateParser {
         }
 
         val world = if (level != null && player != null) {
-            val entities = level.entitiesForRendering().take(128).map { e ->
-                val living = e as? LivingEntity
-                EntitySnapshot(
-                    entityId = e.id,
-                    uuid = e.stringUUID,
-                    entityType = BuiltInRegistries.ENTITY_TYPE.getKey(e.type).toString(),
-                    customName = e.customName?.string,
-                    position = Vec3d(e.x, e.y, e.z),
-                    health = living?.health ?: 0f,
-                    maxHealth = living?.maxHealth ?: 0f,
-                    isPlayer = e is Player,
-                )
-            }
+            val entities = level.entitiesForRendering().take(128).map { parseEntity(it) }
             WorldSnapshot(
                 playerPosition = Vec3d(player.x, player.y, player.z),
                 playerYaw = player.yRot,
                 playerPitch = player.xRot,
                 nearbyEntities = entities,
                 sampledBlocks = emptyMap(),
+                worldTime = level.gameTime,
             )
         } else {
             WorldSnapshot()
         }
 
+        val playerSnap = if (player != null) {
+            val armor = listOf(
+                EquipmentSlot.FEET,
+                EquipmentSlot.LEGS,
+                EquipmentSlot.CHEST,
+                EquipmentSlot.HEAD,
+            ).map { slot -> parseItemOrNull(player.getItemBySlot(slot)) }
+            val look = player.lookAngle
+            val eye = player.eyePosition
+            val vel = player.deltaMovement
+            val ping = mc.connection?.getPlayerInfo(player.uuid)?.latency ?: 0
+            PlayerSnapshot(
+                username = player.gameProfile.name,
+                uuid = player.stringUUID,
+                health = player.health,
+                maxHealth = player.maxHealth,
+                absorption = player.absorptionAmount,
+                heldItem = parseItemOrNull(player.mainHandItem),
+                selectedHotbarSlot = player.inventory.selectedSlot,
+                armor = armor,
+                isSneaking = player.isShiftKeyDown,
+                isSprinting = player.isSprinting,
+                isOnGround = player.onGround(),
+                velocity = Vec3d(vel.x, vel.y, vel.z),
+                eyePosition = Vec3d(eye.x, eye.y, eye.z),
+                lookDirection = Vec3d(look.x, look.y, look.z),
+                fps = mc.fps,
+                pingMs = ping,
+                actionBarText = latestActionBar.get(),
+            )
+        } else {
+            PlayerSnapshot()
+        }
+
+        val baseLoc = latestLocation.get()
+        val floorParsed = parseDungeonFloor(scoreboard.lines)
+        val enrichedLoc = if (floorParsed != null) {
+            baseLoc.copy(
+                dungeonFloor = floorParsed.first,
+                dungeonFloorNumber = floorParsed.second,
+                isMasterMode = floorParsed.third,
+            )
+        } else {
+            baseLoc
+        }
+
         return SkyblockStateSnapshot(
-            location = latestLocation.get(),
+            location = enrichedLoc,
             party = latestParty.get(),
             scoreboard = scoreboard,
             tablist = tablist,
-            bossBars = emptyList(),
+            bossBars = emptyList<BossBarSnapshot>(),
             openContainer = openContainer,
             inventory = inventory,
             world = world,
+            player = playerSnap,
         )
+    }
+
+    fun parseEntity(e: Entity): EntitySnapshot {
+        val living = e as? LivingEntity
+        val bb = e.boundingBox
+        return EntitySnapshot(
+            entityId = e.id,
+            uuid = e.stringUUID,
+            entityType = BuiltInRegistries.ENTITY_TYPE.getKey(e.type).toString(),
+            customName = e.customName?.string,
+            position = Vec3d(e.x, e.y, e.z),
+            health = living?.health ?: 0f,
+            maxHealth = living?.maxHealth ?: 0f,
+            isPlayer = e is Player,
+            displayName = (e as? Player)?.gameProfile?.name ?: e.displayName.string,
+            boundingBoxMin = Vec3d(bb.minX, bb.minY, bb.minZ),
+            boundingBoxMax = Vec3d(bb.maxX, bb.maxY, bb.maxZ),
+            isInvisible = e.isInvisible,
+            isAlive = e.isAlive,
+            heldItem = living?.let { parseItemOrNull(it.mainHandItem) },
+        )
+    }
+
+    fun lookupLiveBlock(mc: Minecraft, pos: BlockPos3i): String? {
+        val level = mc.level ?: return null
+        val state = level.getBlockState(BlockPos(pos.x, pos.y, pos.z))
+        return BuiltInRegistries.BLOCK.getKey(state.block).toString()
+    }
+
+    fun raycastLiveBlock(mc: Minecraft, maxDistance: Double, includeFluids: Boolean): BlockPos3i? {
+        val player = mc.player ?: return null
+        val hit = player.pick(maxDistance, 0f, includeFluids)
+        if (hit.type != HitResult.Type.BLOCK || hit !is BlockHitResult) return null
+        val bp = hit.blockPos
+        return BlockPos3i(bp.x, bp.y, bp.z)
+    }
+
+    fun parseDungeonFloor(scoreboardLines: List<String>): Triple<String, Int, Boolean>? {
+        for (raw in scoreboardLines) {
+            val clean = stripFormatting(raw)
+            if (clean.contains("Queue")) continue
+            val m = floorRegex.find(clean) ?: continue
+            val code = m.groupValues[1]
+            val isMaster = code.startsWith("M", ignoreCase = true)
+            val num = if (code.equals("E", ignoreCase = true)) 0 else code.lastOrNull()?.digitToIntOrNull() ?: 0
+            return Triple(code, num, isMaster)
+        }
+        return null
     }
 
     fun parseContainer(title: String, menu: AbstractContainerMenu): ContainerSnapshot {
@@ -179,6 +276,8 @@ object FabricSkyblockStateParser {
             }
         }
 
+        val profileOwner = stack.get(DataComponents.PROFILE)?.name()?.orElse(null)
+
         return SkyblockItem(
             minecraftId = mcId,
             displayName = displayName,
@@ -192,6 +291,10 @@ object FabricSkyblockStateParser {
             rarity = parseRarityFromLore(loreLines),
             loreLines = loreLines,
             customData = flatCustomData,
+            formattedName = displayName,
+            formattedLoreLines = loreLines,
+            skullOwner = profileOwner,
+            isGlinting = stack.hasFoil(),
         )
     }
 

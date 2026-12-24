@@ -6,7 +6,11 @@ import dev.skyblock.platform.sdk.UiThemeTokens
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.resources.sounds.SimpleSoundInstance
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.Identifier
+import net.minecraft.sounds.SoundEvent
 
 /**
  * Sliding two-version Fabric support window descriptor (26.3 mainstream + 26.4 latest).
@@ -26,6 +30,9 @@ data class VersionWindowDescriptor(
 interface MinecraftVersionAdapter {
     val versionWindow: VersionWindowDescriptor
     fun displayLocalChat(text: String)
+    fun showTitle(title: String, subtitle: String, fadeInTicks: Int, stayTicks: Int, fadeOutTicks: Int) {}
+    fun showActionBar(text: String) {}
+    fun playSound(soundId: String, volume: Float, pitch: Float) {}
     fun sendOutgoingChatOrCommand(text: String)
     fun readClipboard(): String?
     fun writeClipboard(text: String)
@@ -44,6 +51,33 @@ class Fabric263VersionAdapter : MinecraftVersionAdapter {
         val mc = Minecraft.getInstance()
         mc.execute {
             mc.player?.sendSystemMessage(Component.literal(text))
+        }
+    }
+
+    override fun showTitle(title: String, subtitle: String, fadeInTicks: Int, stayTicks: Int, fadeOutTicks: Int) {
+        val mc = Minecraft.getInstance()
+        mc.execute {
+            mc.gui.hud.setTimes(fadeInTicks, stayTicks, fadeOutTicks)
+            if (title.isNotEmpty()) mc.gui.hud.setTitle(Component.literal(title))
+            if (subtitle.isNotEmpty()) mc.gui.hud.setSubtitle(Component.literal(subtitle))
+        }
+    }
+
+    override fun showActionBar(text: String) {
+        val mc = Minecraft.getInstance()
+        mc.execute {
+            mc.gui.hud.setOverlayMessage(Component.literal(text), false)
+        }
+    }
+
+    override fun playSound(soundId: String, volume: Float, pitch: Float) {
+        val mc = Minecraft.getInstance()
+        val id = Identifier.tryParse(soundId) ?: return
+        val soundEvent = BuiltInRegistries.SOUND_EVENT.getOptional(id).orElseGet {
+            SoundEvent.createVariableRangeEvent(id)
+        }
+        mc.execute {
+            mc.soundManager.play(SimpleSoundInstance.forUI(soundEvent, pitch, volume))
         }
     }
 

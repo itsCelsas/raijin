@@ -10,15 +10,18 @@ import dev.skyblock.platform.registry.ProvenanceResult
 import dev.skyblock.platform.registry.ProvenanceVerifier
 import dev.skyblock.platform.registry.SemVer
 import dev.skyblock.platform.registry.SemVerRange
+import dev.skyblock.platform.sdk.BlockChangeEvent
 import dev.skyblock.platform.sdk.BlockPos3i
 import dev.skyblock.platform.sdk.CanonicalSlots
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.CleanupCallback
+import dev.skyblock.platform.sdk.ClientCommandHandler
 import dev.skyblock.platform.sdk.ConfigChangeListener
 import dev.skyblock.platform.sdk.ConfigProfile
 import dev.skyblock.platform.sdk.ConfigSchema
 import dev.skyblock.platform.sdk.ConfigValues
+import dev.skyblock.platform.sdk.DoubleRangeValue
 import dev.skyblock.platform.sdk.FeatureContext
 import dev.skyblock.platform.sdk.GeneralUiTintConfig
 import dev.skyblock.platform.sdk.HookRegistry
@@ -37,6 +40,7 @@ import dev.skyblock.platform.sdk.SkyblockDataProvider
 import dev.skyblock.platform.sdk.SkyblockFeature
 import dev.skyblock.platform.sdk.SkyblockModule
 import dev.skyblock.platform.sdk.SkyblockStateSnapshot
+import dev.skyblock.platform.sdk.SoundApi
 import dev.skyblock.platform.sdk.ThemeTintListener
 import dev.skyblock.platform.sdk.ThemeTintProvider
 import dev.skyblock.platform.sdk.TickListener
@@ -82,15 +86,30 @@ data class RegisteredKeybind(
     val onPress: () -> Unit,
 )
 
+data class RegisteredClientCommand(
+    val key: FeatureKey,
+    val name: String,
+    val aliases: List<String>,
+    val handler: ClientCommandHandler,
+)
+
 /**
  * Mutable in-host SkyBlock data snapshot hub backing [SkyblockDataProvider].
  */
 class HostSkyblockDataHub : SkyblockDataProvider {
     @Volatile
     private var currentSnapshot: SkyblockStateSnapshot = SkyblockStateSnapshot()
+    @Volatile
+    var liveBlockLookup: ((BlockPos3i) -> String?)? = null
+    @Volatile
+    var liveRaycastLookup: ((Double, Boolean) -> BlockPos3i?)? = null
+
     private val locationListeners = CopyOnWriteArrayList<(HypixelLocation) -> Unit>()
     private val partyListeners = CopyOnWriteArrayList<(PartyInfo) -> Unit>()
     private val chatListeners = CopyOnWriteArrayList<(ChatMessage) -> Unit>()
+    private val worldChangeListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val serverTickListeners = CopyOnWriteArrayList<(Long) -> Unit>()
+    private val blockChangeListeners = CopyOnWriteArrayList<(BlockChangeEvent) -> Unit>()
 
     fun updateSnapshot(newSnapshot: SkyblockStateSnapshot) {
         val previous = currentSnapshot
@@ -107,9 +126,25 @@ class HostSkyblockDataHub : SkyblockDataProvider {
         chatListeners.forEach { it(message) }
     }
 
+    fun emitWorldChange() {
+        worldChangeListeners.forEach { it() }
+    }
+
+    fun emitServerTick(serverTick: Long) {
+        serverTickListeners.forEach { it(serverTick) }
+    }
+
+    fun emitBlockChange(event: BlockChangeEvent) {
+        blockChangeListeners.forEach { it(event) }
+    }
+
     override fun snapshot(): SkyblockStateSnapshot = currentSnapshot
 
-    override fun blockAt(pos: BlockPos3i): String? = currentSnapshot.world.sampledBlocks[pos]
+    override fun blockAt(pos: BlockPos3i): String? =
+        liveBlockLookup?.invoke(pos) ?: currentSnapshot.world.sampledBlocks[pos]
+
+    override fun raycastBlock(maxDistance: Double, includeFluids: Boolean): BlockPos3i? =
+        liveRaycastLookup?.invoke(maxDistance, includeFluids)
 
     override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle =
         SimpleHandle("location-listener") { locationListeners.remove(listener) }.also { locationListeners.add(listener) }
@@ -119,6 +154,15 @@ class HostSkyblockDataHub : SkyblockDataProvider {
 
     override fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle =
         SimpleHandle("chat-listener") { chatListeners.remove(listener) }.also { chatListeners.add(listener) }
+
+    override fun subscribeWorldChange(listener: () -> Unit): ResourceHandle =
+        SimpleHandle("world-change-listener") { worldChangeListeners.remove(listener) }.also { worldChangeListeners.add(listener) }
+
+    override fun subscribeServerTick(listener: (Long) -> Unit): ResourceHandle =
+        SimpleHandle("server-tick-listener") { serverTickListeners.remove(listener) }.also { serverTickListeners.add(listener) }
+
+    override fun subscribeBlockChange(listener: (BlockChangeEvent) -> Unit): ResourceHandle =
+        SimpleHandle("block-change-listener") { blockChangeListeners.remove(listener) }.also { blockChangeListeners.add(listener) }
 
     private class SimpleHandle(override val kind: String, private val onDispose: () -> Unit) : ResourceHandle {
         override val resourceId: String = "$kind-${System.nanoTime()}"
@@ -146,6 +190,9 @@ class PlatformRuntime(
     private val clipboardReader: () -> String? = { null },
     private val clipboardWriter: (String) -> Unit = {},
     private val httpTransport: HttpTransport = JvmHttpTransport(),
+    private val soundSink: (String, Float, Float) -> Unit = { _, _, _ -> },
+    private val titleSink: (String, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
+    private val actionBarSink: (String) -> Unit = {},
 ) : ThemeTintProvider {
 
     val bytecodeVerifier = BytecodeSandboxVerifier()
@@ -171,6 +218,7 @@ class PlatformRuntime(
     private val activeHudWidgets = CopyOnWriteArrayList<RegisteredHudWidget>()
     private val activeWorldRenderers = CopyOnWriteArrayList<Pair<FeatureKey, RenderCallback3D>>()
     private val activeKeybinds = CopyOnWriteArrayList<RegisteredKeybind>()
+    private val activeCommands = CopyOnWriteArrayList<RegisteredClientCommand>()
     private val activeThemeListeners = CopyOnWriteArrayList<Pair<FeatureKey, ThemeTintListener>>()
     private val activeSchedulers = ConcurrentHashMap<FeatureKey, HostScheduler>()
 
@@ -652,6 +700,35 @@ class PlatformRuntime(
         return hooks.dispatchIncomingChat(message)
     }
 
+    fun emitWorldChange() {
+        skyblockDataHub.emitWorldChange()
+    }
+
+    fun emitServerTick(serverTick: Long) {
+        skyblockDataHub.emitServerTick(serverTick)
+    }
+
+    fun emitBlockChange(event: BlockChangeEvent) {
+        skyblockDataHub.emitBlockChange(event)
+        hooks.dispatchBlockChange(event)
+    }
+
+    fun dispatchClientCommand(rawCommandLine: String): Boolean {
+        val trimmed = rawCommandLine.trim().removePrefix("/")
+        if (trimmed.isEmpty()) return false
+        val parts = trimmed.split(Regex("\\s+"))
+        val root = parts.first().lowercase()
+        val args = parts.drop(1)
+        val cmd = activeCommands.firstOrNull { registered ->
+            registered.name.equals(root, ignoreCase = true) ||
+                registered.aliases.any { it.equals(root, ignoreCase = true) }
+        } ?: return false
+        boundary.execute(cmd.key, "command:/$root") { cmd.handler.execute(args) }
+        return true
+    }
+
+    fun registeredClientCommands(): List<RegisteredClientCommand> = activeCommands.toList()
+
     fun dispatchKeybindPress(keyCode: Int) {
         for (kb in activeKeybinds) {
             if (kb.defaultKeyCode == keyCode) {
@@ -702,7 +779,15 @@ class PlatformRuntime(
         val tracker = boundary.trackerFor(key)
         val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
-        val chat = TieredChatGateway(manifest.id, manifest.permissions, localChatSink, outgoingChatSink)
+        val chat = TieredChatGateway(
+            moduleId = manifest.id,
+            permissions = manifest.permissions,
+            localSink = localChatSink,
+            outgoingSink = outgoingChatSink,
+            titleSink = titleSink,
+            actionBarSink = actionBarSink,
+        )
+        val sound = HostSoundGateway(soundSink)
         val clipboard = ScopedClipboardImpl(manifest.id, manifest.permissions, clipboardReader, clipboardWriter)
         val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor)
         activeSchedulers[key] = scheduler
@@ -724,6 +809,7 @@ class PlatformRuntime(
             storage = storage,
             http = http,
             chat = chat,
+            sound = sound,
             clipboard = clipboard,
             scheduler = scheduler,
             hooks = hooks.registryFor(key, tracker),
@@ -741,6 +827,7 @@ class PlatformRuntime(
         override val storage: ScopedStorageImpl,
         override val http: DomainPinnedHttpClient,
         override val chat: TieredChatGateway,
+        override val sound: SoundApi,
         override val clipboard: ScopedClipboardImpl,
         override val scheduler: HostScheduler,
         override val hooks: HookRegistry,
@@ -797,6 +884,16 @@ class PlatformRuntime(
             }
         }
 
+        override fun registerCommand(
+            name: String,
+            aliases: List<String>,
+            handler: ClientCommandHandler,
+        ): ResourceHandle {
+            val reg = RegisteredClientCommand(key, name.removePrefix("/"), aliases.map { it.removePrefix("/") }, handler)
+            activeCommands.add(reg)
+            return tracker.track("command:${reg.name}") { activeCommands.remove(reg) }
+        }
+
         override fun onTick(listener: TickListener): ResourceHandle {
             val pair = key to listener
             activeTickListeners.add(pair)
@@ -843,6 +940,27 @@ class PlatformRuntime(
 
         override fun getKeybind(key: String, default: Int): Int =
             (backing[key] as? Number)?.toInt() ?: default
+
+        override fun getStringSet(key: String, default: Set<String>): Set<String> {
+            val raw = backing[key] ?: return default
+            return when (raw) {
+                is Set<*> -> raw.filterIsInstance<String>().toSet()
+                is Collection<*> -> raw.filterIsInstance<String>().toSet()
+                else -> default
+            }
+        }
+
+        override fun getStringList(key: String, default: List<String>): List<String> {
+            val raw = backing[key] ?: return default
+            return when (raw) {
+                is List<*> -> raw.filterIsInstance<String>()
+                is Collection<*> -> raw.filterIsInstance<String>().toList()
+                else -> default
+            }
+        }
+
+        override fun getRange(key: String, default: DoubleRangeValue): DoubleRangeValue =
+            (backing[key] as? DoubleRangeValue) ?: default
 
         override fun set(key: String, value: Any) {
             backing[key] = value

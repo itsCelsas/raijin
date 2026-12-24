@@ -1,34 +1,52 @@
 package dev.skyblock.platform.runtime
 
+import dev.skyblock.platform.sdk.BlockChangeEvent
+import dev.skyblock.platform.sdk.BlockChangeHook
 import dev.skyblock.platform.sdk.BlockHighlightHook
 import dev.skyblock.platform.sdk.BlockHighlightOverlay
+import dev.skyblock.platform.sdk.BossBarHook
+import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.ContainerClickDecision
 import dev.skyblock.platform.sdk.ContainerClickEvent
 import dev.skyblock.platform.sdk.ContainerClickHook
+import dev.skyblock.platform.sdk.ContainerLifecycleHook
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSlotOverlayHook
 import dev.skyblock.platform.sdk.ContainerSnapshot
 import dev.skyblock.platform.sdk.ContainerTooltipHook
+import dev.skyblock.platform.sdk.ContainerTooltipRewriteHook
 import dev.skyblock.platform.sdk.EntityRenderHook
 import dev.skyblock.platform.sdk.EntityRenderOverride
 import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.GuiInputHook
 import dev.skyblock.platform.sdk.GuiKeyScrollEvent
 import dev.skyblock.platform.sdk.HookRegistry
+import dev.skyblock.platform.sdk.HudRenderContext2D
 import dev.skyblock.platform.sdk.IncomingChatHook
+import dev.skyblock.platform.sdk.OutgoingChatEvent
+import dev.skyblock.platform.sdk.OutgoingChatHook
+import dev.skyblock.platform.sdk.PlayerInteractEvent
+import dev.skyblock.platform.sdk.PlayerInteractHook
 import dev.skyblock.platform.sdk.ResourceHandle
+import dev.skyblock.platform.sdk.ScreenRenderHook
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
 import dev.skyblock.platform.sdk.SoundInterceptHook
 import dev.skyblock.platform.sdk.SoundInterceptResult
+import dev.skyblock.platform.sdk.TabCompletionContext
+import dev.skyblock.platform.sdk.TabCompletionHook
+import dev.skyblock.platform.sdk.TabCompletionResult
+import dev.skyblock.platform.sdk.TabListEntryHook
 import dev.skyblock.platform.sdk.TitleActionBarHook
 import dev.skyblock.platform.sdk.TitleEvent
 import dev.skyblock.platform.sdk.VanillaHudElement
 import dev.skyblock.platform.sdk.VanillaHudHook
 import dev.skyblock.platform.sdk.VanillaHudOverride
+import dev.skyblock.platform.sdk.VisualEnvironmentHook
+import dev.skyblock.platform.sdk.VisualEnvironmentOverride
 import dev.skyblock.platform.sdk.WorldSnapshot
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -43,11 +61,21 @@ class HostHookDispatcher(
 
     private val entityHooks = CopyOnWriteArrayList<BoundHook<EntityRenderHook>>()
     private val blockHighlightHooks = CopyOnWriteArrayList<BoundHook<BlockHighlightHook>>()
+    private val blockChangeHooks = CopyOnWriteArrayList<BoundHook<BlockChangeHook>>()
     private val soundHooks = CopyOnWriteArrayList<BoundHook<SoundInterceptHook>>()
+    private val visualEnvHooks = CopyOnWriteArrayList<BoundHook<VisualEnvironmentHook>>()
+    private val interactHooks = CopyOnWriteArrayList<BoundHook<PlayerInteractHook>>()
     private val tooltipHooks = CopyOnWriteArrayList<BoundHook<ContainerTooltipHook>>()
+    private val tooltipRewriteHooks = CopyOnWriteArrayList<BoundHook<ContainerTooltipRewriteHook>>()
     private val slotOverlayHooks = CopyOnWriteArrayList<BoundHook<ContainerSlotOverlayHook>>()
+    private val containerLifecycleHooks = CopyOnWriteArrayList<BoundHook<ContainerLifecycleHook>>()
     private val containerClickHooks = CopyOnWriteArrayList<BoundHook<ContainerClickHook>>()
+    private val screenRenderHooks = CopyOnWriteArrayList<BoundHook<ScreenRenderHook>>()
     private val chatHooks = CopyOnWriteArrayList<BoundHook<IncomingChatHook>>()
+    private val outgoingChatHooks = CopyOnWriteArrayList<BoundHook<OutgoingChatHook>>()
+    private val tabCompletionHooks = CopyOnWriteArrayList<BoundHook<TabCompletionHook>>()
+    private val tabListEntryHooks = CopyOnWriteArrayList<BoundHook<TabListEntryHook>>()
+    private val bossBarHooks = CopyOnWriteArrayList<BoundHook<BossBarHook>>()
     private val titleHooks = CopyOnWriteArrayList<BoundHook<TitleActionBarHook>>()
     private val vanillaHudHooks = CopyOnWriteArrayList<BoundHook<VanillaHudHook>>()
     private val guiInputHooks = CopyOnWriteArrayList<BoundHook<GuiInputHook>>()
@@ -59,20 +87,50 @@ class HostHookDispatcher(
         override fun onBlockHighlight(hook: BlockHighlightHook): ResourceHandle =
             register(blockHighlightHooks, key, tracker, "block-highlight-hook", hook)
 
+        override fun onBlockChange(hook: BlockChangeHook): ResourceHandle =
+            register(blockChangeHooks, key, tracker, "block-change-hook", hook)
+
         override fun onSound(hook: SoundInterceptHook): ResourceHandle =
             register(soundHooks, key, tracker, "sound-hook", hook)
+
+        override fun onVisualEnvironment(hook: VisualEnvironmentHook): ResourceHandle =
+            register(visualEnvHooks, key, tracker, "visual-env-hook", hook)
+
+        override fun onPlayerInteract(hook: PlayerInteractHook): ResourceHandle =
+            register(interactHooks, key, tracker, "player-interact-hook", hook)
 
         override fun onContainerTooltip(hook: ContainerTooltipHook): ResourceHandle =
             register(tooltipHooks, key, tracker, "tooltip-hook", hook)
 
+        override fun onContainerTooltipRewrite(hook: ContainerTooltipRewriteHook): ResourceHandle =
+            register(tooltipRewriteHooks, key, tracker, "tooltip-rewrite-hook", hook)
+
         override fun onContainerSlotOverlay(hook: ContainerSlotOverlayHook): ResourceHandle =
             register(slotOverlayHooks, key, tracker, "slot-overlay-hook", hook)
+
+        override fun onContainerLifecycle(hook: ContainerLifecycleHook): ResourceHandle =
+            register(containerLifecycleHooks, key, tracker, "container-lifecycle-hook", hook)
 
         override fun onContainerClick(hook: ContainerClickHook): ResourceHandle =
             register(containerClickHooks, key, tracker, "container-click-hook", hook)
 
+        override fun onScreenRender(hook: ScreenRenderHook): ResourceHandle =
+            register(screenRenderHooks, key, tracker, "screen-render-hook", hook)
+
         override fun onIncomingChat(hook: IncomingChatHook): ResourceHandle =
             register(chatHooks, key, tracker, "incoming-chat-hook", hook)
+
+        override fun onOutgoingChat(hook: OutgoingChatHook): ResourceHandle =
+            register(outgoingChatHooks, key, tracker, "outgoing-chat-hook", hook)
+
+        override fun onTabCompletion(hook: TabCompletionHook): ResourceHandle =
+            register(tabCompletionHooks, key, tracker, "tab-completion-hook", hook)
+
+        override fun onTabListEntry(hook: TabListEntryHook): ResourceHandle =
+            register(tabListEntryHooks, key, tracker, "tab-list-entry-hook", hook)
+
+        override fun onBossBar(hook: BossBarHook): ResourceHandle =
+            register(bossBarHooks, key, tracker, "boss-bar-hook", hook)
 
         override fun onTitleOrActionBar(hook: TitleActionBarHook): ResourceHandle =
             register(titleHooks, key, tracker, "title-hook", hook)
@@ -100,14 +158,36 @@ class HostHookDispatcher(
         var glow: Int? = null
         var tint: Int? = null
         var nametag: String? = null
+        var hidden = false
+        var opacity: Float? = null
+        var forceVisible = false
+        var hideNametag = false
+        var depthTestedGlow = true
+        var any = false
+
         for (entry in entityHooks) {
             val res = boundary.execute(entry.key, "entity-render") { entry.hook.evaluate(entity) } ?: continue
+            any = true
             if (res.outlineGlowColor != null) glow = res.outlineGlowColor
             if (res.tintColor != null) tint = res.tintColor
             if (res.customNametag != null) nametag = res.customNametag
+            if (res.hidden) hidden = true
+            if (res.opacity != null) opacity = res.opacity
+            if (res.forceVisible) forceVisible = true
+            if (res.hideNametag) hideNametag = true
+            if (!res.depthTestedGlow) depthTestedGlow = false
         }
-        return if (glow != null || tint != null || nametag != null) {
-            EntityRenderOverride(glow, tint, nametag)
+        return if (any) {
+            EntityRenderOverride(
+                outlineGlowColor = glow,
+                tintColor = tint,
+                customNametag = nametag,
+                hidden = hidden,
+                opacity = opacity,
+                forceVisible = forceVisible,
+                hideNametag = hideNametag,
+                depthTestedGlow = depthTestedGlow,
+            )
         } else {
             null
         }
@@ -120,6 +200,12 @@ class HostHookDispatcher(
             if (res != null) all.addAll(res)
         }
         return all
+    }
+
+    fun dispatchBlockChange(event: BlockChangeEvent) {
+        for (entry in blockChangeHooks) {
+            boundary.execute(entry.key, "block-change") { entry.hook.onBlockChange(event) }
+        }
     }
 
     fun dispatchSound(event: SoundEvent): SoundInterceptResult {
@@ -135,6 +221,40 @@ class HostHookDispatcher(
         return current
     }
 
+    fun dispatchVisualEnvironment(): VisualEnvironmentOverride {
+        var skyTime: Long? = null
+        var dimAlpha: Float? = null
+        var noBlindness = false
+        var noLavaFog = false
+        var lavaTint: Int? = null
+        var handScale: Float? = null
+        for (entry in visualEnvHooks) {
+            val res = boundary.execute(entry.key, "visual-environment") { entry.hook.evaluate() } ?: continue
+            if (res.overrideSkyTime != null) skyTime = res.overrideSkyTime
+            if (res.screenDimAlpha != null) dimAlpha = res.screenDimAlpha
+            if (res.disableBlindnessFog) noBlindness = true
+            if (res.disableLavaFog) noLavaFog = true
+            if (res.lavaTintColor != null) lavaTint = res.lavaTintColor
+            if (res.firstPersonHandScale != null) handScale = res.firstPersonHandScale
+        }
+        return VisualEnvironmentOverride(
+            overrideSkyTime = skyTime,
+            screenDimAlpha = dimAlpha,
+            disableBlindnessFog = noBlindness,
+            disableLavaFog = noLavaFog,
+            lavaTintColor = lavaTint,
+            firstPersonHandScale = handScale,
+        )
+    }
+
+    fun dispatchPlayerInteract(event: PlayerInteractEvent): ContainerClickDecision {
+        for (entry in interactHooks) {
+            val res = boundary.execute(entry.key, "player-interact") { entry.hook.onInteract(event) }
+            if (res == ContainerClickDecision.CANCEL) return ContainerClickDecision.CANCEL
+        }
+        return ContainerClickDecision.ALLOW
+    }
+
     fun dispatchContainerTooltip(item: SkyblockItem, existingLines: List<String>): List<String> {
         val appended = mutableListOf<String>()
         for (entry in tooltipHooks) {
@@ -146,22 +266,61 @@ class HostHookDispatcher(
         return appended
     }
 
-    fun dispatchContainerSlotOverlay(container: ContainerSnapshot, slot: ContainerSlot): ContainerSlotOverlay? {
+    fun dispatchContainerTooltipRewrite(
+        containerTitle: String,
+        slotIndex: Int?,
+        item: SkyblockItem,
+        existingLines: List<String>,
+    ): List<String> {
+        var current = existingLines
+        for (entry in tooltipRewriteHooks) {
+            val rewritten = boundary.execute(entry.key, "container-tooltip-rewrite") {
+                entry.hook.rewriteTooltipLines(containerTitle, slotIndex, item, current)
+            }
+            if (rewritten != null) current = rewritten
+        }
+        return current
+    }
+
+    fun dispatchContainerSlotOverlay(
+        container: ContainerSnapshot,
+        slot: ContainerSlot,
+        afterItem: Boolean = false,
+    ): ContainerSlotOverlay? {
         var merged: ContainerSlotOverlay? = null
+        var bestPriority = Int.MIN_VALUE
         for (entry in slotOverlayHooks) {
             val res = boundary.execute(entry.key, "slot-overlay") { entry.hook.evaluate(container, slot) } ?: continue
-            merged = if (merged == null) {
-                res
-            } else {
-                ContainerSlotOverlay(
-                    backgroundColor = res.backgroundColor ?: merged.backgroundColor,
-                    borderColor = res.borderColor ?: merged.borderColor,
-                    badgeText = res.badgeText ?: merged.badgeText,
-                    badgeColor = res.badgeColor,
-                )
+            if (res.afterItem != afterItem) continue
+            if (merged == null || res.priority >= bestPriority) {
+                bestPriority = res.priority
+                merged = if (merged == null) {
+                    res
+                } else {
+                    ContainerSlotOverlay(
+                        backgroundColor = res.backgroundColor ?: merged.backgroundColor,
+                        borderColor = res.borderColor ?: merged.borderColor,
+                        badgeText = res.badgeText ?: merged.badgeText,
+                        badgeColor = res.badgeColor,
+                        afterItem = afterItem,
+                        priority = bestPriority,
+                    )
+                }
             }
         }
         return merged
+    }
+
+    fun dispatchContainerOpen(container: ContainerSnapshot) {
+        for (entry in containerLifecycleHooks) {
+            boundary.execute(entry.key, "container-open") { entry.hook.onContainerOpen(container) }
+        }
+    }
+
+    fun dispatchContainerClose(containerTitle: String) {
+        for (entry in containerLifecycleHooks) {
+            boundary.execute(entry.key, "container-close") { entry.hook.onContainerClose(containerTitle) }
+        }
     }
 
     fun dispatchContainerClick(event: ContainerClickEvent): ContainerClickDecision {
@@ -170,6 +329,12 @@ class HostHookDispatcher(
             if (decision == ContainerClickDecision.CANCEL) return ContainerClickDecision.CANCEL
         }
         return ContainerClickDecision.ALLOW
+    }
+
+    fun dispatchScreenRender(screenTitle: String, mouseX: Int, mouseY: Int, ctx: HudRenderContext2D) {
+        for (entry in screenRenderHooks) {
+            boundary.execute(entry.key, "screen-render") { entry.hook.onScreenRender(screenTitle, mouseX, mouseY, ctx) }
+        }
     }
 
     fun dispatchIncomingChat(message: ChatMessage): ChatInterceptResult {
@@ -187,6 +352,74 @@ class HostHookDispatcher(
             }
         }
         return if (rewritten) ChatInterceptResult.Rewrite(currentMsg.rawText) else ChatInterceptResult.Pass
+    }
+
+    fun dispatchOutgoingChat(event: OutgoingChatEvent): ChatInterceptResult {
+        var current = event
+        var rewritten = false
+        for (entry in outgoingChatHooks) {
+            val res = boundary.execute(entry.key, "outgoing-chat") { entry.hook.onOutgoingChat(current) } ?: continue
+            when (res) {
+                ChatInterceptResult.Cancel -> return ChatInterceptResult.Cancel
+                is ChatInterceptResult.Rewrite -> {
+                    val replacement = res.replacementText
+                    // Enforce destructive command blocklist if a hook rewrote a non-destructive command into a destructive one
+                    val originalWasDestructive = TieredChatGateway.isDestructiveCommand(event.message)
+                    val rewrittenIsDestructive = TieredChatGateway.isDestructiveCommand(replacement)
+                    if (!originalWasDestructive && rewrittenIsDestructive) {
+                        return ChatInterceptResult.Cancel
+                    }
+                    current = current.copy(message = replacement)
+                    rewritten = true
+                }
+                ChatInterceptResult.Pass -> Unit
+            }
+        }
+        return if (rewritten) ChatInterceptResult.Rewrite(current.message) else ChatInterceptResult.Pass
+    }
+
+    fun dispatchTabPlayerNames(names: Collection<String>): Collection<String> {
+        var current = names
+        for (entry in tabCompletionHooks) {
+            val res = boundary.execute(entry.key, "tab-player-names") { entry.hook.rewritePlayerNames(current) }
+            if (res != null) current = res
+        }
+        return current
+    }
+
+    fun dispatchCommandSuggestions(context: TabCompletionContext): TabCompletionResult {
+        var current = TabCompletionResult(context.start, context.length, context.entries)
+        for (entry in tabCompletionHooks) {
+            val res = boundary.execute(entry.key, "tab-command-suggestions") {
+                entry.hook.rewriteCommandSuggestions(
+                    TabCompletionContext(context.command, current.start, current.length, current.entries)
+                )
+            }
+            if (res != null) current = res
+        }
+        return current
+    }
+
+    fun dispatchTabListEntry(rawEntry: String): String {
+        var current = rawEntry
+        for (entry in tabListEntryHooks) {
+            val res = boundary.execute(entry.key, "tab-list-entry") { entry.hook.rewriteEntry(current) }
+            if (res != null) current = res
+        }
+        return current
+    }
+
+    fun dispatchBossBar(bossBar: BossBarSnapshot): String? {
+        var current = bossBar.title
+        var changed = false
+        for (entry in bossBarHooks) {
+            val res = boundary.execute(entry.key, "boss-bar") { entry.hook.rewriteBossBar(bossBar.copy(title = current)) }
+            if (res != null && res != current) {
+                current = res
+                changed = true
+            }
+        }
+        return if (changed) current else null
     }
 
     fun dispatchTitle(event: TitleEvent): ChatInterceptResult {

@@ -233,5 +233,21 @@ class ClickGuiAndOverlaysTest {
         assertEquals("The Catacombs (M7)", FabricSkyblockStateParser.stripFormatting("§cThe Catacombs §7(M7)"))
         assertEquals(SkyblockRarity.MYTHIC, FabricSkyblockStateParser.parseRarityFromLore(listOf("§7Gear Score: 900", "§d§lMYTHIC DUNGEON SWORD")))
         assertEquals(SkyblockRarity.LEGENDARY, FabricSkyblockStateParser.parseRarityFromLore(listOf("§6§lLEGENDARY BOW")))
+
+        val parsedFloor = FabricSkyblockStateParser.parseDungeonFloor(listOf("03/21/26 m42A", "The Catacombs (M7)", "Cleared: 100%"))
+        assertEquals("M7", parsedFloor?.first)
+        assertEquals(7, parsedFloor?.second)
+        assertEquals(true, parsedFloor?.third)
+
+        val world3d = dev.skyblock.platform.fabric.adapter.FabricWorldRenderContext3D(
+            dev.skyblock.platform.sdk.Vec3d(0.0, 64.0, 0.0),
+            0f,
+            cameraYaw = 90f,
+            cameraPitch = 0f,
+        )
+        world3d.drawBlockHighlight(dev.skyblock.platform.sdk.BlockPos3i(1, 64, 1), 0x4400FF00, 0xFF00FF00.toInt(), throughWall = true)
+        world3d.drawCircle(dev.skyblock.platform.sdk.Vec3d(0.0, 64.0, 0.0), 5.0, 0xFF55FF55.toInt())
+        world3d.drawTracer(dev.skyblock.platform.sdk.Vec3d(10.0, 65.0, 10.0), 0xFFFFAA00.toInt())
+        assertTrue(world3d.commands.size >= 4)
     }
 }

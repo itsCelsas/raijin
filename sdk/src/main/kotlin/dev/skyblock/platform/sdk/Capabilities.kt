@@ -86,17 +86,40 @@ interface ChatApi {
     /** Client-side display only; requires no permission. */
     fun displayLocalMessage(text: String)
 
+    /** Client-side title display only; requires no permission. */
+    fun showTitle(
+        title: String,
+        subtitle: String = "",
+        fadeInTicks: Int = 5,
+        stayTicks: Int = 40,
+        fadeOutTicks: Int = 10,
+    ) {}
+
+    /** Client-side action bar display only; requires no permission. */
+    fun showActionBar(text: String) {}
+
     /** Requires `chat.send.party`. Rate-limited. */
     fun sendPartyMessage(message: String): ChatSendResult
 
     /** Requires `chat.send.guild`. Rate-limited. */
     fun sendGuildMessage(message: String): ChatSendResult
 
-    /** Requires `chat.send.safe_commands` and command must match safe allowlist (e.g. /warp, /joininstance). */
+    /** Requires `chat.send.safe_commands` and command must match safe allowlist (e.g. /warp, /joininstance, /gfs). */
     fun sendSafeCommand(command: String): ChatSendResult
 
     /** Requires `chat.send.high_risk`. Strictly rate-limited; destructive commands remain hard-blocked. */
     fun sendHighRiskCommandOrChat(text: String): ChatSendResult
+}
+
+/**
+ * Purely client-side local sound playback API. Requires no special permission.
+ */
+interface SoundApi {
+    fun playSound(soundId: String, volume: Float = 1.0f, pitch: Float = 1.0f)
+}
+
+fun interface ClientCommandHandler {
+    fun execute(args: List<String>)
 }
 
 /**

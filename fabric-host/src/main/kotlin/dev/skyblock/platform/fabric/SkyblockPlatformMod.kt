@@ -17,6 +17,7 @@ import dev.skyblock.platform.registry.ModuleRegistryIndex
 import dev.skyblock.platform.registry.RegistryRelease
 import dev.skyblock.platform.runtime.HotReloadServer
 import dev.skyblock.platform.runtime.PlatformRuntime
+import dev.skyblock.platform.sdk.BlockChangeEvent
 import dev.skyblock.platform.sdk.ChatInterceptResult
 import dev.skyblock.platform.sdk.ChatMessage
 import dev.skyblock.platform.sdk.ContainerClickDecision
@@ -24,12 +25,20 @@ import dev.skyblock.platform.sdk.ContainerClickEvent
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSnapshot
+import dev.skyblock.platform.sdk.EntityRenderOverride
+import dev.skyblock.platform.sdk.EntitySnapshot
+import dev.skyblock.platform.sdk.GuiKeyScrollEvent
+import dev.skyblock.platform.sdk.OutgoingChatEvent
 import dev.skyblock.platform.sdk.SkyblockItem
 import dev.skyblock.platform.sdk.SoundEvent
 import dev.skyblock.platform.sdk.SoundInterceptResult
+import dev.skyblock.platform.sdk.TabCompletionContext
+import dev.skyblock.platform.sdk.TabCompletionResult
+import dev.skyblock.platform.sdk.TitleEvent
 import dev.skyblock.platform.sdk.VanillaHudElement
 import dev.skyblock.platform.sdk.VanillaHudOverride
 import dev.skyblock.platform.sdk.Vec3d
+import dev.skyblock.platform.sdk.VisualEnvironmentOverride
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands
@@ -89,7 +98,16 @@ object SkyblockPlatformMod : ClientModInitializer {
             outgoingChatSink = { versionAdapter.sendOutgoingChatOrCommand(it) },
             clipboardReader = { versionAdapter.readClipboard() },
             clipboardWriter = { versionAdapter.writeClipboard(it) },
+            soundSink = { id, vol, pitch -> versionAdapter.playSound(id, vol, pitch) },
+            titleSink = { title, sub, fi, st, fo -> versionAdapter.showTitle(title, sub, fi, st, fo) },
+            actionBarSink = { versionAdapter.showActionBar(it) },
         )
+        runtime.skyblockDataHub.liveBlockLookup = { pos ->
+            FabricSkyblockStateParser.lookupLiveBlock(Minecraft.getInstance(), pos)
+        }
+        runtime.skyblockDataHub.liveRaycastLookup = { maxDist, fluids ->
+            FabricSkyblockStateParser.raycastLiveBlock(Minecraft.getInstance(), maxDist, fluids)
+        }
 
         clickGuiController = ClickGuiController(runtime, registry)
         modulesController = ModulesOverlayController(runtime, registry)
@@ -163,7 +181,12 @@ object SkyblockPlatformMod : ClientModInitializer {
         LevelRenderEvents.END_MAIN.register { _ ->
             val mc = Minecraft.getInstance()
             val player = mc.player ?: return@register
-            val worldCtx = FabricWorldRenderContext3D(Vec3d(player.x, player.y, player.z), 0f)
+            val worldCtx = FabricWorldRenderContext3D(
+                Vec3d(player.x, player.y, player.z),
+                0f,
+                cameraYaw = player.yRot,
+                cameraPitch = player.xRot,
+            )
             runtime.renderWorldOverlays(worldCtx)
         }
 
@@ -251,12 +274,66 @@ object SkyblockPlatformMod : ClientModInitializer {
     fun dispatchContainerTooltip(item: SkyblockItem, existing: List<String>): List<String> =
         if (::runtime.isInitialized) runtime.hooks.dispatchContainerTooltip(item, existing) else emptyList()
 
-    fun dispatchContainerSlotOverlay(container: ContainerSnapshot, slot: ContainerSlot): ContainerSlotOverlay? =
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerSlotOverlay(container, slot) else null
+    fun dispatchContainerTooltipRewrite(
+        containerTitle: String,
+        slotIndex: Int?,
+        item: SkyblockItem,
+        existing: List<String>,
+    ): List<String> =
+        if (::runtime.isInitialized) runtime.hooks.dispatchContainerTooltipRewrite(containerTitle, slotIndex, item, existing) else existing
+
+    fun dispatchContainerSlotOverlay(container: ContainerSnapshot, slot: ContainerSlot, afterItem: Boolean = false): ContainerSlotOverlay? =
+        if (::runtime.isInitialized) runtime.hooks.dispatchContainerSlotOverlay(container, slot, afterItem) else null
+
+    fun dispatchContainerOpen(container: ContainerSnapshot) {
+        if (::runtime.isInitialized) runtime.hooks.dispatchContainerOpen(container)
+    }
+
+    fun dispatchContainerClose(containerTitle: String) {
+        if (::runtime.isInitialized) runtime.hooks.dispatchContainerClose(containerTitle)
+    }
 
     fun dispatchContainerClick(event: ContainerClickEvent): ContainerClickDecision =
         if (::runtime.isInitialized) runtime.hooks.dispatchContainerClick(event) else ContainerClickDecision.ALLOW
 
+    fun dispatchScreenRender(screenTitle: String, mouseX: Int, mouseY: Int, graphics: net.minecraft.client.gui.GuiGraphicsExtractor) {
+        if (!::runtime.isInitialized) return
+        val ctx = versionAdapter.createHudContext(graphics, runtime.currentTokens())
+        runtime.hooks.dispatchScreenRender(screenTitle, mouseX, mouseY, ctx)
+    }
+
+    fun dispatchGuiInput(event: GuiKeyScrollEvent): Boolean =
+        if (::runtime.isInitialized) runtime.hooks.dispatchGuiInput(event) else false
+
     fun dispatchSound(event: SoundEvent): SoundInterceptResult =
         if (::runtime.isInitialized) runtime.hooks.dispatchSound(event) else SoundInterceptResult.Pass
+
+    fun dispatchOutgoingChat(message: String, isCommand: Boolean): ChatInterceptResult {
+        if (!::runtime.isInitialized) return ChatInterceptResult.Pass
+        if (isCommand && runtime.dispatchClientCommand(message)) return ChatInterceptResult.Cancel
+        return runtime.hooks.dispatchOutgoingChat(OutgoingChatEvent(message, isCommand))
+    }
+
+    fun dispatchTabPlayerNames(names: Collection<String>): Collection<String> =
+        if (::runtime.isInitialized) runtime.hooks.dispatchTabPlayerNames(names) else names
+
+    fun dispatchCommandSuggestions(context: TabCompletionContext): TabCompletionResult =
+        if (::runtime.isInitialized) runtime.hooks.dispatchCommandSuggestions(context)
+        else TabCompletionResult(context.start, context.length, context.entries)
+
+    fun dispatchTabListEntry(rawEntry: String): String =
+        if (::runtime.isInitialized) runtime.hooks.dispatchTabListEntry(rawEntry) else rawEntry
+
+    fun dispatchEntityRender(entity: EntitySnapshot): EntityRenderOverride? =
+        if (::runtime.isInitialized) runtime.hooks.dispatchEntityRender(entity) else null
+
+    fun dispatchTitle(event: TitleEvent): ChatInterceptResult =
+        if (::runtime.isInitialized) runtime.hooks.dispatchTitle(event) else ChatInterceptResult.Pass
+
+    fun dispatchBlockChange(event: BlockChangeEvent) {
+        if (::runtime.isInitialized) runtime.emitBlockChange(event)
+    }
+
+    fun dispatchVisualEnvironment(): VisualEnvironmentOverride =
+        if (::runtime.isInitialized) runtime.hooks.dispatchVisualEnvironment() else VisualEnvironmentOverride()
 }

@@ -87,6 +87,7 @@ interface FeatureContext {
     val storage: ScopedStorageApi
     val http: HttpApi
     val chat: ChatApi
+    val sound: SoundApi
     val clipboard: ClipboardApi
     val scheduler: SchedulerApi
     val hooks: HookRegistry
@@ -101,6 +102,12 @@ interface FeatureContext {
         defaultKeyCode: Int,
         onPress: KeybindCallback,
     ): KeybindHandle
+
+    fun registerCommand(
+        name: String,
+        aliases: List<String> = emptyList(),
+        handler: ClientCommandHandler,
+    ): ResourceHandle
 
     fun onTick(listener: TickListener): ResourceHandle
     fun onConfigChanged(listener: ConfigChangeListener): ResourceHandle

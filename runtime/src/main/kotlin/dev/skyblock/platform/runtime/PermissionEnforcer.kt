@@ -13,6 +13,7 @@ import dev.skyblock.platform.sdk.HttpRequest
 import dev.skyblock.platform.sdk.HttpResponse
 import dev.skyblock.platform.sdk.SchedulerApi
 import dev.skyblock.platform.sdk.ScopedStorageApi
+import dev.skyblock.platform.sdk.SoundApi
 import dev.skyblock.platform.sdk.TaskHandle
 import java.net.URI
 import java.net.http.HttpClient
@@ -160,6 +161,8 @@ class TieredChatGateway(
     private val permissions: PermissionManifest,
     private val localSink: (String) -> Unit,
     private val outgoingSink: (String) -> Unit,
+    private val titleSink: (String, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
+    private val actionBarSink: (String) -> Unit = {},
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val safeBurstLimit: Int = 5,
     private val highRiskBurstLimit: Int = 2,
@@ -171,6 +174,14 @@ class TieredChatGateway(
 
     override fun displayLocalMessage(text: String) {
         localSink(text)
+    }
+
+    override fun showTitle(title: String, subtitle: String, fadeInTicks: Int, stayTicks: Int, fadeOutTicks: Int) {
+        titleSink(title, subtitle, fadeInTicks, stayTicks, fadeOutTicks)
+    }
+
+    override fun showActionBar(text: String) {
+        actionBarSink(text)
     }
 
     override fun sendPartyMessage(message: String): ChatSendResult {
@@ -241,13 +252,7 @@ class TieredChatGateway(
     }
 
     private fun assertNotDestructive(text: String) {
-        val trimmed = text.trim().lowercase()
-        if (!trimmed.startsWith("/")) return
-        val tokens = trimmed.split(Regex("\\s+"))
-        val first = tokens.firstOrNull() ?: return
-        val firstTwo = if (tokens.size >= 2) "${tokens[0]} ${tokens[1]}" else first
-
-        if (first in DESTRUCTIVE_SINGLE_COMMANDS || firstTwo in DESTRUCTIVE_SUBCOMMANDS) {
+        if (isDestructiveCommand(text)) {
             throw DestructiveCommandBlockedException(moduleId, text.trim())
         }
     }
@@ -264,9 +269,21 @@ class TieredChatGateway(
     }
 
     companion object {
+        fun isDestructiveCommand(text: String): Boolean {
+            val trimmed = text.trim().lowercase()
+            if (!trimmed.startsWith("/")) return false
+            val tokens = trimmed.split(Regex("\\s+"))
+            val first = tokens.firstOrNull() ?: return false
+            val firstTwo = if (tokens.size >= 2) "${tokens[0]} ${tokens[1]}" else first
+            return first in DESTRUCTIVE_SINGLE_COMMANDS || firstTwo in DESTRUCTIVE_SUBCOMMANDS
+        }
+
         val SAFE_COMMAND_ALLOWLIST: Set<String> = setOf(
             "/warp",
             "/joininstance",
+            "/joindungeon",
+            "/instancerequeue",
+            "/gfs",
             "/play",
             "/hub",
             "/is",
@@ -315,6 +332,14 @@ class TieredChatGateway(
             "/party disband",
             "/party transfer",
         )
+    }
+}
+
+class HostSoundGateway(
+    private val soundSink: (String, Float, Float) -> Unit,
+) : SoundApi {
+    override fun playSound(soundId: String, volume: Float, pitch: Float) {
+        soundSink(soundId, volume.coerceIn(0f, 4f), pitch.coerceIn(0.1f, 4f))
     }
 }
 

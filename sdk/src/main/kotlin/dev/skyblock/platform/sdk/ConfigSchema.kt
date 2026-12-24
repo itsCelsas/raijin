@@ -82,6 +82,64 @@ data class PreviewField(
     override val defaultValue: Unit = Unit
 }
 
+data class MultiCheckboxField(
+    override val key: String,
+    override val label: String,
+    val options: List<String>,
+    override val defaultValue: Set<String> = emptySet(),
+    override val description: String = "",
+) : ConfigField<Set<String>> {
+    init {
+        require(options.isNotEmpty()) { "MultiCheckbox must have at least one option" }
+        require(defaultValue.all { it in options }) { "Default selections $defaultValue must all be in $options" }
+    }
+}
+
+data class DoubleRangeValue(
+    val min: Double,
+    val max: Double,
+) {
+    init {
+        require(max >= min) { "Range max ($max) must be >= min ($min)" }
+    }
+}
+
+data class RangeSliderField(
+    override val key: String,
+    override val label: String,
+    override val defaultValue: DoubleRangeValue,
+    val min: Double,
+    val max: Double,
+    val step: Double = 0.05,
+    val unitSuffix: String = "",
+    override val description: String = "",
+) : ConfigField<DoubleRangeValue> {
+    init {
+        require(max > min) { "RangeSlider max ($max) must exceed min ($min)" }
+        require(step > 0.0) { "RangeSlider step ($step) must be positive" }
+    }
+
+    fun clamp(value: DoubleRangeValue): DoubleRangeValue {
+        val lo = value.min.coerceIn(min, max)
+        val hi = value.max.coerceIn(lo, max)
+        return DoubleRangeValue(lo, hi)
+    }
+}
+
+data class StringListField(
+    override val key: String,
+    override val label: String,
+    override val defaultValue: List<String> = emptyList(),
+    override val description: String = "",
+) : ConfigField<List<String>>
+
+data class SoundField(
+    override val key: String,
+    override val label: String,
+    override val defaultValue: String,
+    override val description: String = "",
+) : ConfigField<String>
+
 /**
  * Typed declarative schema owned by a feature.
  */
@@ -113,6 +171,9 @@ interface ConfigValues {
     fun getString(key: String, default: String = ""): String
     fun getColor(key: String, default: Int = 0xFFFFFFFF.toInt()): Int
     fun getKeybind(key: String, default: Int = -1): Int
+    fun getStringSet(key: String, default: Set<String> = emptySet()): Set<String> = default
+    fun getStringList(key: String, default: List<String> = emptyList()): List<String> = default
+    fun getRange(key: String, default: DoubleRangeValue = DoubleRangeValue(0.0, 1.0)): DoubleRangeValue = default
     fun set(key: String, value: Any)
     fun snapshot(): Map<String, Any>
 }

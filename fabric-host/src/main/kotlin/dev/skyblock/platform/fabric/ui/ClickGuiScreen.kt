@@ -4,11 +4,16 @@ import dev.skyblock.platform.fabric.SkyblockPlatformMod
 import dev.skyblock.platform.registry.ModuleChannel
 import dev.skyblock.platform.registry.RegistryRelease
 import dev.skyblock.platform.sdk.ColorField
+import dev.skyblock.platform.sdk.DoubleRangeValue
 import dev.skyblock.platform.sdk.DropdownField
 import dev.skyblock.platform.sdk.FeatureCategory
 import dev.skyblock.platform.sdk.GeneralUiTintConfig
 import dev.skyblock.platform.sdk.KeybindField
+import dev.skyblock.platform.sdk.MultiCheckboxField
+import dev.skyblock.platform.sdk.RangeSliderField
 import dev.skyblock.platform.sdk.SliderField
+import dev.skyblock.platform.sdk.SoundField
+import dev.skyblock.platform.sdk.StringListField
 import dev.skyblock.platform.sdk.TextField
 import dev.skyblock.platform.sdk.ToggleField
 import dev.skyblock.platform.sdk.UiThemeTokens
@@ -286,6 +291,48 @@ class ClickGuiScreen(
                             config.set(field.key, palette[idx])
                         })
                     )
+                    y += 24
+                }
+                is MultiCheckboxField -> {
+                    val selected = config.getStringSet(field.key, field.defaultValue)
+                    g.fill(x, y, x + w, y + 24, tokens.expandedBodyBackground)
+                    g.fill(x, y, x + 3, y + 24, tokens.accentSoftColor)
+                    g.text(font, field.label, x + 12, y + 8, 0xFFD5DBE6.toInt(), false)
+                    val summary = "${selected.size}/${field.options.size}"
+                    g.text(font, summary, x + w - 12 - font.width(summary), y + 8, tokens.accentColor, false)
+                    clickRegions.add(
+                        ClickRegion(x, y, w, 24, onLeft = {
+                            val next = if (selected.size == field.options.size) emptySet() else field.options.toSet()
+                            config.set(field.key, next)
+                        })
+                    )
+                    y += 24
+                }
+                is RangeSliderField -> {
+                    val range = config.getRange(field.key, field.defaultValue)
+                    g.fill(x, y, x + w, y + 24, tokens.expandedBodyBackground)
+                    g.fill(x, y, x + 3, y + 24, tokens.accentSoftColor)
+                    g.text(font, field.label, x + 12, y + 8, 0xFFD5DBE6.toInt(), false)
+                    val rangeText = String.format("%.0f-%.0f%s", range.min, range.max, field.unitSuffix)
+                    g.text(font, rangeText, x + w - 12 - font.width(rangeText), y + 8, tokens.accentColor, false)
+                    y += 24
+                }
+                is SoundField -> {
+                    val currentSound = config.getString(field.key, field.defaultValue)
+                    g.fill(x, y, x + w, y + 24, tokens.expandedBodyBackground)
+                    g.fill(x, y, x + 3, y + 24, tokens.accentSoftColor)
+                    g.text(font, field.label, x + 12, y + 8, 0xFFD5DBE6.toInt(), false)
+                    val shortName = currentSound.substringAfterLast('.')
+                    g.text(font, shortName, x + w - 12 - font.width(shortName), y + 8, tokens.accentColor, false)
+                    y += 24
+                }
+                is StringListField -> {
+                    val items = config.getStringList(field.key, field.defaultValue)
+                    g.fill(x, y, x + w, y + 24, tokens.expandedBodyBackground)
+                    g.fill(x, y, x + 3, y + 24, tokens.accentSoftColor)
+                    g.text(font, field.label, x + 12, y + 8, 0xFFD5DBE6.toInt(), false)
+                    val count = "${items.size} items"
+                    g.text(font, count, x + w - 12 - font.width(count), y + 8, 0xFF9AA2B1.toInt(), false)
                     y += 24
                 }
                 else -> {

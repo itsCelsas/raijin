@@ -96,6 +96,34 @@ object CanonicalSlots {
         category = FeatureCategory.DUNGEONS,
         description = "Visual solvers for Catacombs puzzle rooms.",
     )
+    val DUNGEON_RUN_SPLITS = CanonicalSlotDefinition(
+        id = "dungeon.run_splits",
+        displayName = "Run Splits",
+        category = FeatureCategory.DUNGEONS,
+        description = "Catacombs phase split timer HUD.",
+        sharedHudAnchors = listOf("dungeon.run_splits.main"),
+    )
+    val DUNGEON_CHEST_PROFIT = CanonicalSlotDefinition(
+        id = "dungeon.chest_profit",
+        displayName = "Dungeon Chest Profit",
+        category = FeatureCategory.DUNGEONS,
+        description = "Profit breakdown overlay for Catacombs reward chests.",
+        sharedHudAnchors = listOf("dungeon.chest_profit.main"),
+    )
+    val DUNGEON_SCORE_CALCULATOR = CanonicalSlotDefinition(
+        id = "dungeon.score_calculator",
+        displayName = "Score Calculator",
+        category = FeatureCategory.DUNGEONS,
+        description = "Tracks dungeon skill, exploration, speed, and bonus score with 270/300 alerts.",
+        sharedHudAnchors = listOf("dungeon.score_calculator.main"),
+    )
+    val DUNGEON_F7_DRAGONS = CanonicalSlotDefinition(
+        id = "dungeon.f7_dragons",
+        displayName = "M7 Wither Dragons",
+        category = FeatureCategory.DUNGEONS,
+        description = "Dragon spawn timers, priority callouts, and statue bounding boxes.",
+        sharedHudAnchors = listOf("dungeon.f7_dragons.main"),
+    )
 
     val KUUDRA_SUPPLY_WAYPOINTS = CanonicalSlotDefinition(
         id = "kuudra.supply_waypoints",
@@ -227,6 +255,27 @@ object CanonicalSlots {
         description = "Repositions and themes the Hypixel SkyBlock scoreboard.",
         sharedHudAnchors = listOf("hud.scoreboard.main"),
     )
+    val HUD_PARTY_LIST = CanonicalSlotDefinition(
+        id = "hud.party_list",
+        displayName = "Party HUD",
+        category = FeatureCategory.ECONOMY_HUD,
+        description = "Displays active party members, roles, and online states.",
+        sharedHudAnchors = listOf("hud.party_list.main"),
+    )
+    val HUD_BLESSINGS = CanonicalSlotDefinition(
+        id = "hud.blessings",
+        displayName = "Blessings Display",
+        category = FeatureCategory.DUNGEONS,
+        description = "Displays active Catacombs blessing levels.",
+        sharedHudAnchors = listOf("hud.blessings.main"),
+    )
+    val HUD_MASK_TIMERS = CanonicalSlotDefinition(
+        id = "hud.mask_timers",
+        displayName = "Mask Timers",
+        category = FeatureCategory.ECONOMY_HUD,
+        description = "Tracks Bonzo Mask, Spirit Mask, and Phoenix Pet cooldowns.",
+        sharedHudAnchors = listOf("hud.mask_timers.main"),
+    )
 
     val ALL: List<CanonicalSlotDefinition> = listOf(
         DUNGEON_MAP,
@@ -237,6 +286,11 @@ object CanonicalSlots {
         DUNGEON_SPIRIT_LEAP,
         DUNGEON_BLOOD_CAMP_TIMER,
         DUNGEON_PUZZLE_SOLVERS,
+        DUNGEON_RUN_SPLITS,
+        DUNGEON_CHEST_PROFIT,
+        DUNGEON_SCORE_CALCULATOR,
+        DUNGEON_F7_DRAGONS,
+        HUD_BLESSINGS,
         KUUDRA_SUPPLY_WAYPOINTS,
         KUUDRA_FRESH_TOOLS,
         KUUDRA_BUILD_PROGRESS,
@@ -257,6 +311,8 @@ object CanonicalSlots {
         HUD_HIDE_VANILLA_HEARTS,
         ECONOMY_PET_TRACKER,
         HUD_SCOREBOARD_THEME,
+        HUD_PARTY_LIST,
+        HUD_MASK_TIMERS,
     )
 
     private val byId: MutableMap<String, CanonicalSlotDefinition> = ALL.associateBy { it.id }.toMutableMap()

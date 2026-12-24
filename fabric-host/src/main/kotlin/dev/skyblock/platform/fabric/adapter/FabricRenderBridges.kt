@@ -17,6 +17,10 @@ import net.minecraft.world.item.ItemStack
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * 2D HUD render bridge translating SDK draw calls onto Minecraft 26.3's [GuiGraphicsExtractor].
@@ -40,7 +44,6 @@ class FabricHudRenderContext2D(
             graphics.fill(x, y, x + width, y + height, argb)
             return
         }
-        // Clean pixel-crisp rounded box fill
         graphics.fill(x + r, y, x + width - r, y + height, argb)
         graphics.fill(x, y + r, x + r, y + height - r, argb)
         graphics.fill(x + width - r, y + r, x + width, y + height - r, argb)
@@ -56,12 +59,62 @@ class FabricHudRenderContext2D(
         graphics.fillGradient(x, y, x + width, y + height, topArgb, bottomArgb)
     }
 
+    override fun drawHorizontalGradientRect(x: Int, y: Int, width: Int, height: Int, leftArgb: Int, rightArgb: Int) {
+        graphics.pose().pushMatrix()
+        graphics.pose().translate(x.toFloat(), (y + height).toFloat())
+        graphics.pose().rotate((-Math.PI / 2.0).toFloat())
+        graphics.fillGradient(0, 0, height, width, leftArgb, rightArgb)
+        graphics.pose().popMatrix()
+    }
+
     override fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int) {
         val t = thickness.coerceAtLeast(1)
         graphics.fill(x, y, x + width, y + t, argb)
         graphics.fill(x, y + height - t, x + width, y + height, argb)
         graphics.fill(x, y + t, x + t, y + height - t, argb)
         graphics.fill(x + width - t, y + t, x + width, y + height - t, argb)
+    }
+
+    override fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, argb: Int, thickness: Float) {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        if (dist <= 0.001f) return
+        val angle = atan2(dy.toDouble(), dx.toDouble()).toFloat()
+        graphics.pose().pushMatrix()
+        graphics.pose().translate(x1, y1)
+        graphics.pose().rotate(angle)
+        graphics.pose().translate(0f, -thickness / 2f)
+        graphics.pose().scale(dist, thickness)
+        graphics.fill(0, 0, 1, 1, argb)
+        graphics.pose().popMatrix()
+    }
+
+    override fun drawAnnularSegment(
+        centerX: Float,
+        centerY: Float,
+        innerRadius: Float,
+        outerRadius: Float,
+        startAngleRad: Double,
+        endAngleRad: Double,
+        argb: Int,
+    ) {
+        val steps = 16
+        val midR = (innerRadius + outerRadius) / 2f
+        val thick = (outerRadius - innerRadius).coerceAtLeast(1f)
+        val step = (endAngleRad - startAngleRad) / steps
+        for (i in 0 until steps) {
+            val a1 = startAngleRad + i * step
+            val a2 = a1 + step
+            drawLine(
+                centerX + cos(a1).toFloat() * midR,
+                centerY + sin(a1).toFloat() * midR,
+                centerX + cos(a2).toFloat() * midR,
+                centerY + sin(a2).toFloat() * midR,
+                argb,
+                thick,
+            )
+        }
     }
 
     override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
@@ -114,12 +167,18 @@ class FabricHudRenderContext2D(
     override fun scale(sx: Float, sy: Float) {
         graphics.pose().scale(sx, sy)
     }
+
+    override fun rotate(angleRad: Float) {
+        graphics.pose().rotate(angleRad)
+    }
 }
 
 sealed interface WorldDrawCommand {
     data class Box(val min: Vec3d, val max: Vec3d, val argb: Int, val throughWall: Boolean) : WorldDrawCommand
     data class OutlineBox(val min: Vec3d, val max: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
     data class Line(val start: Vec3d, val end: Vec3d, val argb: Int, val lineWidth: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class Circle(val center: Vec3d, val radius: Double, val argb: Int, val thickness: Float, val throughWall: Boolean) : WorldDrawCommand
+    data class Tracer(val target: Vec3d, val argb: Int, val lineWidth: Float) : WorldDrawCommand
     data class Beacon(val pos: BlockPos3i, val argb: Int, val height: Double, val throughWall: Boolean) : WorldDrawCommand
     data class FloatingText(val pos: Vec3d, val text: String, val argb: Int, val scale: Float, val throughWall: Boolean) : WorldDrawCommand
     data class Mesh(val shader: ShaderKind, val vertices: List<Vertex3D>, val throughWall: Boolean) : WorldDrawCommand
@@ -132,6 +191,8 @@ sealed interface WorldDrawCommand {
 class FabricWorldRenderContext3D(
     override val cameraPosition: Vec3d,
     override val partialTicks: Float,
+    override val cameraYaw: Float = 0f,
+    override val cameraPitch: Float = 0f,
 ) : WorldRenderContext3D {
 
     val commands = mutableListOf<WorldDrawCommand>()
@@ -148,6 +209,14 @@ class FabricWorldRenderContext3D(
 
     override fun drawLine(start: Vec3d, end: Vec3d, argb: Int, lineWidth: Float, throughWall: Boolean) {
         commands.add(WorldDrawCommand.Line(start, end, argb, lineWidth, throughWall))
+    }
+
+    override fun drawCircle(center: Vec3d, radius: Double, argb: Int, thickness: Float, throughWall: Boolean) {
+        commands.add(WorldDrawCommand.Circle(center, radius, argb, thickness, throughWall))
+    }
+
+    override fun drawTracer(target: Vec3d, argb: Int, lineWidth: Float) {
+        commands.add(WorldDrawCommand.Tracer(target, argb, lineWidth))
     }
 
     override fun drawBeaconBeam(pos: BlockPos3i, argb: Int, height: Double, throughWall: Boolean) {

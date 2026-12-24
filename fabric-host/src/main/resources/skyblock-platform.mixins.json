@@ -6,7 +6,13 @@
   "client": [
     "HudMixin",
     "AbstractContainerScreenMixin",
-    "SoundEngineMixin"
+    "SoundEngineMixin",
+    "ClientPacketListenerMixin",
+    "ClientSuggestionProviderMixin",
+    "PlayerTabOverlayMixin",
+    "EntityMixin",
+    "AvatarRendererMixin",
+    "LevelChunkMixin"
   ],
   "injectors": {
     "defaultRequire": 1

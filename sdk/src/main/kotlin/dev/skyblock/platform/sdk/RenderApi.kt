@@ -45,10 +45,33 @@ interface HudRenderContext2D {
     fun fillRect(x: Int, y: Int, width: Int, height: Int, argb: Int)
     fun fillRoundedRect(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int)
     fun fillGradientRect(x: Int, y: Int, width: Int, height: Int, topArgb: Int, bottomArgb: Int)
+    fun drawHorizontalGradientRect(x: Int, y: Int, width: Int, height: Int, leftArgb: Int, rightArgb: Int) {
+        fillGradientRect(x, y, width, height, leftArgb, rightArgb)
+    }
     fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int = 1)
+    fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, argb: Int, thickness: Float = 1f) {}
+    fun drawCircle(centerX: Float, centerY: Float, radius: Float, argb: Int) {
+        val r = radius.toInt().coerceAtLeast(1)
+        fillRoundedRect((centerX - r).toInt(), (centerY - r).toInt(), r * 2, r * 2, r, argb)
+    }
+    fun drawAnnularSegment(
+        centerX: Float,
+        centerY: Float,
+        innerRadius: Float,
+        outerRadius: Float,
+        startAngleRad: Double,
+        endAngleRad: Double,
+        argb: Int,
+    ) {}
     fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean = true)
+    fun drawCenteredText(text: String, centerX: Int, y: Int, argb: Int, shadow: Boolean = true) {
+        drawText(text, centerX - textWidth(text) / 2, y, argb, shadow)
+    }
     fun textWidth(text: String): Int
     fun drawItemIcon(item: SkyblockItem, x: Int, y: Int)
+    fun drawPlayerHead(playerNameOrUuid: String, x: Int, y: Int, size: Int) {
+        fillRoundedRect(x, y, size, size, 2, 0xFF3A4358.toInt())
+    }
     fun drawTexture(textureId: String, x: Int, y: Int, width: Int, height: Int, u0: Float = 0f, v0: Float = 0f, u1: Float = 1f, v1: Float = 1f)
     fun pushScissor(x: Int, y: Int, width: Int, height: Int)
     fun popScissor()
@@ -56,6 +79,7 @@ interface HudRenderContext2D {
     fun popMatrix()
     fun translate(dx: Float, dy: Float)
     fun scale(sx: Float, sy: Float)
+    fun rotate(angleRad: Float) {}
 }
 
 /**
@@ -93,10 +117,52 @@ data class Vertex3D(
 interface WorldRenderContext3D {
     val cameraPosition: Vec3d
     val partialTicks: Float
+    val cameraYaw: Float get() = 0f
+    val cameraPitch: Float get() = 0f
 
     fun drawBox(min: Vec3d, max: Vec3d, argb: Int, throughWall: Boolean = false)
     fun drawOutlineBox(min: Vec3d, max: Vec3d, argb: Int, lineWidth: Float = 2f, throughWall: Boolean = false)
+    fun drawFilledAndOutlineBox(
+        min: Vec3d,
+        max: Vec3d,
+        fillArgb: Int,
+        outlineArgb: Int,
+        lineWidth: Float = 2f,
+        throughWall: Boolean = false,
+    ) {
+        drawBox(min, max, fillArgb, throughWall)
+        drawOutlineBox(min, max, outlineArgb, lineWidth, throughWall)
+    }
+    fun drawBlockHighlight(
+        pos: BlockPos3i,
+        fillArgb: Int? = null,
+        outlineArgb: Int? = null,
+        lineWidth: Float = 2f,
+        throughWall: Boolean = false,
+    ) {
+        val min = Vec3d(pos.x.toDouble(), pos.y.toDouble(), pos.z.toDouble())
+        val max = Vec3d(pos.x + 1.0, pos.y + 1.0, pos.z + 1.0)
+        if (fillArgb != null) drawBox(min, max, fillArgb, throughWall)
+        if (outlineArgb != null) drawOutlineBox(min, max, outlineArgb, lineWidth, throughWall)
+    }
     fun drawLine(start: Vec3d, end: Vec3d, argb: Int, lineWidth: Float = 2f, throughWall: Boolean = false)
+    fun drawCircle(center: Vec3d, radius: Double, argb: Int, thickness: Float = 2f, throughWall: Boolean = false) {
+        val segments = 24
+        for (i in 0 until segments) {
+            val a1 = i * 2.0 * Math.PI / segments
+            val a2 = (i + 1) * 2.0 * Math.PI / segments
+            drawLine(
+                Vec3d(center.x + kotlin.math.cos(a1) * radius, center.y, center.z + kotlin.math.sin(a1) * radius),
+                Vec3d(center.x + kotlin.math.cos(a2) * radius, center.y, center.z + kotlin.math.sin(a2) * radius),
+                argb,
+                thickness,
+                throughWall,
+            )
+        }
+    }
+    fun drawTracer(target: Vec3d, argb: Int, lineWidth: Float = 2f) {
+        drawLine(cameraPosition, target, argb, lineWidth, throughWall = true)
+    }
     fun drawBeaconBeam(pos: BlockPos3i, argb: Int, height: Double = 64.0, throughWall: Boolean = true)
     fun drawFloatingText(pos: Vec3d, text: String, argb: Int, scale: Float = 1f, throughWall: Boolean = true)
     fun drawVertexMesh(shader: ShaderKind, vertices: List<Vertex3D>, throughWall: Boolean = false)
