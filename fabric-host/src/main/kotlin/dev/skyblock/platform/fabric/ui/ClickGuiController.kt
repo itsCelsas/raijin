@@ -41,6 +41,18 @@ data class CatalogFeatureRow(
     val keybindLabel: String?,
     val commitSha: String?,
     val hasHudAnchor: Boolean,
+    val description: String = "",
+    val hasSettings: Boolean = false,
+    val matchedByNestedField: Boolean = false,
+)
+
+data class DropdownPopoverState(
+    val moduleId: String,
+    val featureId: String,
+    val field: DropdownField,
+    val anchorX: Int,
+    val anchorY: Int,
+    val width: Int,
 )
 
 data class ProviderOption(
@@ -66,6 +78,7 @@ data class ActiveTextEdit(
     val maxLength: Int,
     var buffer: String,
     val isStringListDraft: Boolean = false,
+    val isNumericSlider: Boolean = false,
 )
 
 sealed interface ActiveDragTarget {
@@ -87,6 +100,10 @@ sealed interface ActiveDragTarget {
     ) : ActiveDragTarget
     data class ThemeSurfaceSlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
     data class ThemeOpacitySlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
+    data class ColorPickerDrag(
+        val channel: ColorPickerDragChannel,
+        val rect: UiRect,
+    ) : ActiveDragTarget
 }
 
 /**
@@ -114,6 +131,8 @@ class ClickGuiController(
     var expandedFeatureKey: Pair<String, String>? = null
     var clickGuiThemeExpanded: Boolean = false
     var providerPopover: ProviderSwapPopover? = null
+    var colorPickerPopover: ColorPickerPopoverState? = null
+    var dropdownPopover: DropdownPopoverState? = null
     var draggingColumn: FeatureCategory? = null
     private var dragOffsetX: Int = 0
     private var dragOffsetY: Int = 0
@@ -129,11 +148,12 @@ class ClickGuiController(
     var expandedStringListKey: Triple<String, String, String>? = null
 
     var modulesOverlayOpen: Boolean = false
+    var devConsoleOpen: Boolean = false
     var devOverlayVisible: Boolean = true
 
-    var autoScale: Boolean = true
+    var autoScale: Boolean = runtime.getUiPreference("clickgui.autoScale")?.toBooleanStrictOrNull() ?: true
         private set
-    var clickGuiScale: Double = 1.0
+    var clickGuiScale: Double = runtime.getUiPreference("clickgui.scale")?.toDoubleOrNull()?.coerceIn(0.55, 1.25) ?: 1.0
         private set
 
     private var lastLayoutWidth: Int = -1
@@ -154,11 +174,14 @@ class ClickGuiController(
     fun setClickGuiScale(scale: Double) {
         autoScale = false
         clickGuiScale = scale.coerceIn(0.55, 1.25)
+        runtime.setUiPreference("clickgui.autoScale", "false")
+        runtime.setUiPreference("clickgui.scale", String.format("%.2f", clickGuiScale))
         invalidateLayout()
     }
 
     fun setAutoScale() {
         autoScale = true
+        runtime.setUiPreference("clickgui.autoScale", "true")
         invalidateLayout()
     }
 
@@ -188,7 +211,10 @@ class ClickGuiController(
     fun activeInputLayer(modalActive: Boolean): UiClickLayer = when {
         modalActive -> UiClickLayer.SECURITY_MODAL
         modulesOverlayOpen -> UiClickLayer.MODULES_OVERLAY
+        devConsoleOpen -> UiClickLayer.DEV_CONSOLE
         providerPopover != null -> UiClickLayer.PROVIDER_POPOVER
+        colorPickerPopover != null -> UiClickLayer.COLOR_PICKER
+        dropdownPopover != null -> UiClickLayer.DROPDOWN_POPOVER
         else -> UiClickLayer.COLUMNS
     }
 
@@ -212,7 +238,7 @@ class ClickGuiController(
 
     fun computeDockBounds(viewportWidth: Int, viewportHeight: Int): UiRect {
         val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
-        val dockW = 380.coerceAtMost((viewportWidth - density.margin * 2).coerceAtLeast(260))
+        val dockW = 468.coerceAtMost((viewportWidth - density.margin * 2).coerceAtLeast(280))
         val dx = (viewportWidth - dockW) / 2
         val dy = viewportHeight - density.dockHeight - density.dockBottomMargin
         return UiRect(dx, dy, dockW, density.dockHeight)
@@ -268,11 +294,11 @@ class ClickGuiController(
         val hiddenOrdered = ordered.filter { it !in visSet }
 
         val count = activeOrdered.size.coerceAtLeast(1)
-        val preferredW = if (viewportWidth >= 1100) 152 else if (viewportWidth >= 880) 136 else 128
-        val maxColsInOneRow = ((viewportWidth - margin * 2 + gap) / (118 + gap)).coerceAtLeast(2)
+        val preferredW = if (viewportWidth >= 1120) 186 else if (viewportWidth >= 880) 172 else 148
+        val maxColsInOneRow = ((viewportWidth - margin * 2 + gap) / (122 + gap)).coerceAtLeast(2)
 
         if (count <= maxColsInOneRow) {
-            val colW = ((viewportWidth - margin * 2 - gap * (count - 1)) / count).coerceIn(118, preferredW)
+            val colW = ((viewportWidth - margin * 2 - gap * (count - 1)) / count).coerceIn(122, preferredW)
             val totalW = colW * count + gap * (count - 1)
             val startX = ((viewportWidth - totalW) / 2).coerceAtLeast(margin)
             val fullH = (workspaceBottom - topY).coerceAtLeast(density.headerHeight)
@@ -376,6 +402,13 @@ class ClickGuiController(
                 false
             }
             val keybind = modRecord?.featuresById?.get(slot.id)?.descriptor?.defaultKeybind
+            val featureDesc = modRecord?.featuresById?.get(slot.id)?.descriptor?.description.orEmpty().ifBlank { slot.description }
+            val hasSettings = activeModId != null && (
+                runtime.getFeatureSchema(activeModId, slot.id).fields.isNotEmpty() ||
+                    availableProviderCount(slot.id) > 1 ||
+                    slot.sharedHudAnchors.isNotEmpty()
+                )
+            val matchedFields = if (activeModId != null && query.isNotEmpty()) matchingFieldKeys(activeModId, slot.id) else emptySet()
             val row = CatalogFeatureRow(
                 featureId = slot.id,
                 displayName = slot.displayName,
@@ -386,8 +419,11 @@ class ClickGuiController(
                 keybindLabel = keybind,
                 commitSha = modRecord?.commitSha,
                 hasHudAnchor = slot.sharedHudAnchors.isNotEmpty(),
+                description = featureDesc,
+                hasSettings = hasSettings,
+                matchedByNestedField = matchedFields.isNotEmpty(),
             )
-            if (matchesSearch(row, query)) {
+            if (matchesSearch(row, query) || matchedFields.isNotEmpty()) {
                 rows[slot.id] = row
             }
         }
@@ -398,6 +434,9 @@ class ClickGuiController(
                 if (feature.descriptor.canonical) continue
                 if (feature.descriptor.category != category) continue
                 val enabled = runtime.featureState(mod.manifest.id, feature.descriptor.id) == LifecycleState.ENABLED
+                val hasSettings = runtime.getFeatureSchema(mod.manifest.id, feature.descriptor.id).fields.isNotEmpty() ||
+                    feature.descriptor.hudAnchors.isNotEmpty()
+                val matchedFields = if (query.isNotEmpty()) matchingFieldKeys(mod.manifest.id, feature.descriptor.id) else emptySet()
                 val row = CatalogFeatureRow(
                     featureId = feature.descriptor.id,
                     displayName = feature.descriptor.name,
@@ -408,8 +447,11 @@ class ClickGuiController(
                     keybindLabel = feature.descriptor.defaultKeybind,
                     commitSha = mod.commitSha,
                     hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty(),
+                    description = feature.descriptor.description,
+                    hasSettings = hasSettings,
+                    matchedByNestedField = matchedFields.isNotEmpty(),
                 )
-                if (matchesSearch(row, query)) {
+                if (matchesSearch(row, query) || matchedFields.isNotEmpty()) {
                     rows["${mod.manifest.id}:${feature.descriptor.id}"] = row
                 }
             }
@@ -418,15 +460,50 @@ class ClickGuiController(
         return rows.values.toList()
     }
 
+    fun matchingFieldKeys(moduleId: String, featureId: String): Set<String> {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) return emptySet()
+        val schema = runtime.getFeatureSchema(moduleId, featureId)
+        val out = linkedSetOf<String>()
+        for (field in schema.fields) {
+            if (field.label.lowercase().contains(q) ||
+                field.key.lowercase().contains(q) ||
+                field.description.lowercase().contains(q)
+            ) {
+                out.add(field.key)
+            }
+        }
+        return out
+    }
+
+    fun totalSearchMatchCount(): Int {
+        if (searchQuery.trim().isEmpty()) return 0
+        return FeatureCategory.entries.sumOf { rowsForCategory(it).size }
+    }
+
+    fun expandFirstSearchMatch(): Boolean {
+        if (searchQuery.trim().isEmpty()) return false
+        for (col in visibleColumns()) {
+            val match = rowsForCategory(col.category).firstOrNull { it.installedModuleId != null }
+            if (match != null) {
+                col.collapsed = false
+                expandedFeatureKey = match.installedModuleId!! to match.featureId
+                return true
+            }
+        }
+        return false
+    }
+
     private fun matchesSearch(row: CatalogFeatureRow, query: String): Boolean {
         if (query.isEmpty()) return true
         return row.displayName.lowercase().contains(query) ||
             row.featureId.lowercase().contains(query) ||
-            row.providerLabel.lowercase().contains(query)
+            row.providerLabel.lowercase().contains(query) ||
+            row.description.lowercase().contains(query)
     }
 
     fun leftClickFeature(row: CatalogFeatureRow): RegistryRelease? {
-        providerPopover = null
+        closePopovers()
         cancelTransientEditors()
         val modId = row.installedModuleId
         if (modId != null) {
@@ -437,12 +514,149 @@ class ClickGuiController(
     }
 
     fun rightClickFeature(row: CatalogFeatureRow) {
-        providerPopover = null
+        closePopovers()
         cancelTransientEditors()
         val modId = row.installedModuleId ?: return
         val key = modId to row.featureId
         expandedFeatureKey = if (expandedFeatureKey == key) null else key
     }
+
+    fun closePopovers() {
+        providerPopover = null
+        colorPickerPopover = null
+        dropdownPopover = null
+    }
+
+    // --- Interactive Color Picker Popover ---
+
+    fun openColorPicker(moduleId: String, featureId: String, field: ColorField, anchorX: Int, anchorY: Int) {
+        providerPopover = null
+        dropdownPopover = null
+        cancelTransientEditors()
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getColor(field.key, field.defaultValue)
+        colorPickerPopover = ColorPickerPopoverState.forArgb(
+            target = ColorPickerTarget.FeatureColor(moduleId, featureId, field),
+            label = field.label,
+            initialArgb = current,
+            allowAlpha = field.allowAlpha,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            defaultArgb = field.defaultValue,
+        )
+    }
+
+    fun openThemeAccentPicker(anchorX: Int, anchorY: Int) {
+        providerPopover = null
+        dropdownPopover = null
+        cancelTransientEditors()
+        val cur = runtime.currentConfig()
+        val argb = 0xFF000000.toInt() or (cur.accentRgb and 0x00FFFFFF)
+        colorPickerPopover = ColorPickerPopoverState.forArgb(
+            target = ColorPickerTarget.ThemeAccent,
+            label = "UI Accent",
+            initialArgb = argb,
+            allowAlpha = false,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            defaultArgb = 0xFF000000.toInt() or dev.skyblock.platform.sdk.GeneralUiTintConfig.DEFAULT_ACCENT_RGB,
+        )
+    }
+
+    fun closeColorPicker() {
+        colorPickerPopover = null
+        if (activeDrag is ActiveDragTarget.ColorPickerDrag) {
+            activeDrag = null
+        }
+    }
+
+    fun applyColorPickerArgb(argb: Int) {
+        val picker = colorPickerPopover ?: return
+        when (val t = picker.target) {
+            is ColorPickerTarget.FeatureColor -> {
+                runtime.getFeatureConfig(t.moduleId, t.featureId)?.set(t.field.key, argb)
+            }
+            ColorPickerTarget.ThemeAccent -> {
+                selectAccentColor(argb and 0x00FFFFFF)
+            }
+        }
+    }
+
+    fun beginColorPickerDrag(channel: ColorPickerDragChannel, rect: UiRect, mouseX: Double, mouseY: Double) {
+        val picker = colorPickerPopover ?: return
+        picker.hexFocused = false
+        picker.activeChannel = channel
+        activeDrag = ActiveDragTarget.ColorPickerDrag(channel, rect)
+        val argb = when (channel) {
+            ColorPickerDragChannel.SV_BOX -> picker.applySvDrag(mouseX, mouseY, rect)
+            ColorPickerDragChannel.HUE_BAR -> picker.applyHueDrag(mouseX, rect)
+            ColorPickerDragChannel.ALPHA_BAR -> picker.applyAlphaDrag(mouseX, rect)
+        }
+        applyColorPickerArgb(argb)
+    }
+
+    fun appendColorPickerHexChar(ch: String): Boolean {
+        val picker = colorPickerPopover ?: return false
+        if (!picker.hexFocused) return false
+        val parsed = picker.appendHexChar(ch)
+        if (parsed != null) applyColorPickerArgb(parsed)
+        return true
+    }
+
+    fun backspaceColorPickerHex(): Boolean {
+        val picker = colorPickerPopover ?: return false
+        if (!picker.hexFocused) return false
+        val parsed = picker.backspaceHex()
+        if (parsed != null) applyColorPickerArgb(parsed)
+        return true
+    }
+
+    fun resetColorPickerToDefault() {
+        val picker = colorPickerPopover ?: return
+        picker.setFromArgb(picker.defaultArgb)
+        applyColorPickerArgb(picker.defaultArgb)
+    }
+
+    // --- Interactive Dropdown Popover ---
+
+    fun openDropdownPopover(moduleId: String, featureId: String, field: DropdownField, anchorX: Int, anchorY: Int, width: Int) {
+        providerPopover = null
+        colorPickerPopover = null
+        cancelTransientEditors()
+        dropdownPopover = DropdownPopoverState(moduleId, featureId, field, anchorX, anchorY, width)
+    }
+
+    fun selectDropdownOption(option: String) {
+        val pop = dropdownPopover ?: return
+        dropdownPopover = null
+        if (option in pop.field.options) {
+            runtime.getFeatureConfig(pop.moduleId, pop.featureId)?.set(pop.field.key, option)
+        }
+    }
+
+    // --- Direct Numeric Slider Edit & Reset ---
+
+    fun beginSliderNumericEdit(moduleId: String, featureId: String, field: SliderField) {
+        capturingKeybind = null
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val cur = config.getDouble(field.key, field.defaultValue)
+        val formatted = if (field.step >= 1.0) cur.roundToInt().toString() else String.format("%.2f", cur).trimEnd('0').trimEnd('.')
+        activeTextEdit = ActiveTextEdit(
+            moduleId = moduleId,
+            featureId = featureId,
+            fieldKey = field.key,
+            maxLength = 12,
+            buffer = formatted,
+            isStringListDraft = false,
+            isNumericSlider = true,
+        )
+    }
+
+    fun resetFeatureField(moduleId: String, featureId: String, fieldKey: String): Boolean =
+        runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
+
+    fun resetAllFeatureFields(moduleId: String, featureId: String): Int =
+        runtime.resetFeatureConfig(moduleId, featureId)
 
     fun openProviderSwap(canonicalSlotId: String, anchorX: Int, anchorY: Int) {
         cancelTransientEditors()
@@ -590,6 +804,15 @@ class ClickGuiController(
             is ActiveDragTarget.FeatureRangeSlider -> applyRangeNormalized(target, normalizedFor(mouseX, target.trackX, target.trackWidth))
             is ActiveDragTarget.ThemeSurfaceSlider -> setSurfaceTintIntensity(normalizedFor(mouseX, target.trackX, target.trackWidth))
             is ActiveDragTarget.ThemeOpacitySlider -> setPanelOpacity(0.25 + normalizedFor(mouseX, target.trackX, target.trackWidth) * 0.75)
+            is ActiveDragTarget.ColorPickerDrag -> {
+                val picker = colorPickerPopover ?: return false
+                val argb = when (target.channel) {
+                    ColorPickerDragChannel.SV_BOX -> picker.applySvDrag(mouseX, mouseY, target.rect)
+                    ColorPickerDragChannel.HUE_BAR -> picker.applyHueDrag(mouseX, target.rect)
+                    ColorPickerDragChannel.ALPHA_BAR -> picker.applyAlphaDrag(mouseX, target.rect)
+                }
+                applyColorPickerArgb(argb)
+            }
         }
         return true
     }
@@ -727,16 +950,28 @@ class ClickGuiController(
         val edit = activeTextEdit ?: return false
         val config = runtime.getFeatureConfig(edit.moduleId, edit.featureId)
         if (config != null) {
-            if (edit.isStringListDraft) {
-                val trimmed = edit.buffer.trim()
-                if (trimmed.isNotEmpty()) {
-                    val schema = runtime.getFeatureSchema(edit.moduleId, edit.featureId)
-                    val listField = schema.field(edit.fieldKey) as? StringListField
-                    val current = config.getStringList(edit.fieldKey, listField?.defaultValue ?: emptyList())
-                    config.set(edit.fieldKey, current + trimmed)
+            when {
+                edit.isNumericSlider -> {
+                    val parsed = edit.buffer.trim().toDoubleOrNull()
+                    if (parsed != null) {
+                        val field = runtime.getFeatureSchema(edit.moduleId, edit.featureId).field(edit.fieldKey) as? SliderField
+                        if (field != null) {
+                            config.set(edit.fieldKey, field.clamp(parsed))
+                        }
+                    }
                 }
-            } else {
-                config.set(edit.fieldKey, edit.buffer)
+                edit.isStringListDraft -> {
+                    val trimmed = edit.buffer.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val schema = runtime.getFeatureSchema(edit.moduleId, edit.featureId)
+                        val listField = schema.field(edit.fieldKey) as? StringListField
+                        val current = config.getStringList(edit.fieldKey, listField?.defaultValue ?: emptyList())
+                        config.set(edit.fieldKey, current + trimmed)
+                    }
+                }
+                else -> {
+                    config.set(edit.fieldKey, edit.buffer)
+                }
             }
         }
         activeTextEdit = null

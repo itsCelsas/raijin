@@ -36,6 +36,7 @@ class ClickGuiRenderer(
     private val onInstallRelease: (RegistryRelease, String?) -> Unit,
     private val onPlaySound: (String) -> Unit = {},
     private val onToggleDevOverlay: (Boolean) -> Unit = {},
+    private val onCopyText: (String) -> Unit = {},
 ) {
     data class ClickRegion(
         val rect: UiRect,
@@ -50,10 +51,18 @@ class ClickGuiRenderer(
         val onScroll: (Double) -> Boolean,
     )
 
+    private data class PendingTooltip(
+        val title: String,
+        val subtitle: String?,
+        val bodyLines: List<String>,
+        val hint: String?,
+    )
+
     val clickRegions: MutableList<ClickRegion> = mutableListOf()
     val scrollZones: MutableList<ScrollZone> = mutableListOf()
 
     var searchFocused: Boolean = false
+    private var pendingTooltip: PendingTooltip? = null
     private var lastMouseX: Int = 0
     private var lastMouseY: Int = 0
     private var lastViewportW: Int = 960
@@ -75,6 +84,7 @@ class ClickGuiRenderer(
 
         clickRegions.clear()
         scrollZones.clear()
+        pendingTooltip = null
 
         controller.layoutForViewport(viewportWidth, viewportHeight)
 
@@ -83,8 +93,8 @@ class ClickGuiRenderer(
         val activeLayer = controller.activeInputLayer(modalController.activeModal != null)
         val dockRect = controller.computeDockBounds(viewportWidth, viewportHeight)
 
-        // Subtle dark backdrop scrim over live world
-        canvas.fillRect(0, 0, viewportWidth, viewportHeight, 0x66080A10)
+        // Smooth atmospheric gradient scrim over live world
+        canvas.fillGradient(0, 0, viewportWidth, viewportHeight, 0x7A070A12, 0x9405070D.toInt())
 
         // 1. Floating category columns (only visible categories, interactive only in COLUMNS layer)
         val columnsInteractive = activeLayer == UiClickLayer.COLUMNS
@@ -108,7 +118,58 @@ class ClickGuiRenderer(
             canvas.fillRect(0, 0, viewportWidth, viewportHeight, 0x88080A10.toInt())
         }
 
-        // 2. Provider Swap Popover
+        // 2a. Floating Dropdown Popover
+        controller.dropdownPopover?.let { drop ->
+            val dropInteractive = activeLayer == UiClickLayer.DROPDOWN_POPOVER
+            if (dropInteractive) {
+                clickRegions.add(
+                    ClickRegion(
+                        rect = UiRect(0, 0, viewportWidth, viewportHeight),
+                        onLeft = { controller.dropdownPopover = null },
+                        onRight = { controller.dropdownPopover = null },
+                    )
+                )
+            }
+            renderDropdownPopover(
+                canvas = canvas,
+                popover = drop,
+                tokens = tokens,
+                density = density,
+                viewportWidth = viewportWidth,
+                dockTopY = dockRect.y,
+                mouseX = if (dropInteractive) mouseX else -9999,
+                mouseY = if (dropInteractive) mouseY else -9999,
+                interactive = dropInteractive,
+            )
+        }
+
+        // 2b. Floating HSV + Alpha + Hex Color Picker Popover
+        controller.colorPickerPopover?.let { picker ->
+            val pickInteractive = activeLayer == UiClickLayer.COLOR_PICKER
+            if (pickInteractive) {
+                clickRegions.add(
+                    ClickRegion(
+                        rect = UiRect(0, 0, viewportWidth, viewportHeight),
+                        onLeft = { controller.closeColorPicker() },
+                        onRight = { controller.closeColorPicker() },
+                    )
+                )
+            }
+            renderColorPickerPopover(
+                canvas = canvas,
+                picker = picker,
+                tokens = tokens,
+                density = density,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                dockTopY = dockRect.y,
+                mouseX = if (pickInteractive) mouseX else -9999,
+                mouseY = if (pickInteractive) mouseY else -9999,
+                interactive = pickInteractive,
+            )
+        }
+
+        // 2c. Provider Swap Popover
         controller.providerPopover?.let { popover ->
             val popInteractive = activeLayer == UiClickLayer.PROVIDER_POPOVER
             if (popInteractive) {
@@ -164,7 +225,7 @@ class ClickGuiRenderer(
             )
         }
 
-        // 4. Minimal Bottom Search & Utility Bar
+        // 4. Strata-Branded Bottom Command Dock
         val dockInteractive = activeLayer == UiClickLayer.COLUMNS || activeLayer == UiClickLayer.MODULES_OVERLAY
         renderBottomDock(
             canvas = canvas,
@@ -175,6 +236,24 @@ class ClickGuiRenderer(
             mouseY = if (dockInteractive) mouseY else -9999,
             interactive = dockInteractive,
         )
+
+        // 4b. Floating Hover Tooltip (only when hovering in COLUMNS layer without obstructing modals)
+        if (columnsInteractive && controller.activeDrag == null) {
+            pendingTooltip?.let { tip ->
+                UiDrawPrimitives.drawTooltip(
+                    canvas = canvas,
+                    title = tip.title,
+                    subtitle = tip.subtitle,
+                    bodyLines = tip.bodyLines,
+                    hint = tip.hint,
+                    mouseX = mouseX,
+                    mouseY = mouseY,
+                    viewportWidth = viewportWidth,
+                    viewportHeight = viewportHeight,
+                    accentArgb = tokens.accentColor,
+                )
+            }
+        }
 
         // 5. Security Modal Overlays
         modalController.activeModal?.let { modal ->
@@ -228,6 +307,8 @@ class ClickGuiRenderer(
     fun handleMouseScrolled(mouseX: Double, mouseY: Double, deltaY: Double): Boolean {
         if (modalController.activeModal != null) return true
         if (controller.providerPopover != null) return true
+        if (controller.colorPickerPopover != null) return true
+        if (controller.dropdownPopover != null) return true
         for (zone in scrollZones.asReversed()) {
             if (zone.rect.contains(mouseX, mouseY)) {
                 return zone.onScroll(deltaY)
@@ -237,7 +318,7 @@ class ClickGuiRenderer(
     }
 
     // -------------------------------------------------------------------------
-    // Clean Odin/Noamm Category Columns
+    // Flagship Strata Floating Category Columns
     // -------------------------------------------------------------------------
 
     private fun renderColumn(
@@ -254,6 +335,7 @@ class ClickGuiRenderer(
         val y = col.y
         val w = col.width
         val headerH = density.headerHeight
+        val radius = density.panelRadius
 
         val maxVisualH = min(col.maxHeight, (dockRect.y - 6 - y)).coerceAtLeast(headerH)
         val contentH = if (col.collapsed) 0 else measureColumnContentHeight(col, density)
@@ -261,24 +343,48 @@ class ClickGuiRenderer(
         val panelH = headerH + visibleBodyH
         controller.updateColumnScrollBounds(col.category, contentH, visibleBodyH)
 
-        // Subtle 2-quad shadow
-        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), panelH.toFloat(), 2f, offsetY = 2f, spread = 2f, maxAlpha = 0x38)
+        // Soft elevation shadow + rounded panel surface
+        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), panelH.toFloat(), radius, offsetY = 3f, spread = 3f, maxAlpha = 0x4C)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), panelH.toFloat(), radius, tokens.panelBackground)
 
-        // Panel background
-        canvas.fillRect(x, y, w, panelH, tokens.panelBackground)
-
-        // Header bar with crisp 2px top accent bar (matches Odin/Noamm style)
+        // Header bar with subtle vertical gradient, crisp top accent rail, feature count pill, and collapse chevron
         val hdrRect = UiRect(x, y, w, headerH)
         val hdrHovered = interactive && hdrRect.contains(mouseX.toDouble(), mouseY.toDouble())
-        val hdrBg = if (hdrHovered) UiDrawPrimitives.blendOver(tokens.headerBackground, 0xFFFFFF, 0.06) else tokens.headerBackground
-        canvas.fillRect(x, y, w, headerH, hdrBg)
-        canvas.fillRect(x, y, w, 2, tokens.accentColor)
+        val hdrTop = if (hdrHovered) UiDrawPrimitives.blendOver(tokens.headerBackground, 0xFFFFFF, 0.08) else UiDrawPrimitives.blendOver(tokens.headerBackground, 0xFFFFFF, 0.03)
+        val hdrBot = tokens.headerBackground
+        if (col.collapsed) {
+            UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), headerH.toFloat(), radius, hdrTop)
+        } else {
+            UiDrawPrimitives.fillTopRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), headerH.toFloat(), radius, hdrTop)
+            canvas.fillGradient(x + 1, y + 3, w - 2, (headerH - 4).coerceAtLeast(1), hdrTop, hdrBot)
+        }
+        // Subtle 2px top accent bar inset cleanly inside top corners
+        canvas.fillRect(x + 4, y, (w - 8).coerceAtLeast(4), 2, tokens.accentColor)
+        if (!col.collapsed) {
+            UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, y + headerH - 1, w - 2, tokens.panelBorder)
+        }
+
+        // Enabled/total badge for category columns (e.g. "4/16")
+        val catRows = controller.rowsForCategory(col.category)
+        val enabledInCat = catRows.count { it.enabled }
+        val badgeText = if (catRows.isNotEmpty()) "$enabledInCat/${catRows.size}" else ""
+        val badgeW = if (badgeText.isNotEmpty()) canvas.measureText(badgeText, density.metaTextScale) + 6 else 0
+        val chevX = x + w - 9f
+        val chevY = y + 1f + headerH / 2f
+        UiDrawPrimitives.drawChevron(canvas, chevX, chevY, expanded = !col.collapsed, argb = if (hdrHovered) 0xFFE2E8F0.toInt() else 0xFF7D879B.toInt())
+
+        if (badgeText.isNotEmpty()) {
+            val bx = x + w - 16 - badgeW
+            val by = y + (headerH - 11) / 2 + 1
+            UiDrawPrimitives.fillRoundedRect(canvas, bx.toFloat(), by.toFloat(), badgeW.toFloat(), 11f, 3f, if (enabledInCat > 0) UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.20) else 0x1AFFFFFF)
+            val btY = by + (11 - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+            canvas.drawText(badgeText, (bx + 3).toFloat(), btY, if (enabledInCat > 0) tokens.accentColor else 0xFF7D879B.toInt(), density.metaTextScale)
+        }
 
         val title = col.category.displayName.uppercase()
-        val titleW = canvas.measureText(title, density.textScale)
-        val titleX = (x + (w - titleW) / 2f).coerceAtLeast((x + 6).toFloat())
+        val titleMaxW = (w - 22 - badgeW).coerceAtLeast(36)
         val titleY = y + 2 + (headerH - 2 - canvas.lineHeight(density.textScale)) / 2f
-        UiDrawPrimitives.drawTextTruncated(canvas, title, titleX, titleY, w - 12, 0xFFF2F5FA.toInt(), density.textScale, shadow = true)
+        UiDrawPrimitives.drawTextTruncated(canvas, title, (x + 8).toFloat(), titleY, titleMaxW, 0xFFF4F7FC.toInt(), density.textScale, shadow = true)
 
         if (interactive) {
             clickRegions.add(
@@ -295,19 +401,22 @@ class ClickGuiRenderer(
             )
         }
 
-        if (col.collapsed || visibleBodyH <= 0) return
+        if (col.collapsed || visibleBodyH <= 0) {
+            UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), panelH.toFloat(), radius, tokens.panelBorder, 1f)
+            return
+        }
 
         // Scissor-clipped body
-        val bodyRect = UiRect(x, y + headerH, w, visibleBodyH)
+        val bodyRect = UiRect(x + 1, y + headerH, w - 2, visibleBodyH)
         canvas.pushScissor(bodyRect.x, bodyRect.y, bodyRect.w, bodyRect.h)
         val startY = y + headerH - col.scrollOffset
-        val contentW = if (col.maxScroll > 0) w - 3 else w
+        val contentW = if (col.maxScroll > 0) w - 5 else w - 2
 
         if (col.category == FeatureCategory.GENERAL) {
             renderGeneralColumnBody(
                 canvas = canvas,
                 col = col,
-                x = x,
+                x = x + 1,
                 startY = startY,
                 w = contentW,
                 clipRect = bodyRect,
@@ -321,7 +430,7 @@ class ClickGuiRenderer(
             renderCategoryFeatureRows(
                 canvas = canvas,
                 col = col,
-                x = x,
+                x = x + 1,
                 startY = startY,
                 w = contentW,
                 clipRect = bodyRect,
@@ -337,15 +446,18 @@ class ClickGuiRenderer(
         if (col.maxScroll > 0) {
             UiDrawPrimitives.drawScrollbar(
                 canvas = canvas,
-                x = x + w - 2,
-                y = y + headerH,
-                trackHeight = visibleBodyH,
+                x = x + w - 4,
+                y = y + headerH + 2,
+                trackHeight = (visibleBodyH - 4).coerceAtLeast(10),
                 scrollOffset = col.scrollOffset,
                 maxScroll = col.maxScroll,
                 contentHeight = contentH,
                 accentArgb = tokens.accentColor,
             )
         }
+
+        // Crisp rounded 1px panel border on top of body
+        UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), panelH.toFloat(), radius, tokens.panelBorder, 1f)
     }
 
     private fun measureClickGuiThemeSettingsHeight(density: UiDensityProfile): Int =
@@ -404,8 +516,8 @@ class ClickGuiRenderer(
                 else -> density.settingRowHeight
             }
         }
-        if (row.hasHudAnchor) {
-            h += density.settingRowHeight
+        if (row.hasHudAnchor || schema.fields.isNotEmpty()) {
+            h += density.settingRowHeight + 2
         }
         return h
     }
@@ -424,11 +536,9 @@ class ClickGuiRenderer(
         interactive: Boolean,
     ) {
         val rows = controller.rowsForCategory(col.category)
-        val accentRgb = tokens.accentColor and 0x00FFFFFF
-        val enabledFill = UiDrawPrimitives.blendOver(0xEB10141C.toInt(), accentRgb, 0.56)
 
         var cursorY = startY
-        for (row in rows) {
+        for ((idx, row) in rows.withIndex()) {
             val rowH = density.rowHeight
             val rawRowRect = UiRect(x, cursorY, w, rowH)
             val clippedRowRect = intersectRect(rawRowRect, clipRect)
@@ -437,23 +547,83 @@ class ClickGuiRenderer(
             if (clippedRowRect != null) {
                 val hovered = interactive && clippedRowRect.contains(mouseX.toDouble(), mouseY.toDouble())
                 val baseBg = when {
-                    row.enabled -> enabledFill
+                    isExpanded -> UiDrawPrimitives.blendOver(tokens.activeRowBackground, tokens.accentColor and 0x00FFFFFF, 0.14)
+                    row.enabled -> tokens.activeRowBackground
                     else -> tokens.panelBackground
                 }
-                val bg = if (hovered) UiDrawPrimitives.blendOver(baseBg, 0xFFFFFF, 0.09) else baseBg
+                val bg = if (hovered) UiDrawPrimitives.blendOver(baseBg, 0xFFFFFF, 0.08) else baseBg
                 canvas.fillRect(x, cursorY, w, rowH, bg)
 
+                // Crisp left accent indicator bar for enabled features (prevents rows from merging into one flat blob)
+                if (row.enabled) {
+                    canvas.fillRect(x, cursorY + 1, 2, (rowH - 2).coerceAtLeast(1), tokens.accentColor)
+                } else if (isExpanded) {
+                    canvas.fillRect(x, cursorY + 1, 2, (rowH - 2).coerceAtLeast(1), UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.55))
+                }
+
+                // Right-side indicators: chevron (if hasSettings) + optional keybind tag / match badge
+                var rightEdge = x + w - 6
+                if (row.hasSettings) {
+                    UiDrawPrimitives.drawChevron(
+                        canvas,
+                        (rightEdge - 3).toFloat(),
+                        cursorY + rowH / 2f,
+                        expanded = isExpanded,
+                        argb = when {
+                            isExpanded -> tokens.accentColor
+                            row.enabled -> 0xFFB8C6DE.toInt()
+                            hovered -> 0xFF9AA5BA.toInt()
+                            else -> 0xFF566074.toInt()
+                        },
+                    )
+                    rightEdge -= 10
+                }
+                if (row.matchedByNestedField) {
+                    UiDrawPrimitives.fillCircle(canvas, (rightEdge - 3).toFloat(), cursorY + rowH / 2f, 2.2f, tokens.accentColor)
+                    rightEdge -= 8
+                }
+                val kb = row.keybindLabel
+                if (!kb.isNullOrBlank()) {
+                    val kbText = "[$kb]"
+                    val kbW = canvas.measureText(kbText, density.metaTextScale)
+                    if (rightEdge - kbW - 6 > x + 48) {
+                        val kbY = cursorY + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+                        canvas.drawText(kbText, (rightEdge - kbW).toFloat(), kbY, if (row.enabled) 0xFF9FB4D4.toInt() else 0xFF636E83.toInt(), density.metaTextScale)
+                        rightEdge -= kbW + 4
+                    }
+                }
+
                 val textColor = when {
-                    row.enabled -> 0xFFFFFFFF.toInt()
+                    row.enabled -> 0xFFF4F7FC.toInt()
                     row.installedModuleId == null -> tokens.accentColor
                     hovered -> 0xFFE6EBF5.toInt()
-                    else -> 0xFFB8C0CE.toInt()
+                    else -> 0xFFAEB8C9.toInt()
                 }
                 val displayText = if (row.installedModuleId == null) "+ ${row.displayName}" else row.displayName
-                val textW = canvas.measureText(displayText, density.textScale)
-                val textX = if (textW <= w - 12) x + (w - textW) / 2f else (x + 6).toFloat()
+                val textX = (x + 8).toFloat()
                 val textY = cursorY + (rowH - canvas.lineHeight(density.textScale)) / 2f + 0.5f
-                UiDrawPrimitives.drawTextTruncated(canvas, displayText, textX, textY, w - 12, textColor, density.textScale, shadow = row.enabled)
+                UiDrawPrimitives.drawTextTruncated(canvas, displayText, textX, textY, (rightEdge - (x + 10)).coerceAtLeast(24), textColor, density.textScale, shadow = row.enabled)
+
+                // Subtle hairline divider between rows
+                if (!isExpanded && idx < rows.lastIndex) {
+                    UiDrawPrimitives.drawHorizontalDivider(canvas, x + 6, cursorY + rowH - 1, w - 12, 0x16FFFFFF)
+                }
+
+                // Queue rich hover tooltip
+                if (hovered) {
+                    val modRec = row.installedModuleId?.let { controller.runtime.getModule(it) }
+                    val sub = if (modRec != null) "${modRec.manifest.name} v${modRec.manifest.version}" else "Available in Registry"
+                    val body = buildList {
+                        if (row.description.isNotBlank()) add(row.description)
+                        if (row.matchedByNestedField) add("Matches nested setting for \"${controller.searchQuery.trim()}\"")
+                    }
+                    val hint = when {
+                        row.installedModuleId == null -> "L-Click to review & install"
+                        row.hasSettings -> "L-Click toggle · R-Click settings"
+                        else -> "L-Click to toggle"
+                    }
+                    pendingTooltip = PendingTooltip(row.displayName, sub, body, hint)
+                }
 
                 if (interactive) {
                     val capturedRow = row
@@ -515,15 +685,16 @@ class ClickGuiRenderer(
         val schema = controller.runtime.getFeatureSchema(modId, row.featureId)
         val config = controller.runtime.getFeatureConfig(modId, row.featureId) ?: return startY
         val modRecord = controller.runtime.getModule(modId)
+        val matchedKeys = controller.matchingFieldKeys(modId, row.featureId)
 
         val totalH = measureInlineFeatureSettingsHeight(row, density)
         if (totalH <= 0) return startY
 
         canvas.fillRect(x, startY, w, totalH, tokens.expandedBodyBackground)
-        canvas.fillRect(x, startY, 2, totalH, tokens.accentColor)
+        canvas.fillRect(x, startY, 2, totalH, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.72))
 
         var y = startY
-        val padX = 7
+        val padX = 8
 
         // Provider row ONLY when >1 provider exists for this canonical slot
         if (row.canonical && controller.availableProviderCount(row.featureId) > 1) {
@@ -544,7 +715,7 @@ class ClickGuiRenderer(
                 clickRegions.add(
                     ClickRegion(clipped, onLeft = {
                         controller.bringColumnToFront(colCategory)
-                        controller.openProviderSwap(row.featureId, x + w + 4, providerRowY)
+                        controller.openProviderSwap(row.featureId, x + w + 6, providerRowY)
                     })
                 )
             }
@@ -552,6 +723,7 @@ class ClickGuiRenderer(
         }
 
         for (field in schema.fields) {
+            val isSearchHit = field.key in matchedKeys
             when (field) {
                 is ToggleField -> {
                     val rowH = density.settingRowHeight
@@ -559,20 +731,41 @@ class ClickGuiRenderer(
                     val rowRect = UiRect(x + 2, y, w - 2, rowH)
                     val clipped = intersectRect(rowRect, clipRect)
                     val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
-                    if (hov) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                    if (isSearchHit) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.18))
+                    if (hov) {
+                        canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                        pendingTooltip = PendingTooltip(
+                            field.label,
+                            if (on) "Enabled" else "Disabled",
+                            if (field.description.isNotBlank()) listOf(field.description) else emptyList(),
+                            "L-Click toggle · R-Click reset",
+                        )
+                    }
 
-                    val pillW = 14
-                    val pillH = 7
-                    val px = x + w - padX - pillW
-                    val py = y + (rowH - pillH) / 2
+                    val pillW = 18f
+                    val pillH = 9f
+                    val px = (x + w - padX - pillW.roundToInt()).toFloat()
+                    val py = y + (rowH - pillH) / 2f
                     val textY = y + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (x + padX).toFloat(), textY, px - (x + padX + 4), if (on) 0xFFEDF0F5.toInt() else 0xFF8A92A3.toInt(), density.metaTextScale)
-                    canvas.fillRect(px, py, pillW, pillH, if (on) tokens.accentColor else 0xFF232732.toInt())
-                    val knobX = if (on) px + pillW - 6 else px + 1
-                    canvas.fillRect(knobX, py + 1, 5, pillH - 2, 0xFFFFFFFF.toInt())
+                    UiDrawPrimitives.drawTextTruncated(
+                        canvas,
+                        field.label,
+                        (x + padX).toFloat(),
+                        textY,
+                        (px.roundToInt() - (x + padX + 5)).coerceAtLeast(24),
+                        if (on) 0xFFEDF0F5.toInt() else 0xFF8A94A8.toInt(),
+                        density.metaTextScale,
+                    )
+                    UiDrawPrimitives.drawToggleSwitch(canvas, px, py, pillW, pillH, on, tokens.accentColor, hov)
 
                     if (interactive && clipped != null) {
-                        clickRegions.add(ClickRegion(clipped, onLeft = { config.set(field.key, !on) }))
+                        clickRegions.add(
+                            ClickRegion(
+                                rect = clipped,
+                                onLeft = { config.set(field.key, !on) },
+                                onRight = { controller.resetFeatureField(modId, row.featureId, field.key) },
+                            )
+                        )
                     }
                     y += rowH
                 }
@@ -583,22 +776,37 @@ class ClickGuiRenderer(
                     val rowRect = UiRect(x + 2, y, w - 2, rowH)
                     val clipped = intersectRect(rowRect, clipRect)
                     val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
-                    if (hov) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                    if (isSearchHit) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.18))
+                    if (hov) {
+                        canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                        pendingTooltip = PendingTooltip(
+                            field.label,
+                            "Selected: $current",
+                            if (field.description.isNotBlank()) listOf(field.description) else listOf("Options: ${field.options.joinToString(", ")}"),
+                            "L-Click menu · R-Click cycle",
+                        )
+                    }
 
-                    val valMaxW = ((w - padX * 2) * 0.52f).roundToInt().coerceAtLeast(32)
+                    val valMaxW = ((w - padX * 2) * 0.48f).roundToInt().coerceAtLeast(32)
                     val shownVal = UiTextUtils.truncate(current, valMaxW) { canvas.measureText(it, density.metaTextScale) }
                     val valW = canvas.measureText(shownVal, density.metaTextScale)
-                    val valX = x + w - padX - valW
+                    val pillW = valW + 12
+                    val pillX = x + w - padX - pillW
+                    val pillY = y + 2
+                    val pillH = rowH - 4
+                    UiDrawPrimitives.fillRoundedRect(canvas, pillX.toFloat(), pillY.toFloat(), pillW.toFloat(), pillH.toFloat(), 2.5f, if (hov) 0xFF1F2636.toInt() else 0xFF161B26.toInt())
                     val textY = y + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (x + padX).toFloat(), textY, valX - (x + padX + 4), 0xFFD5DBE6.toInt(), density.metaTextScale)
-                    canvas.drawText(shownVal, valX.toFloat(), textY, tokens.accentColor, density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (x + padX).toFloat(), textY, (pillX - (x + padX + 4)).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+                    canvas.drawText(shownVal, (pillX + 4).toFloat(), textY, tokens.accentColor, density.metaTextScale)
+                    UiDrawPrimitives.drawChevron(canvas, (pillX + pillW - 4).toFloat(), y + rowH / 2f, expanded = true, argb = 0xFF7D899E.toInt())
 
                     if (interactive && clipped != null) {
+                        val anchorY = y.coerceAtLeast(clipRect.y)
                         clickRegions.add(
                             ClickRegion(
                                 rect = clipped,
-                                onLeft = { controller.cycleDropdownField(modId, row.featureId, field, backward = false) },
-                                onRight = { controller.cycleDropdownField(modId, row.featureId, field, backward = true) },
+                                onLeft = { controller.openDropdownPopover(modId, row.featureId, field, x + w + 6, anchorY, max(124, w - 16)) },
+                                onRight = { controller.cycleDropdownField(modId, row.featureId, field, backward = false) },
                             )
                         )
                     }
@@ -616,25 +824,65 @@ class ClickGuiRenderer(
                     val trackRect = UiRect(sx, sy, sw, sh)
                     val clipped = intersectRect(trackRect, clipRect)
                     val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
+                    val editingNum = controller.activeTextEdit?.let {
+                        it.isNumericSlider && it.moduleId == modId && it.featureId == row.featureId && it.fieldKey == field.key
+                    } == true
 
-                    canvas.fillRect(sx, sy, sw, sh, if (hov) 0xFF1E222E.toInt() else 0xFF161922.toInt())
+                    if (isSearchHit) canvas.fillRect(x + 2, y, w - 2, rowH, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.16))
+                    UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), sy.toFloat(), sw.toFloat(), sh.toFloat(), density.controlRadius, if (hov) 0xFF1F2432.toInt() else 0xFF161A24.toInt())
                     val fillW = (sw * norm).roundToInt().coerceIn(0, sw)
-                    if (fillW > 0) {
-                        canvas.fillRect(sx, sy, fillW, sh, tokens.sliderFillColor)
-                        canvas.fillRect(sx + (fillW - 1).coerceAtLeast(0), sy, 1, sh, tokens.accentColor)
+                    if (fillW > 0 && !editingNum) {
+                        UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), sy.toFloat(), fillW.toFloat(), sh.toFloat(), density.controlRadius, tokens.sliderFillColor)
+                        canvas.fillRect(sx + 1, sy + sh - 2, (fillW - 1).coerceAtLeast(1), 2, tokens.accentColor)
                     }
-                    val valText = formatSliderNumber(value, field.step, field.unitSuffix)
+                    UiDrawPrimitives.strokeRoundedRect(
+                        canvas,
+                        sx.toFloat(),
+                        sy.toFloat(),
+                        sw.toFloat(),
+                        sh.toFloat(),
+                        density.controlRadius,
+                        if (editingNum) tokens.accentColor else if (hov) 0xFF343C50.toInt() else 0xFF232836.toInt(),
+                    )
+                    val caret = if (editingNum && (cursorBlinkFrame / 20L) % 2L == 0L) "|" else ""
+                    val valText = if (editingNum) "${controller.activeTextEdit!!.buffer}$caret" else formatSliderNumber(value, field.step, field.unitSuffix)
                     val valW = canvas.measureText(valText, density.metaTextScale)
                     val textY = sy + (sh - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (sx + 4).toFloat(), textY, sw - valW - 10, 0xFFD5DBE6.toInt(), density.metaTextScale)
-                    canvas.drawText(valText, (sx + sw - 4 - valW).toFloat(), textY, 0xFFF2F5FA.toInt(), density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (sx + 5).toFloat(), textY, (sw - valW - 14).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+                    canvas.drawText(valText, (sx + sw - 5 - valW).toFloat(), textY, if (editingNum) tokens.accentColor else 0xFFF4F7FC.toInt(), density.metaTextScale)
+
+                    if (hov) {
+                        pendingTooltip = PendingTooltip(
+                            field.label,
+                            "Range: ${formatSliderNumber(field.min, field.step, field.unitSuffix)} .. ${formatSliderNumber(field.max, field.step, field.unitSuffix)}",
+                            if (field.description.isNotBlank()) listOf(field.description) else emptyList(),
+                            "Drag to scrub · Click value to type · R-Click reset",
+                        )
+                    }
 
                     if (interactive && clipped != null) {
+                        val valHitX = (sx + sw - valW - 10).coerceAtLeast(sx + sw / 2)
+                        val valRect = intersectRect(UiRect(valHitX, sy, sx + sw - valHitX, sh), clipRect)
                         clickRegions.add(
-                            ClickRegion(clipped, onLeft = {
-                                controller.beginFeatureSliderDrag(modId, row.featureId, field, sx, sw, lastMouseX.toDouble())
-                            })
+                            ClickRegion(
+                                rect = clipped,
+                                onLeft = {
+                                    controller.beginFeatureSliderDrag(modId, row.featureId, field, sx, sw, lastMouseX.toDouble())
+                                },
+                                onRight = {
+                                    controller.resetFeatureField(modId, row.featureId, field.key)
+                                },
+                            )
                         )
+                        if (valRect != null) {
+                            clickRegions.add(
+                                ClickRegion(
+                                    rect = valRect,
+                                    onLeft = { controller.beginSliderNumericEdit(modId, row.featureId, field) },
+                                    onRight = { controller.resetFeatureField(modId, row.featureId, field.key) },
+                                )
+                            )
+                        }
                     }
                     y += rowH
                 }
@@ -651,25 +899,28 @@ class ClickGuiRenderer(
                     val sh = rowH - 4
                     val trackRect = UiRect(sx, sy, sw, sh)
                     val clipped = intersectRect(trackRect, clipRect)
+                    val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
 
-                    canvas.fillRect(sx, sy, sw, sh, 0xFF161922.toInt())
+                    if (isSearchHit) canvas.fillRect(x + 2, y, w - 2, rowH, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.16))
+                    UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), sy.toFloat(), sw.toFloat(), sh.toFloat(), density.controlRadius, if (hov) 0xFF1F2432.toInt() else 0xFF161A24.toInt())
                     val leftPx = sx + (sw * minNorm).roundToInt()
                     val rightPx = sx + (sw * maxNorm).roundToInt()
                     canvas.fillRect(leftPx, sy, (rightPx - leftPx).coerceAtLeast(2), sh, tokens.sliderFillColor)
-                    canvas.fillRect(leftPx, sy, 1, sh, tokens.accentColor)
-                    canvas.fillRect((rightPx - 1).coerceAtLeast(leftPx), sy, 1, sh, tokens.accentColor)
+                    canvas.fillRect(leftPx, sy + sh - 2, (rightPx - leftPx).coerceAtLeast(2), 2, tokens.accentColor)
 
                     val rangeText = "${formatSliderNumber(range.min, field.step, "")}-${formatSliderNumber(range.max, field.step, field.unitSuffix)}"
                     val valW = canvas.measureText(rangeText, density.metaTextScale)
                     val textY = sy + (sh - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (sx + 4).toFloat(), textY, sw - valW - 10, 0xFFD5DBE6.toInt(), density.metaTextScale)
-                    canvas.drawText(rangeText, (sx + sw - 4 - valW).toFloat(), textY, 0xFFF2F5FA.toInt(), density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (sx + 5).toFloat(), textY, (sw - valW - 12).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+                    canvas.drawText(rangeText, (sx + sw - 5 - valW).toFloat(), textY, 0xFFF4F7FC.toInt(), density.metaTextScale)
 
                     if (interactive && clipped != null) {
                         clickRegions.add(
-                            ClickRegion(clipped, onLeft = {
-                                controller.beginRangeSliderDrag(modId, row.featureId, field, sx, sw, lastMouseX.toDouble())
-                            })
+                            ClickRegion(
+                                rect = clipped,
+                                onLeft = { controller.beginRangeSliderDrag(modId, row.featureId, field, sx, sw, lastMouseX.toDouble()) },
+                                onRight = { controller.resetFeatureField(modId, row.featureId, field.key) },
+                            )
                         )
                     }
                     y += rowH
@@ -681,22 +932,40 @@ class ClickGuiRenderer(
                     val rowRect = UiRect(x + 2, y, w - 2, rowH)
                     val clipped = intersectRect(rowRect, clipRect)
                     val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
-                    if (hov) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                    if (isSearchHit) canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.18))
+                    if (hov) {
+                        canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, 0x16FFFFFF)
+                        pendingTooltip = PendingTooltip(
+                            field.label,
+                            ColorMath.formatHex(color, field.allowAlpha),
+                            if (field.description.isNotBlank()) listOf(field.description) else emptyList(),
+                            "L-Click HSV/Hex picker · R-Click reset",
+                        )
+                    }
 
-                    val swSize = 10
+                    val swSize = 11
                     val swX = x + w - padX - swSize
                     val swY = y + (rowH - swSize) / 2
+                    val hexShort = ColorMath.formatHex(color, includeAlpha = false)
+                    val hexW = canvas.measureText(hexShort, density.metaTextScale)
+                    val hexX = swX - hexW - 5
                     val textY = y + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (x + padX).toFloat(), textY, swX - (x + padX + 4), 0xFFD5DBE6.toInt(), density.metaTextScale)
-                    canvas.fillRect(swX, swY, swSize, swSize, color)
-                    UiDrawPrimitives.strokeRoundedRect(canvas, swX.toFloat(), swY.toFloat(), swSize.toFloat(), swSize.toFloat(), 0f, if (hov) 0xFFFFFFFF.toInt() else 0xFF2D3340.toInt())
+                    val showHex = hexX - (x + padX) >= 48
+                    val labelMaxW = if (showHex) hexX - (x + padX + 4) else swX - (x + padX + 4)
+                    UiDrawPrimitives.drawTextTruncated(canvas, field.label, (x + padX).toFloat(), textY, labelMaxW.coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+                    if (showHex) {
+                        canvas.drawText(hexShort, hexX.toFloat(), textY, 0xFF7B869C.toInt(), density.metaTextScale)
+                    }
+                    UiDrawPrimitives.fillRoundedRect(canvas, swX.toFloat(), swY.toFloat(), swSize.toFloat(), swSize.toFloat(), 2.5f, color)
+                    UiDrawPrimitives.strokeRoundedRect(canvas, swX.toFloat(), swY.toFloat(), swSize.toFloat(), swSize.toFloat(), 2.5f, if (hov) 0xFFFFFFFF.toInt() else 0xFF3A4256.toInt())
 
                     if (interactive && clipped != null) {
+                        val anchorY = y.coerceAtLeast(clipRect.y)
                         clickRegions.add(
                             ClickRegion(
                                 rect = clipped,
-                                onLeft = { controller.cycleColorField(modId, row.featureId, field, backward = false) },
-                                onRight = { controller.cycleColorField(modId, row.featureId, field, backward = true) },
+                                onLeft = { controller.openColorPicker(modId, row.featureId, field, x + w + 6, anchorY) },
+                                onRight = { controller.resetFeatureField(modId, row.featureId, field.key) },
                             )
                         )
                     }
@@ -907,16 +1176,33 @@ class ClickGuiRenderer(
             }
         }
 
-        if (row.hasHudAnchor) {
-            val rowH = density.settingRowHeight
-            val hudRect = UiRect(x + 2, y, w - 2, rowH)
-            val hudClip = intersectRect(hudRect, clipRect)
-            val hov = interactive && hudClip != null && hudClip.contains(mouseX.toDouble(), mouseY.toDouble())
-            if (hov) canvas.fillRect(hudRect.x, hudRect.y, hudRect.w, hudRect.h, 0x16FFFFFF)
-            val textY = y + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-            UiDrawPrimitives.drawTextTruncated(canvas, "Edit HUD", (x + padX).toFloat(), textY, w - padX * 2, tokens.accentColor, density.metaTextScale)
-            if (interactive && hudClip != null) {
-                clickRegions.add(ClickRegion(hudClip, onLeft = onOpenHudEditor))
+        if (row.hasHudAnchor || schema.fields.isNotEmpty()) {
+            val rowH = density.settingRowHeight + 2
+            UiDrawPrimitives.drawHorizontalDivider(canvas, x + padX, y, w - padX * 2, 0xFF1D2230.toInt())
+            val textY = y + 2 + (rowH - 2 - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+
+            if (row.hasHudAnchor) {
+                val hudW = canvas.measureText("Edit HUD", density.metaTextScale) + 8
+                val hudRect = UiRect(x + padX - 2, y + 2, hudW, rowH - 3)
+                val hudClip = intersectRect(hudRect, clipRect)
+                val hov = interactive && hudClip != null && hudClip.contains(mouseX.toDouble(), mouseY.toDouble())
+                if (hov) UiDrawPrimitives.fillRoundedRect(canvas, hudRect.x.toFloat(), hudRect.y.toFloat(), hudRect.w.toFloat(), hudRect.h.toFloat(), 2.5f, 0x1AFFFFFF)
+                canvas.drawText("Edit HUD", (x + padX).toFloat(), textY, tokens.accentColor, density.metaTextScale)
+                if (interactive && hudClip != null) {
+                    clickRegions.add(ClickRegion(hudClip, onLeft = onOpenHudEditor))
+                }
+            }
+            if (schema.fields.isNotEmpty()) {
+                val resLabel = "Reset"
+                val resW = canvas.measureText(resLabel, density.metaTextScale)
+                val resRect = UiRect(x + w - padX - resW - 4, y + 2, resW + 6, rowH - 3)
+                val resClip = intersectRect(resRect, clipRect)
+                val hov = interactive && resClip != null && resClip.contains(mouseX.toDouble(), mouseY.toDouble())
+                if (hov) UiDrawPrimitives.fillRoundedRect(canvas, resRect.x.toFloat(), resRect.y.toFloat(), resRect.w.toFloat(), resRect.h.toFloat(), 2.5f, 0x1AFFFFFF)
+                canvas.drawText(resLabel, (x + w - padX - resW).toFloat(), textY, if (hov) 0xFFF2F5FA.toInt() else 0xFF7B859A.toInt(), density.metaTextScale)
+                if (interactive && resClip != null) {
+                    clickRegions.add(ClickRegion(resClip, onLeft = { controller.resetAllFeatureFields(modId, row.featureId) }))
+                }
             }
             y += rowH
         }
@@ -942,23 +1228,34 @@ class ClickGuiRenderer(
     ) {
         var y = startY
         val cfg = controller.runtime.currentConfig()
-        val padX = 7
-        val accentRgb = tokens.accentColor and 0x00FFFFFF
-        val enabledFill = UiDrawPrimitives.blendOver(0xEB10141C.toInt(), accentRgb, 0.56)
+        val padX = 8
 
         // ClickGUI Theme row — RIGHT-CLICK opens/closes dropdown (Odin/Noamm convention!)
         val rowH = density.rowHeight
         val hdrRect = UiRect(x, y, w, rowH)
         val hdrClip = intersectRect(hdrRect, clipRect)
         val hdrHov = interactive && hdrClip != null && hdrClip.contains(mouseX.toDouble(), mouseY.toDouble())
-        val bg = if (controller.clickGuiThemeExpanded) enabledFill else tokens.panelBackground
+        val bg = if (controller.clickGuiThemeExpanded) tokens.activeRowBackground else tokens.panelBackground
         canvas.fillRect(x, y, w, rowH, if (hdrHov) UiDrawPrimitives.blendOver(bg, 0xFFFFFF, 0.08) else bg)
+        if (controller.clickGuiThemeExpanded) {
+            canvas.fillRect(x, y + 1, 2, (rowH - 2).coerceAtLeast(1), tokens.accentColor)
+        }
 
         val label = "ClickGUI"
-        val lw = canvas.measureText(label, density.textScale)
-        val lx = x + (w - lw) / 2f
         val ly = y + (rowH - canvas.lineHeight(density.textScale)) / 2f + 0.5f
-        canvas.drawText(label, lx, ly, if (controller.clickGuiThemeExpanded) 0xFFFFFFFF.toInt() else 0xFFD5DBE6.toInt(), density.textScale, shadow = controller.clickGuiThemeExpanded)
+        canvas.drawText(label, (x + 8).toFloat(), ly, if (controller.clickGuiThemeExpanded) 0xFFF4F7FC.toInt() else 0xFFD5DBE6.toInt(), density.textScale, shadow = controller.clickGuiThemeExpanded)
+        UiDrawPrimitives.drawChevron(canvas, (x + w - 9).toFloat(), y + rowH / 2f, expanded = controller.clickGuiThemeExpanded, argb = if (controller.clickGuiThemeExpanded) tokens.accentColor else 0xFF6B7489.toInt())
+        if (!controller.clickGuiThemeExpanded) {
+            UiDrawPrimitives.drawHorizontalDivider(canvas, x + 6, y + rowH - 1, w - 12, 0x16FFFFFF)
+        }
+        if (hdrHov) {
+            pendingTooltip = PendingTooltip(
+                "ClickGUI Theme & Scale",
+                "Strata Appearance",
+                listOf("Customize accent color, surface tint, panel opacity, and interface scaling."),
+                "R-Click to expand settings",
+            )
+        }
 
         if (interactive && hdrClip != null) {
             clickRegions.add(
@@ -976,99 +1273,108 @@ class ClickGuiRenderer(
         if (controller.clickGuiThemeExpanded) {
             val bodyH = measureClickGuiThemeSettingsHeight(density)
             canvas.fillRect(x, y, w, bodyH, tokens.expandedBodyBackground)
-            canvas.fillRect(x, y, 2, bodyH, tokens.accentColor)
+            canvas.fillRect(x, y, 2, bodyH, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.72))
 
-        // 1. UI Tint swatches
-        val swRowH = density.settingRowHeight + 2
-        val swSize = 8
-        val swGap = 4
-        val totalSwW = GeneralUiTintConfig.PRESET_SWATCHES.size * swSize + (GeneralUiTintConfig.PRESET_SWATCHES.size - 1) * swGap
-        val startSwX = x + w - padX - totalSwW
-        val swY = y + (swRowH - swSize) / 2
-        val labelY = y + (swRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-        UiDrawPrimitives.drawTextTruncated(canvas, "Tint", (x + padX).toFloat(), labelY, startSwX - (x + padX + 4), 0xFFD5DBE6.toInt(), density.metaTextScale)
+            // 1. UI Tint swatches + custom HSV picker button
+            val swRowH = density.settingRowHeight + 2
+            val swSize = 9
+            val swGap = 3
+            val customW = 11
+            val totalSwW = GeneralUiTintConfig.PRESET_SWATCHES.size * (swSize + swGap) + customW
+            val startSwX = x + w - padX - totalSwW
+            val swY = y + (swRowH - swSize) / 2
+            val labelY = y + (swRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+            UiDrawPrimitives.drawTextTruncated(canvas, "Accent", (x + padX).toFloat(), labelY, (startSwX - (x + padX + 4)).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
 
-        GeneralUiTintConfig.PRESET_SWATCHES.forEachIndexed { idx, rgb ->
-            val sx = startSwX + idx * (swSize + swGap)
-            val selected = (cfg.accentRgb and 0x00FFFFFF) == (rgb and 0x00FFFFFF)
-            canvas.fillRect(sx, swY, swSize, swSize, GeneralUiTintConfig.withAlpha(rgb, 0xFF))
-            if (selected) {
-                UiDrawPrimitives.strokeRoundedRect(canvas, (sx - 1).toFloat(), (swY - 1).toFloat(), (swSize + 2).toFloat(), (swSize + 2).toFloat(), 0f, 0xFFFFFFFF.toInt())
+            GeneralUiTintConfig.PRESET_SWATCHES.forEachIndexed { idx, rgb ->
+                val sx = startSwX + idx * (swSize + swGap)
+                val selected = (cfg.accentRgb and 0x00FFFFFF) == (rgb and 0x00FFFFFF)
+                UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), swY.toFloat(), swSize.toFloat(), swSize.toFloat(), 2f, GeneralUiTintConfig.withAlpha(rgb, 0xFF))
+                if (selected) {
+                    UiDrawPrimitives.strokeRoundedRect(canvas, (sx - 1).toFloat(), (swY - 1).toFloat(), (swSize + 2).toFloat(), (swSize + 2).toFloat(), 2.5f, 0xFFFFFFFF.toInt())
+                }
+                val swClip = intersectRect(UiRect(sx - 1, swY - 1, swSize + 2, swSize + 2), clipRect)
+                if (interactive && swClip != null) {
+                    val captured = rgb
+                    clickRegions.add(ClickRegion(swClip, onLeft = { controller.selectAccentColor(captured) }))
+                }
             }
-            val swClip = intersectRect(UiRect(sx - 1, swY - 1, swSize + 2, swSize + 2), clipRect)
-            if (interactive && swClip != null) {
-                val captured = rgb
-                clickRegions.add(ClickRegion(swClip, onLeft = { controller.selectAccentColor(captured) }))
+            val customX = startSwX + GeneralUiTintConfig.PRESET_SWATCHES.size * (swSize + swGap)
+            val customRect = UiRect(customX, swY - 1, customW, swSize + 2)
+            val customClip = intersectRect(customRect, clipRect)
+            UiDrawPrimitives.fillRoundedRect(canvas, customRect.x.toFloat(), customRect.y.toFloat(), customRect.w.toFloat(), customRect.h.toFloat(), 2f, 0xFF222838.toInt())
+            canvas.drawText("+", (customRect.x + 3).toFloat(), (customRect.y + 1).toFloat(), 0xFFD5DBE6.toInt(), density.metaTextScale)
+            if (interactive && customClip != null) {
+                val anchorY = y.coerceAtLeast(clipRect.y)
+                clickRegions.add(ClickRegion(customClip, onLeft = { controller.openThemeAccentPicker(x + w + 6, anchorY) }))
             }
-        }
-        y += swRowH
+            y += swRowH
 
-        // 2. Surface Tint slider
-        y = renderThemeSliderRow(
-            canvas, x, y, w, padX, "Surface", "${(cfg.surfaceTintIntensity * 100).roundToInt()}%",
-            cfg.surfaceTintIntensity, clipRect, tokens, density, mouseX, mouseY, interactive,
-        ) { sx, sw -> controller.beginThemeSurfaceSliderDrag(sx, sw, lastMouseX.toDouble()) }
+            // 2. Surface Tint slider
+            y = renderThemeSliderRow(
+                canvas, x, y, w, padX, "Surface", "${(cfg.surfaceTintIntensity * 100).roundToInt()}%",
+                cfg.surfaceTintIntensity, clipRect, tokens, density, mouseX, mouseY, interactive,
+            ) { sx, sw -> controller.beginThemeSurfaceSliderDrag(sx, sw, lastMouseX.toDouble()) }
 
-        // 3. Opacity slider
-        val opNorm = ((cfg.panelOpacity - 0.25) / 0.75).coerceIn(0.0, 1.0)
-        y = renderThemeSliderRow(
-            canvas, x, y, w, padX, "Opacity", "${(cfg.panelOpacity * 100).roundToInt()}%",
-            opNorm, clipRect, tokens, density, mouseX, mouseY, interactive,
-        ) { sx, sw -> controller.beginThemeOpacitySliderDrag(sx, sw, lastMouseX.toDouble()) }
+            // 3. Opacity slider
+            val opNorm = ((cfg.panelOpacity - 0.25) / 0.75).coerceIn(0.0, 1.0)
+            y = renderThemeSliderRow(
+                canvas, x, y, w, padX, "Opacity", "${(cfg.panelOpacity * 100).roundToInt()}%",
+                opNorm, clipRect, tokens, density, mouseX, mouseY, interactive,
+            ) { sx, sw -> controller.beginThemeOpacitySliderDrag(sx, sw, lastMouseX.toDouble()) }
 
-        // 4. Tint HUDs toggle
-        val hudRowH = density.settingRowHeight
-        val hudRect = UiRect(x + 2, y, w - 2, hudRowH)
-        val hudClip = intersectRect(hudRect, clipRect)
-        val hudHov = interactive && hudClip != null && hudClip.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (hudHov) canvas.fillRect(hudRect.x, hudRect.y, hudRect.w, hudRect.h, 0x16FFFFFF)
-        val pillW = 14
-        val pillH = 7
-        val px = x + w - padX - pillW
-        val py = y + (hudRowH - pillH) / 2
-        UiDrawPrimitives.drawTextTruncated(canvas, "Tint HUDs", (x + padX).toFloat(), y + (hudRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, px - (x + padX + 4), 0xFFD5DBE6.toInt(), density.metaTextScale)
-        canvas.fillRect(px, py, pillW, pillH, if (cfg.tintModuleHuds) tokens.accentColor else 0xFF232732.toInt())
-        canvas.fillRect(if (cfg.tintModuleHuds) px + pillW - 6 else px + 1, py + 1, 5, pillH - 2, 0xFFFFFFFF.toInt())
-        if (interactive && hudClip != null) {
-            clickRegions.add(ClickRegion(hudClip, onLeft = { controller.toggleTintModuleHuds() }))
-        }
-        y += hudRowH
+            // 4. Tint HUDs toggle
+            val hudRowH = density.settingRowHeight
+            val hudRect = UiRect(x + 2, y, w - 2, hudRowH)
+            val hudClip = intersectRect(hudRect, clipRect)
+            val hudHov = interactive && hudClip != null && hudClip.contains(mouseX.toDouble(), mouseY.toDouble())
+            if (hudHov) canvas.fillRect(hudRect.x, hudRect.y, hudRect.w, hudRect.h, 0x16FFFFFF)
+            val pillW = 18f
+            val pillH = 9f
+            val px = (x + w - padX - pillW.roundToInt()).toFloat()
+            val py = y + (hudRowH - pillH) / 2f
+            UiDrawPrimitives.drawTextTruncated(canvas, "Tint HUDs", (x + padX).toFloat(), y + (hudRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, (px.roundToInt() - (x + padX + 4)).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+            UiDrawPrimitives.drawToggleSwitch(canvas, px, py, pillW, pillH, cfg.tintModuleHuds, tokens.accentColor, hudHov)
+            if (interactive && hudClip != null) {
+                clickRegions.add(ClickRegion(hudClip, onLeft = { controller.toggleTintModuleHuds() }))
+            }
+            y += hudRowH
 
-        // 5. UI Scale cycler
-        val scaleRowH = density.settingRowHeight
-        val scaleRect = UiRect(x + 2, y, w - 2, scaleRowH)
-        val scaleClip = intersectRect(scaleRect, clipRect)
-        val scaleHov = interactive && scaleClip != null && scaleClip.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (scaleHov) canvas.fillRect(scaleRect.x, scaleRect.y, scaleRect.w, scaleRect.h, 0x16FFFFFF)
-        val scaleStr = controller.scaleDisplayLabel()
-        val scaleW = canvas.measureText(scaleStr, density.metaTextScale)
-        val stY = y + (scaleRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-        UiDrawPrimitives.drawTextTruncated(canvas, "Scale", (x + padX).toFloat(), stY, w - padX * 2 - scaleW - 4, 0xFFD5DBE6.toInt(), density.metaTextScale)
-        canvas.drawText(scaleStr, (x + w - padX - scaleW).toFloat(), stY, tokens.accentColor, density.metaTextScale)
-        if (interactive && scaleClip != null) {
-            clickRegions.add(ClickRegion(scaleClip, onLeft = { controller.cycleClickGuiScale() }))
-        }
-        y += scaleRowH
+            // 5. UI Scale cycler
+            val scaleRowH = density.settingRowHeight
+            val scaleRect = UiRect(x + 2, y, w - 2, scaleRowH)
+            val scaleClip = intersectRect(scaleRect, clipRect)
+            val scaleHov = interactive && scaleClip != null && scaleClip.contains(mouseX.toDouble(), mouseY.toDouble())
+            if (scaleHov) canvas.fillRect(scaleRect.x, scaleRect.y, scaleRect.w, scaleRect.h, 0x16FFFFFF)
+            val scaleStr = controller.scaleDisplayLabel()
+            val scaleW = canvas.measureText(scaleStr, density.metaTextScale)
+            val stY = y + (scaleRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+            UiDrawPrimitives.drawTextTruncated(canvas, "Scale", (x + padX).toFloat(), stY, w - padX * 2 - scaleW - 4, 0xFFD5DBE6.toInt(), density.metaTextScale)
+            canvas.drawText(scaleStr, (x + w - padX - scaleW).toFloat(), stY, tokens.accentColor, density.metaTextScale)
+            if (interactive && scaleClip != null) {
+                clickRegions.add(ClickRegion(scaleClip, onLeft = { controller.cycleClickGuiScale() }))
+            }
+            y += scaleRowH
 
-        // 6. Reset Layout
-        val resetRowH = density.settingRowHeight
-        val resetRect = UiRect(x + 2, y, w - 2, resetRowH)
-        val resetClip = intersectRect(resetRect, clipRect)
-        val resetHov = interactive && resetClip != null && resetClip.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (resetHov) canvas.fillRect(resetRect.x, resetRect.y, resetRect.w, resetRect.h, 0x16FFFFFF)
-        UiDrawPrimitives.drawTextTruncated(
-            canvas,
-            "Reset Layout",
-            (x + padX).toFloat(),
-            y + (resetRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f,
-            w - padX * 2,
-            if (resetHov) tokens.accentColor else 0xFF7D8596.toInt(),
-            density.metaTextScale,
-        )
-        if (interactive && resetClip != null) {
-            clickRegions.add(ClickRegion(resetClip, onLeft = { controller.resetLayout(lastViewportW, lastViewportH) }))
-        }
-        y += resetRowH
+            // 6. Reset Layout
+            val resetRowH = density.settingRowHeight
+            val resetRect = UiRect(x + 2, y, w - 2, resetRowH)
+            val resetClip = intersectRect(resetRect, clipRect)
+            val resetHov = interactive && resetClip != null && resetClip.contains(mouseX.toDouble(), mouseY.toDouble())
+            if (resetHov) canvas.fillRect(resetRect.x, resetRect.y, resetRect.w, resetRect.h, 0x16FFFFFF)
+            UiDrawPrimitives.drawTextTruncated(
+                canvas,
+                "Reset Layout",
+                (x + padX).toFloat(),
+                y + (resetRowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f,
+                w - padX * 2,
+                if (resetHov) tokens.accentColor else 0xFF7D8596.toInt(),
+                density.metaTextScale,
+            )
+            if (interactive && resetClip != null) {
+                clickRegions.add(ClickRegion(resetClip, onLeft = { controller.resetLayout(lastViewportW, lastViewportH) }))
+            }
+            y += resetRowH
         }
 
         // Render module-provided General features beneath ClickGUI
@@ -1113,21 +1419,244 @@ class ClickGuiRenderer(
         val clipped = intersectRect(trackRect, clipRect)
         val hov = interactive && clipped != null && clipped.contains(mouseX.toDouble(), mouseY.toDouble())
 
-        canvas.fillRect(sx, sy, sw, sh, if (hov) 0xFF1E222E.toInt() else 0xFF161922.toInt())
+        UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), sy.toFloat(), sw.toFloat(), sh.toFloat(), density.controlRadius, if (hov) 0xFF1F2432.toInt() else 0xFF161A24.toInt())
         val fillW = (sw * norm.coerceIn(0.0, 1.0)).roundToInt().coerceIn(0, sw)
         if (fillW > 0) {
-            canvas.fillRect(sx, sy, fillW, sh, tokens.sliderFillColor)
-            canvas.fillRect(sx, sy + sh - 1, fillW, 1, tokens.accentColor)
+            UiDrawPrimitives.fillRoundedRect(canvas, sx.toFloat(), sy.toFloat(), fillW.toFloat(), sh.toFloat(), density.controlRadius, tokens.sliderFillColor)
+            canvas.fillRect(sx + 1, sy + sh - 2, (fillW - 1).coerceAtLeast(1), 2, tokens.accentColor)
         }
+        UiDrawPrimitives.strokeRoundedRect(canvas, sx.toFloat(), sy.toFloat(), sw.toFloat(), sh.toFloat(), density.controlRadius, if (hov) 0xFF343C50.toInt() else 0xFF232836.toInt())
         val valW = canvas.measureText(valueText, density.metaTextScale)
         val textY = sy + (sh - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-        UiDrawPrimitives.drawTextTruncated(canvas, label, (sx + 4).toFloat(), textY, sw - valW - 10, 0xFFD5DBE6.toInt(), density.metaTextScale)
-        canvas.drawText(valueText, (sx + sw - 4 - valW).toFloat(), textY, 0xFFF2F5FA.toInt(), density.metaTextScale)
+        UiDrawPrimitives.drawTextTruncated(canvas, label, (sx + 5).toFloat(), textY, (sw - valW - 12).coerceAtLeast(24), 0xFFD5DBE6.toInt(), density.metaTextScale)
+        canvas.drawText(valueText, (sx + sw - 5 - valW).toFloat(), textY, 0xFFF4F7FC.toInt(), density.metaTextScale)
 
         if (interactive && clipped != null) {
             clickRegions.add(ClickRegion(clipped, onLeft = { onStartDrag(sx, sw) }))
         }
         return y + rowH
+    }
+
+    // -------------------------------------------------------------------------
+    // Floating Dropdown Popover
+    // -------------------------------------------------------------------------
+
+    private fun renderDropdownPopover(
+        canvas: UiCanvas,
+        popover: DropdownPopoverState,
+        tokens: UiThemeTokens,
+        density: UiDensityProfile,
+        viewportWidth: Int,
+        dockTopY: Int,
+        mouseX: Int,
+        mouseY: Int,
+        interactive: Boolean,
+    ) {
+        val current = controller.runtime.getFeatureConfig(popover.moduleId, popover.featureId)
+            ?.getString(popover.field.key, popover.field.defaultValue) ?: popover.field.defaultValue
+        val rowH = density.settingRowHeight + 1
+        val w = popover.width.coerceIn(112, (viewportWidth - 16).coerceAtLeast(112))
+        val h = (8 + popover.field.options.size * rowH).coerceAtMost((dockTopY - 16).coerceAtLeast(44))
+        val x = popover.anchorX.coerceIn(8, (viewportWidth - w - 8).coerceAtLeast(8))
+        val y = popover.anchorY.coerceIn(8, (dockTopY - h - 8).coerceAtLeast(8))
+        val popRect = UiRect(x, y, w, h)
+
+        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, offsetY = 4f, spread = 4f, maxAlpha = 0x6A)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, 0xF8131722.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, 0xFF333C52.toInt())
+
+        if (interactive) {
+            clickRegions.add(ClickRegion(popRect))
+        }
+
+        var ry = y + 4
+        for (opt in popover.field.options) {
+            if (ry + rowH > y + h - 2) break
+            val optRect = UiRect(x + 4, ry, w - 8, rowH - 1)
+            val active = opt == current
+            val hov = interactive && optRect.contains(mouseX.toDouble(), mouseY.toDouble())
+            when {
+                active -> UiDrawPrimitives.fillRoundedRect(canvas, optRect.x.toFloat(), optRect.y.toFloat(), optRect.w.toFloat(), optRect.h.toFloat(), 3f, tokens.activeRowBackground)
+                hov -> UiDrawPrimitives.fillRoundedRect(canvas, optRect.x.toFloat(), optRect.y.toFloat(), optRect.w.toFloat(), optRect.h.toFloat(), 3f, 0x1AFFFFFF)
+            }
+            if (active) {
+                canvas.fillRect(optRect.x, optRect.y + 2, 2, (optRect.h - 4).coerceAtLeast(2), tokens.accentColor)
+            }
+            val ty = optRect.y + (optRect.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+            UiDrawPrimitives.drawTextTruncated(
+                canvas,
+                opt,
+                (optRect.x + 7).toFloat(),
+                ty,
+                optRect.w - 16,
+                if (active) 0xFFF4F7FC.toInt() else 0xFFC0C9DA.toInt(),
+                density.metaTextScale,
+            )
+            if (interactive) {
+                val captured = opt
+                clickRegions.add(ClickRegion(optRect, onLeft = { controller.selectDropdownOption(captured) }))
+            }
+            ry += rowH
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Floating HSV + Alpha + Hex Color Picker Popover
+    // -------------------------------------------------------------------------
+
+    private fun renderColorPickerPopover(
+        canvas: UiCanvas,
+        picker: ColorPickerPopoverState,
+        tokens: UiThemeTokens,
+        density: UiDensityProfile,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        dockTopY: Int,
+        mouseX: Int,
+        mouseY: Int,
+        interactive: Boolean,
+    ) {
+        val layout = picker.computeLayout(viewportWidth, viewportHeight, dockTopY)
+        val r = layout.popoverRect
+        val curArgb = picker.currentArgb()
+
+        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, offsetY = 5f, spread = 5f, maxAlpha = 0x72)
+        UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, 0xF8121621.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, 0xFF333C52.toInt())
+
+        if (interactive) {
+            clickRegions.add(ClickRegion(r, onLeft = { picker.hexFocused = false }))
+        }
+
+        // Header: live swatch + label + close button
+        UiDrawPrimitives.fillRoundedRect(canvas, (r.x + 8).toFloat(), (r.y + 6).toFloat(), 11f, 11f, 2.5f, curArgb)
+        UiDrawPrimitives.strokeRoundedRect(canvas, (r.x + 8).toFloat(), (r.y + 6).toFloat(), 11f, 11f, 2.5f, 0xFF47526A.toInt())
+        val hdrTextY = r.y + 6 + (11 - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+        UiDrawPrimitives.drawTextTruncated(canvas, picker.label, (r.x + 24).toFloat(), hdrTextY, r.w - 44, 0xFFF4F7FC.toInt(), density.metaTextScale, shadow = true)
+        val closeRect = UiRect(r.right - 18, r.y + 4, 14, 14)
+        val closeHov = interactive && closeRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        UiDrawPrimitives.drawCloseIcon(canvas, closeRect.centerX.toFloat(), closeRect.centerY.toFloat(), 2.5f, if (closeHov) 0xFFFFFFFF.toInt() else 0xFF7D879B.toInt())
+        if (interactive) {
+            clickRegions.add(ClickRegion(closeRect, onLeft = { controller.closeColorPicker() }))
+        }
+
+        // 1. 2D Saturation/Value Canvas (batched 16x10 gradient columns for smooth HSV visual at low quad count)
+        val sv = layout.svBoxRect
+        val cols = 16
+        for (i in 0 until cols) {
+            val sx0 = sv.x + (sv.w * i) / cols
+            val sx1 = sv.x + (sv.w * (i + 1)) / cols
+            val sat = (i + 0.5f) / cols.toFloat()
+            val topCol = ColorMath.hsvaToArgb(picker.hue, sat, 1f, 255)
+            val botCol = 0xFF000000.toInt()
+            canvas.fillGradient(sx0, sv.y, (sx1 - sx0).coerceAtLeast(1), sv.h, topCol, botCol)
+        }
+        UiDrawPrimitives.strokeRoundedRect(canvas, sv.x.toFloat(), sv.y.toFloat(), sv.w.toFloat(), sv.h.toFloat(), 1f, 0xFF2F374A.toInt())
+
+        // SV crosshair cursor
+        val curSvX = sv.x + (picker.saturation * sv.w).roundToInt().coerceIn(0, sv.w)
+        val curSvY = sv.y + ((1f - picker.value) * sv.h).roundToInt().coerceIn(0, sv.h)
+        UiDrawPrimitives.fillCircle(canvas, curSvX.toFloat(), curSvY.toFloat(), 3.6f, 0xFFFFFFFF.toInt())
+        UiDrawPrimitives.fillCircle(canvas, curSvX.toFloat(), curSvY.toFloat(), 2.2f, curArgb or 0xFF000000.toInt())
+        if (interactive) {
+            clickRegions.add(
+                ClickRegion(sv, onLeft = {
+                    controller.beginColorPickerDrag(ColorPickerDragChannel.SV_BOX, sv, lastMouseX.toDouble(), lastMouseY.toDouble())
+                })
+            )
+        }
+
+        // 2. Hue Rainbow Strip (24 crisp horizontal segments)
+        val hue = layout.hueBarRect
+        val hueSegs = 24
+        for (i in 0 until hueSegs) {
+            val hx0 = hue.x + (hue.w * i) / hueSegs
+            val hx1 = hue.x + (hue.w * (i + 1)) / hueSegs
+            val hCol = ColorMath.hsvaToArgb((i.toFloat() / hueSegs.toFloat()) * 360f, 1f, 1f, 255)
+            canvas.fillRect(hx0, hue.y, (hx1 - hx0).coerceAtLeast(1), hue.h, hCol)
+        }
+        UiDrawPrimitives.strokeRoundedRect(canvas, hue.x.toFloat(), hue.y.toFloat(), hue.w.toFloat(), hue.h.toFloat(), 1f, 0xFF2F374A.toInt())
+        val hueKnobX = hue.x + ((picker.hue / 360f) * hue.w).roundToInt().coerceIn(1, hue.w - 2)
+        canvas.fillRect(hueKnobX - 1, hue.y - 1, 3, hue.h + 2, 0xFFFFFFFF.toInt())
+        if (interactive) {
+            clickRegions.add(
+                ClickRegion(hue, onLeft = {
+                    controller.beginColorPickerDrag(ColorPickerDragChannel.HUE_BAR, hue, lastMouseX.toDouble(), lastMouseY.toDouble())
+                })
+            )
+        }
+
+        // 3. Optional Alpha Strip
+        layout.alphaBarRect?.let { alphaR ->
+            val rgbOpaque = curArgb and 0x00FFFFFF
+            val segs = 12
+            for (i in 0 until segs) {
+                val ax0 = alphaR.x + (alphaR.w * i) / segs
+                val ax1 = alphaR.x + (alphaR.w * (i + 1)) / segs
+                val checker = if (i % 2 == 0) 0xFF3A4152.toInt() else 0xFF222734.toInt()
+                canvas.fillRect(ax0, alphaR.y, (ax1 - ax0).coerceAtLeast(1), alphaR.h, checker)
+                val aVal = ((i + 0.5f) / segs.toFloat() * 255f).roundToInt().coerceIn(0, 255)
+                canvas.fillRect(ax0, alphaR.y, (ax1 - ax0).coerceAtLeast(1), alphaR.h, (aVal shl 24) or rgbOpaque)
+            }
+            UiDrawPrimitives.strokeRoundedRect(canvas, alphaR.x.toFloat(), alphaR.y.toFloat(), alphaR.w.toFloat(), alphaR.h.toFloat(), 1f, 0xFF2F374A.toInt())
+            val alphaKnobX = alphaR.x + ((picker.alpha / 255f) * alphaR.w).roundToInt().coerceIn(1, alphaR.w - 2)
+            canvas.fillRect(alphaKnobX - 1, alphaR.y - 1, 3, alphaR.h + 2, 0xFFFFFFFF.toInt())
+            if (interactive) {
+                clickRegions.add(
+                    ClickRegion(alphaR, onLeft = {
+                        controller.beginColorPickerDrag(ColorPickerDragChannel.ALPHA_BAR, alphaR, lastMouseX.toDouble(), lastMouseY.toDouble())
+                    })
+                )
+            }
+        }
+
+        // 4. Hex Input + Copy + Reset
+        val hb = layout.hexBoxRect
+        UiDrawPrimitives.fillRoundedRect(canvas, hb.x.toFloat(), hb.y.toFloat(), hb.w.toFloat(), hb.h.toFloat(), 2.5f, 0xFF0C0F18.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, hb.x.toFloat(), hb.y.toFloat(), hb.w.toFloat(), hb.h.toFloat(), 2.5f, if (picker.hexFocused) tokens.accentColor else 0xFF2B3244.toInt())
+        val caret = if (picker.hexFocused && (cursorBlinkFrame / 20L) % 2L == 0L) "|" else ""
+        val hexTy = hb.y + (hb.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+        UiDrawPrimitives.drawTextTruncated(canvas, "${picker.hexBuffer}$caret", (hb.x + 5).toFloat(), hexTy, hb.w - 8, 0xFFF4F7FC.toInt(), density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(ClickRegion(hb, onLeft = { picker.hexFocused = true }))
+        }
+
+        val cp = layout.copyBtnRect
+        val cpHov = interactive && cp.contains(mouseX.toDouble(), mouseY.toDouble())
+        UiDrawPrimitives.fillRoundedRect(canvas, cp.x.toFloat(), cp.y.toFloat(), cp.w.toFloat(), cp.h.toFloat(), 2.5f, if (cpHov) 0xFF242D42.toInt() else 0xFF191F2E.toInt())
+        val cpW = canvas.measureText("Copy", density.metaTextScale)
+        canvas.drawText("Copy", (cp.centerX - cpW / 2).toFloat(), hexTy, if (cpHov) tokens.accentColor else 0xFFC5CEE0.toInt(), density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(ClickRegion(cp, onLeft = { onCopyText(ColorMath.formatHex(curArgb, picker.allowAlpha)) }))
+        }
+
+        val rs = layout.resetBtnRect
+        val rsHov = interactive && rs.contains(mouseX.toDouble(), mouseY.toDouble())
+        UiDrawPrimitives.fillRoundedRect(canvas, rs.x.toFloat(), rs.y.toFloat(), rs.w.toFloat(), rs.h.toFloat(), 2.5f, if (rsHov) 0xFF242D42.toInt() else 0xFF191F2E.toInt())
+        val rsW = canvas.measureText("Reset", density.metaTextScale)
+        canvas.drawText("Reset", (rs.centerX - rsW / 2).toFloat(), hexTy, if (rsHov) 0xFFFFFFFF.toInt() else 0xFF9AA5BA.toInt(), density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(ClickRegion(rs, onLeft = { controller.resetColorPickerToDefault() }))
+        }
+
+        // 5. Quick Preset Swatches
+        for ((swRect, swArgb) in layout.swatchRects) {
+            val selected = (curArgb and 0x00FFFFFF) == (swArgb and 0x00FFFFFF)
+            UiDrawPrimitives.fillRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 2.5f, swArgb)
+            if (selected) {
+                UiDrawPrimitives.strokeRoundedRect(canvas, (swRect.x - 1).toFloat(), (swRect.y - 1).toFloat(), (swRect.w + 2).toFloat(), (swRect.h + 2).toFloat(), 3f, 0xFFFFFFFF.toInt())
+            }
+            if (interactive) {
+                val captured = swArgb
+                clickRegions.add(
+                    ClickRegion(swRect, onLeft = {
+                        val withCurAlpha = if (picker.allowAlpha) ((picker.alpha and 0xFF) shl 24) or (captured and 0x00FFFFFF) else captured
+                        picker.setFromArgb(withCurAlpha)
+                        controller.applyColorPickerArgb(withCurAlpha)
+                    })
+                )
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1152,9 +1681,9 @@ class ClickGuiRenderer(
         val y = popover.anchorY.coerceIn(8, (dockTopY - h - 8).coerceAtLeast(8))
         val popRect = UiRect(x, y, w, h)
 
-        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 2f)
-        canvas.fillRect(x, y, w, h, 0xF5161922.toInt())
-        UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 2f, 0xFF3A4358.toInt())
+        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, offsetY = 4f, spread = 4f, maxAlpha = 0x6A)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, 0xF8131722.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 5f, 0xFF333C52.toInt())
 
         if (interactive) {
             clickRegions.add(ClickRegion(popRect))
@@ -1165,8 +1694,11 @@ class ClickGuiRenderer(
             val optRect = UiRect(x + 4, ry, w - 8, rowH - 2)
             val hov = interactive && optRect.contains(mouseX.toDouble(), mouseY.toDouble())
             when {
-                opt.active -> canvas.fillRect(optRect.x, optRect.y, optRect.w, optRect.h, 0xFF21293A.toInt())
-                hov -> canvas.fillRect(optRect.x, optRect.y, optRect.w, optRect.h, 0xFF1C2230.toInt())
+                opt.active -> UiDrawPrimitives.fillRoundedRect(canvas, optRect.x.toFloat(), optRect.y.toFloat(), optRect.w.toFloat(), optRect.h.toFloat(), 3f, tokens.activeRowBackground)
+                hov -> UiDrawPrimitives.fillRoundedRect(canvas, optRect.x.toFloat(), optRect.y.toFloat(), optRect.w.toFloat(), optRect.h.toFloat(), 3f, 0x1AFFFFFF)
+            }
+            if (opt.verifiedOidc) {
+                UiDrawPrimitives.fillCircle(canvas, optRect.x + 7f, optRect.centerY.toFloat(), 2.1f, tokens.semanticVerifiedGreen)
             }
             val right = when {
                 opt.active -> "active"
@@ -1175,13 +1707,14 @@ class ClickGuiRenderer(
             }
             val rw = canvas.measureText(right, density.metaTextScale)
             val textY = optRect.y + (optRect.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+            val nameOffset = if (opt.verifiedOidc) 14 else 6
             UiDrawPrimitives.drawTextTruncated(
                 canvas,
                 opt.displayName,
-                (optRect.x + 6).toFloat(),
+                (optRect.x + nameOffset).toFloat(),
                 textY,
-                optRect.w - rw - 16,
-                if (opt.active) 0xFFF2F5FA.toInt() else 0xFFC7CEDB.toInt(),
+                optRect.w - rw - nameOffset - 10,
+                if (opt.active) 0xFFF4F7FC.toInt() else 0xFFC7CEDB.toInt(),
                 density.metaTextScale,
             )
             canvas.drawText(right, (optRect.right - 6 - rw).toFloat(), textY, if (opt.active || !opt.installed) tokens.accentColor else 0xFF676F80.toInt(), density.metaTextScale)
@@ -1522,7 +2055,7 @@ class ClickGuiRenderer(
     }
 
     // -------------------------------------------------------------------------
-    // Minimal Bottom Search & Utility Bar (Odin/Noamm clean style)
+    // Strata-Branded Bottom Command & Search Dock
     // -------------------------------------------------------------------------
 
     private fun renderBottomDock(
@@ -1538,60 +2071,97 @@ class ClickGuiRenderer(
         val dy = dockRect.y
         val dockW = dockRect.w
         val dockH = dockRect.h
+        val dockR = (density.panelRadius + 1f).coerceAtMost(7f)
 
-        canvas.fillRect(dx, dy, dockW, dockH, 0xEC111318.toInt())
+        UiDrawPrimitives.drawSoftShadow(canvas, dx.toFloat(), dy.toFloat(), dockW.toFloat(), dockH.toFloat(), dockR, offsetY = 4f, spread = 4f, maxAlpha = 0x5E)
+        UiDrawPrimitives.fillRoundedRect(canvas, dx.toFloat(), dy.toFloat(), dockW.toFloat(), dockH.toFloat(), dockR, 0xF210141D.toInt())
         UiDrawPrimitives.strokeRoundedRect(
             canvas,
             dx.toFloat(),
             dy.toFloat(),
             dockW.toFloat(),
             dockH.toFloat(),
-            2f,
-            if (searchFocused) tokens.accentColor else 0xFF252832.toInt(),
+            dockR,
+            if (searchFocused) tokens.accentColor else tokens.panelBorder,
         )
 
         val scale = density.metaTextScale
         val textY = dy + (dockH - canvas.lineHeight(scale)) / 2f + 0.5f
 
-        val devW = 30
-        val profLabel = controller.runtime.activeProfileName
-        val profW = (canvas.measureText(profLabel, scale) + 12).coerceIn(30, 56)
-        val hudW = 32
-        val modsW = 48
+        // Strata 3-layer isometric emblem on left of dock
+        val emblemSize = (dockH - 10).coerceIn(12, 18).toFloat()
+        UiDrawPrimitives.drawStrataEmblem(canvas, (dx + 8).toFloat(), dy + (dockH - emblemSize) / 2f, emblemSize)
+        val afterEmblemX = dx + 12 + emblemSize.roundToInt()
+        UiDrawPrimitives.drawVerticalDivider(canvas, afterEmblemX, dy + 6, dockH - 12, 0xFF232838.toInt())
 
-        val devX = dx + dockW - devW
+        val devW = 34
+        val profLabel = controller.runtime.activeProfileName
+        val profW = (canvas.measureText(profLabel, scale) + 14).coerceIn(32, 62)
+        val hudW = 34
+        val modsW = 52
+
+        val devX = dx + dockW - devW - 3
         val profX = devX - profW
         val hudX = profX - hudW
         val modsX = hudX - modsW
-        val searchEndX = modsX - 2
+        val searchEndX = modsX - 3
 
-        // Clean Search... field (matches Odin/Noamm bottom search bar)
-        val searchRect = UiRect(dx + 2, dy + 2, (searchEndX - dx - 4).coerceAtLeast(48), dockH - 4)
+        // Search input with vector magnifying glass, live match count pill, and clear button
+        val searchStartX = afterEmblemX + 6
+        UiDrawPrimitives.drawSearchIcon(canvas, (searchStartX + 4).toFloat(), dy + dockH / 2f, if (searchFocused) tokens.accentColor else 0xFF6B7489.toInt())
+
+        val hasQuery = controller.searchQuery.isNotEmpty()
+        var rightSearchLimit = searchEndX - 4
+        if (hasQuery) {
+            val clearRect = UiRect(rightSearchLimit - 12, dy + 4, 12, dockH - 8)
+            val clearHov = interactive && clearRect.contains(mouseX.toDouble(), mouseY.toDouble())
+            UiDrawPrimitives.drawCloseIcon(canvas, clearRect.centerX.toFloat(), clearRect.centerY.toFloat(), 2.2f, if (clearHov) 0xFFFFFFFF.toInt() else 0xFF7D879B.toInt())
+            if (interactive) {
+                clickRegions.add(ClickRegion(clearRect, onLeft = { controller.searchQuery = "" }))
+            }
+            rightSearchLimit -= 14
+
+            val matchCount = controller.totalSearchMatchCount()
+            val badge = "$matchCount"
+            val bw = canvas.measureText(badge, scale) + 8
+            val bx = rightSearchLimit - bw
+            val by = dy + (dockH - 13) / 2
+            if (bx > searchStartX + 44) {
+                UiDrawPrimitives.fillRoundedRect(canvas, bx.toFloat(), by.toFloat(), bw.toFloat(), 13f, 3f, if (matchCount > 0) UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.24) else 0x28F85149)
+                canvas.drawText(badge, (bx + 4).toFloat(), by + (13 - canvas.lineHeight(scale)) / 2f + 0.5f, if (matchCount > 0) tokens.accentColor else tokens.semanticCrashRed, scale)
+                rightSearchLimit = bx - 4
+            }
+        }
+
+        val searchRect = UiRect(searchStartX, dy + 2, (rightSearchLimit - searchStartX).coerceAtLeast(36), dockH - 4)
         val caret = if (searchFocused && (cursorBlinkFrame / 20L) % 2L == 0L) "|" else ""
-        val searchText = if (controller.searchQuery.isEmpty() && !searchFocused) "Search Strata..." else "${controller.searchQuery}$caret"
-        val searchColor = if (controller.searchQuery.isEmpty() && !searchFocused) 0xFF6B7280.toInt() else 0xFFF2F5FA.toInt()
-        UiDrawPrimitives.drawTextTruncated(canvas, searchText, (dx + 10).toFloat(), textY, searchRect.w - 14, searchColor, scale)
+        val searchText = if (!hasQuery && !searchFocused) "Search Strata..." else "${controller.searchQuery}$caret"
+        val searchColor = if (!hasQuery && !searchFocused) 0xFF6B7489.toInt() else 0xFFF4F7FC.toInt()
+        UiDrawPrimitives.drawTextTruncated(canvas, searchText, (searchStartX + 13).toFloat(), textY, (searchRect.w - 14).coerceAtLeast(24), searchColor, scale)
         if (interactive) {
             clickRegions.add(ClickRegion(searchRect, onLeft = { searchFocused = true }))
         }
 
-        val divY = dy + 5
-        val divH = dockH - 10
-        UiDrawPrimitives.drawVerticalDivider(canvas, modsX, divY, divH, 0xFF232732.toInt())
-        UiDrawPrimitives.drawVerticalDivider(canvas, hudX, divY, divH, 0xFF232732.toInt())
-        UiDrawPrimitives.drawVerticalDivider(canvas, profX, divY, divH, 0xFF232732.toInt())
-        UiDrawPrimitives.drawVerticalDivider(canvas, devX, divY, divH, 0xFF232732.toInt())
+        val divY = dy + 6
+        val divH = dockH - 12
+        UiDrawPrimitives.drawVerticalDivider(canvas, modsX, divY, divH, 0xFF232838.toInt())
+        UiDrawPrimitives.drawVerticalDivider(canvas, hudX, divY, divH, 0xFF232838.toInt())
+        UiDrawPrimitives.drawVerticalDivider(canvas, profX, divY, divH, 0xFF232838.toInt())
+        UiDrawPrimitives.drawVerticalDivider(canvas, devX, divY, divH, 0xFF232838.toInt())
 
         // Modules
-        val modsRect = UiRect(modsX + 2, dy + 2, modsW - 4, dockH - 4)
+        val modsRect = UiRect(modsX + 2, dy + 3, modsW - 4, dockH - 6)
         val modsHov = interactive && modsRect.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (controller.modulesOverlayOpen || modsHov) canvas.fillRect(modsRect.x, modsRect.y, modsRect.w, modsRect.h, if (controller.modulesOverlayOpen) 0xFF1C2434.toInt() else 0x16FFFFFF)
+        if (controller.modulesOverlayOpen || modsHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, modsRect.x.toFloat(), modsRect.y.toFloat(), modsRect.w.toFloat(), modsRect.h.toFloat(), 3.5f, if (controller.modulesOverlayOpen) tokens.activeRowBackground else 0x18FFFFFF)
+        }
         val mTw = canvas.measureText("Modules", scale)
-        canvas.drawText("Modules", (modsRect.centerX - mTw / 2).toFloat(), textY, if (controller.modulesOverlayOpen) tokens.accentColor else 0xFFB8C0CE.toInt(), scale)
+        canvas.drawText("Modules", (modsRect.centerX - mTw / 2).toFloat(), textY, if (controller.modulesOverlayOpen) tokens.accentColor else 0xFFB8C2D4.toInt(), scale)
         if (interactive) {
             clickRegions.add(
                 ClickRegion(modsRect, onLeft = {
-                    controller.providerPopover = null
+                    controller.closePopovers()
+                    controller.devConsoleOpen = false
                     controller.modulesOverlayOpen = !controller.modulesOverlayOpen
                     if (!controller.modulesOverlayOpen) modulesController.searchFocused = false
                 })

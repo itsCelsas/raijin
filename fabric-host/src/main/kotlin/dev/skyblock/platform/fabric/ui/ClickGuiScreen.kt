@@ -26,6 +26,7 @@ class ClickGuiScreen(
     private val onInstallRelease: (RegistryRelease, String?) -> Unit,
     private val onPlaySound: (String) -> Unit = { id -> SkyblockPlatformMod.versionAdapter.playSound(id, 0.8f, 1.0f) },
     private val onReadClipboard: () -> String? = { SkyblockPlatformMod.versionAdapter.readClipboard() },
+    private val onWriteClipboard: (String) -> Unit = { text -> SkyblockPlatformMod.versionAdapter.writeClipboard(text) },
     private val onToggleDevOverlay: (Boolean) -> Unit = { visible -> SkyblockPlatformMod.devOverlayController.visible = visible },
 ) : Screen(Component.literal(StrataBrand.CLICKGUI_TITLE)) {
 
@@ -38,6 +39,7 @@ class ClickGuiScreen(
         onInstallRelease = onInstallRelease,
         onPlaySound = onPlaySound,
         onToggleDevOverlay = onToggleDevOverlay,
+        onCopyText = onWriteClipboard,
     )
 
     private var textInputRegistered: Boolean = false
@@ -147,7 +149,43 @@ class ClickGuiScreen(
             return handled
         }
 
-        // 2. Inline TextField / StringList draft editing
+        // 1b. Color Picker Hex editing
+        controller.colorPickerPopover?.let { picker ->
+            if (picker.hexFocused) {
+                return when (key) {
+                    InputConstants.KEY_ESCAPE -> {
+                        picker.hexFocused = false
+                        true
+                    }
+                    InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
+                        picker.hexFocused = false
+                        true
+                    }
+                    InputConstants.KEY_BACKSPACE -> {
+                        if (ctrlDown) {
+                            picker.hexBuffer = "#"
+                        } else {
+                            controller.backspaceColorPickerHex()
+                        }
+                        true
+                    }
+                    InputConstants.KEY_V -> {
+                        if (ctrlDown) {
+                            onReadClipboard()?.let { clip ->
+                                picker.hexBuffer = ""
+                                controller.appendColorPickerHexChar(clip)
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        // 2. Inline TextField / StringList / Numeric Slider editing
         if (controller.activeTextEdit != null) {
             return when (key) {
                 InputConstants.KEY_ESCAPE -> {
@@ -213,8 +251,20 @@ class ClickGuiScreen(
                 modalController.dismiss()
                 return true
             }
+            if (controller.colorPickerPopover != null) {
+                controller.closeColorPicker()
+                return true
+            }
+            if (controller.dropdownPopover != null) {
+                controller.dropdownPopover = null
+                return true
+            }
             if (controller.providerPopover != null) {
                 controller.providerPopover = null
+                return true
+            }
+            if (controller.devConsoleOpen) {
+                controller.devConsoleOpen = false
                 return true
             }
             if (controller.modulesOverlayOpen) {
@@ -248,6 +298,7 @@ class ClickGuiScreen(
                     return true
                 }
                 InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
+                    controller.expandFirstSearchMatch()
                     renderer.searchFocused = false
                     return true
                 }
@@ -271,6 +322,9 @@ class ClickGuiScreen(
         if (ch.isEmpty() || ch[0].isISOControl()) return super.charTyped(event)
 
         if (controller.capturingKeybind != null) return true
+        if (controller.colorPickerPopover?.hexFocused == true) {
+            return controller.appendColorPickerHexChar(ch)
+        }
         if (controller.activeTextEdit != null) {
             return controller.appendTextEditChar(ch)
         }

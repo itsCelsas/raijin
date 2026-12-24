@@ -1,0 +1,297 @@
+package dev.skyblock.platform.fabric.ui
+
+import dev.skyblock.platform.sdk.ColorField
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class HsvaColor(
+    val hue: Float,        // 0f..360f
+    val saturation: Float, // 0f..1f
+    val value: Float,      // 0f..1f
+    val alpha: Int,        // 0..255
+)
+
+object ColorMath {
+
+    fun argbToHsva(argb: Int): HsvaColor {
+        val a = (argb ushr 24) and 0xFF
+        val r = ((argb shr 16) and 0xFF) / 255f
+        val g = ((argb shr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+
+        val cMax = max(r, max(g, b))
+        val cMin = min(r, min(g, b))
+        val delta = cMax - cMin
+
+        val hue = when {
+            delta <= 1e-6f -> 0f
+            cMax == r -> 60f * (((g - b) / delta) % 6f)
+            cMax == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+
+        val sat = if (cMax <= 1e-6f) 0f else delta / cMax
+        return HsvaColor(hue, sat.coerceIn(0f, 1f), cMax.coerceIn(0f, 1f), a)
+    }
+
+    fun hsvaToArgb(hue: Float, saturation: Float, value: Float, alpha: Int = 255): Int {
+        val h = ((hue % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+        val a = alpha.coerceIn(0, 255)
+
+        val c = v * s
+        val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
+        val m = v - c
+        val (rf, gf, bf) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((rf + m) * 255f).roundToInt().coerceIn(0, 255)
+        val g = ((gf + m) * 255f).roundToInt().coerceIn(0, 255)
+        val b = ((bf + m) * 255f).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    fun formatHex(argb: Int, includeAlpha: Boolean): String = if (includeAlpha) {
+        String.format("#%08X", argb)
+    } else {
+        String.format("#%06X", argb and 0x00FFFFFF)
+    }
+
+    fun parseHex(raw: String, allowAlpha: Boolean, fallbackAlpha: Int = 255): Int? {
+        val clean = raw.trim().removePrefix("#").uppercase()
+        if (clean.isEmpty() || !clean.all { it in '0'..'9' || it in 'A'..'F' }) return null
+        return when (clean.length) {
+            3 -> {
+                val r = clean[0].digitToInt(16) * 17
+                val g = clean[1].digitToInt(16) * 17
+                val b = clean[2].digitToInt(16) * 17
+                ((fallbackAlpha and 0xFF) shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            6 -> {
+                val rgb = clean.toIntOrNull(16) ?: return null
+                ((fallbackAlpha and 0xFF) shl 24) or (rgb and 0x00FFFFFF)
+            }
+            8 -> {
+                val argb = clean.toLongOrNull(16)?.toInt() ?: return null
+                if (allowAlpha) argb else (0xFF000000.toInt() or (argb and 0x00FFFFFF))
+            }
+            else -> null
+        }
+    }
+}
+
+sealed interface ColorPickerTarget {
+    data class FeatureColor(
+        val moduleId: String,
+        val featureId: String,
+        val field: ColorField,
+    ) : ColorPickerTarget
+
+    data object ThemeAccent : ColorPickerTarget
+}
+
+enum class ColorPickerDragChannel {
+    SV_BOX,
+    HUE_BAR,
+    ALPHA_BAR,
+}
+
+data class ColorPickerLayout(
+    val popoverRect: UiRect,
+    val svBoxRect: UiRect,
+    val hueBarRect: UiRect,
+    val alphaBarRect: UiRect?,
+    val hexBoxRect: UiRect,
+    val copyBtnRect: UiRect,
+    val resetBtnRect: UiRect,
+    val swatchRects: List<Pair<UiRect, Int>>,
+)
+
+class ColorPickerPopoverState(
+    val target: ColorPickerTarget,
+    val label: String,
+    val allowAlpha: Boolean,
+    val defaultArgb: Int,
+    var anchorX: Int,
+    var anchorY: Int,
+    var hue: Float,
+    var saturation: Float,
+    var value: Float,
+    var alpha: Int,
+    var hexBuffer: String,
+    var hexFocused: Boolean = false,
+    var activeChannel: ColorPickerDragChannel? = null,
+) {
+    fun currentArgb(): Int = ColorMath.hsvaToArgb(hue, saturation, value, if (allowAlpha) alpha else 255)
+
+    fun setFromArgb(argb: Int) {
+        val h = ColorMath.argbToHsva(argb)
+        if (h.saturation > 0.001f) hue = h.hue
+        saturation = h.saturation
+        value = h.value
+        alpha = if (allowAlpha) h.alpha else 255
+        hexBuffer = ColorMath.formatHex(currentArgb(), allowAlpha)
+    }
+
+    fun applySvDrag(mouseX: Double, mouseY: Double, svRect: UiRect): Int {
+        saturation = ((mouseX - svRect.x) / svRect.w.coerceAtLeast(1).toDouble()).toFloat().coerceIn(0f, 1f)
+        value = (1.0 - (mouseY - svRect.y) / svRect.h.coerceAtLeast(1).toDouble()).toFloat().coerceIn(0f, 1f)
+        val argb = currentArgb()
+        hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        return argb
+    }
+
+    fun applyHueDrag(mouseX: Double, hueRect: UiRect): Int {
+        val norm = ((mouseX - hueRect.x) / hueRect.w.coerceAtLeast(1).toDouble()).toFloat().coerceIn(0f, 0.999f)
+        hue = norm * 360f
+        val argb = currentArgb()
+        hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        return argb
+    }
+
+    fun applyAlphaDrag(mouseX: Double, alphaRect: UiRect): Int {
+        val norm = ((mouseX - alphaRect.x) / alphaRect.w.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
+        alpha = (norm * 255.0).roundToInt().coerceIn(0, 255)
+        val argb = currentArgb()
+        hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        return argb
+    }
+
+    fun appendHexChar(ch: String): Int? {
+        val clean = ch.filter { it == '#' || it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.uppercase()
+        if (clean.isEmpty()) return null
+        val maxLen = if (allowAlpha) 9 else 7
+        val remaining = (maxLen - hexBuffer.length).coerceAtLeast(0)
+        if (remaining > 0) {
+            hexBuffer += clean.take(remaining)
+        }
+        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha)?.also { parsed ->
+            val h = ColorMath.argbToHsva(parsed)
+            if (h.saturation > 0.001f) hue = h.hue
+            saturation = h.saturation
+            value = h.value
+            alpha = if (allowAlpha) h.alpha else 255
+        }
+    }
+
+    fun backspaceHex(): Int? {
+        if (hexBuffer.isNotEmpty()) {
+            hexBuffer = hexBuffer.dropLast(1)
+        }
+        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha)?.also { parsed ->
+            val h = ColorMath.argbToHsva(parsed)
+            if (h.saturation > 0.001f) hue = h.hue
+            saturation = h.saturation
+            value = h.value
+            alpha = if (allowAlpha) h.alpha else 255
+        }
+    }
+
+    fun computeLayout(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): ColorPickerLayout {
+        val w = 176
+        val pad = 8
+        val headerH = 20
+        val svH = 84
+        val hueH = 10
+        val alphaH = if (allowAlpha) 10 else 0
+        val alphaGap = if (allowAlpha) 6 else 0
+        val hexRowH = 18
+        val swatchRowH = 14
+        val h = headerH + 6 + svH + 7 + hueH + alphaGap + alphaH + 7 + hexRowH + 6 + swatchRowH + pad
+
+        val maxX = (viewportWidth - w - 8).coerceAtLeast(8)
+        val maxY = (dockTopY - h - 6).coerceAtLeast(8)
+        val x = anchorX.coerceIn(8, maxX)
+        val y = anchorY.coerceIn(8, maxY)
+        val popRect = UiRect(x, y, w, h)
+
+        val innerX = x + pad
+        val innerW = w - pad * 2
+        val svY = y + headerH + 6
+        val svRect = UiRect(innerX, svY, innerW, svH)
+
+        val hueY = svRect.bottom + 7
+        val hueRect = UiRect(innerX, hueY, innerW, hueH)
+
+        val alphaRect = if (allowAlpha) {
+            UiRect(innerX, hueRect.bottom + 6, innerW, alphaH)
+        } else {
+            null
+        }
+
+        val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 7
+        val resetW = 32
+        val copyW = 30
+        val hexW = (innerW - resetW - copyW - 8).coerceAtLeast(52)
+        val hexRect = UiRect(innerX, hexY, hexW, hexRowH)
+        val copyRect = UiRect(hexRect.right + 4, hexY, copyW, hexRowH)
+        val resetRect = UiRect(copyRect.right + 4, hexY, resetW, hexRowH)
+
+        val swY = hexRect.bottom + 6
+        val swSize = 12
+        val swGap = 4
+        val swatches = PRESET_SWATCHES.mapIndexed { idx, rgb ->
+            val sx = innerX + idx * (swSize + swGap)
+            UiRect(sx, swY, swSize, swSize) to (0xFF000000.toInt() or (rgb and 0x00FFFFFF))
+        }.filter { it.first.right <= innerX + innerW + 1 }
+
+        return ColorPickerLayout(
+            popoverRect = popRect,
+            svBoxRect = svRect,
+            hueBarRect = hueRect,
+            alphaBarRect = alphaRect,
+            hexBoxRect = hexRect,
+            copyBtnRect = copyRect,
+            resetBtnRect = resetRect,
+            swatchRects = swatches,
+        )
+    }
+
+    companion object {
+        val PRESET_SWATCHES: List<Int> = listOf(
+            0x5B9CF6, // Strata Blue
+            0xA371F7, // Violet
+            0x3FB950, // Emerald
+            0xF59E0B, // Amber
+            0xF472B6, // Rose
+            0xF85149, // Crimson
+            0x22D3EE, // Cyan
+            0xE2E8F0, // Ice White
+            0x94A3B8, // Slate
+            0x1E293B, // Midnight
+        )
+
+        fun forArgb(
+            target: ColorPickerTarget,
+            label: String,
+            initialArgb: Int,
+            allowAlpha: Boolean,
+            anchorX: Int,
+            anchorY: Int,
+            defaultArgb: Int = initialArgb,
+        ): ColorPickerPopoverState {
+            val h = ColorMath.argbToHsva(initialArgb)
+            return ColorPickerPopoverState(
+                target = target,
+                label = label,
+                allowAlpha = allowAlpha,
+                defaultArgb = defaultArgb,
+                anchorX = anchorX,
+                anchorY = anchorY,
+                hue = h.hue,
+                saturation = h.saturation,
+                value = h.value,
+                alpha = if (allowAlpha) h.alpha else 255,
+                hexBuffer = ColorMath.formatHex(initialArgb, allowAlpha),
+            )
+        }
+    }
+}

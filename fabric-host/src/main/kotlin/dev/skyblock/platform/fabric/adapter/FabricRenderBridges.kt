@@ -118,7 +118,8 @@ class FabricHudRenderContext2D(
         endAngleRad: Double,
         argb: Int,
     ) {
-        val steps = 16
+        val arcSpan = kotlin.math.abs(endAngleRad - startAngleRad)
+        val steps = ((arcSpan * outerRadius / 3.0).toInt()).coerceIn(16, 48)
         val midR = (innerRadius + outerRadius) / 2f
         val thick = (outerRadius - innerRadius).coerceAtLeast(1f)
         val step = (endAngleRad - startAngleRad) / steps

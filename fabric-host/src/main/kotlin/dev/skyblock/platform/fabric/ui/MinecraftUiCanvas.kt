@@ -42,6 +42,11 @@ class GuiGraphicsUiCanvas(
         graphics.fill(x, y, x + w, y + h, argb)
     }
 
+    override fun fillGradient(x: Int, y: Int, w: Int, h: Int, topArgb: Int, bottomArgb: Int) {
+        if (w <= 0 || h <= 0) return
+        graphics.fillGradient(x, y, x + w, y + h, topArgb, bottomArgb)
+    }
+
     override fun drawText(text: String, x: Float, y: Float, argb: Int, scale: Float, shadow: Boolean) {
         if (text.isEmpty()) return
         if (abs(scale - 1f) < 0.005f) {
