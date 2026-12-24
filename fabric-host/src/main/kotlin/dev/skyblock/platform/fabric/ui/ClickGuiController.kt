@@ -4,16 +4,31 @@ import dev.skyblock.platform.registry.ModuleRegistryIndex
 import dev.skyblock.platform.registry.RegistryRelease
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.sdk.CanonicalSlots
+import dev.skyblock.platform.sdk.ColorField
+import dev.skyblock.platform.sdk.DoubleRangeValue
+import dev.skyblock.platform.sdk.DropdownField
 import dev.skyblock.platform.sdk.FeatureCategory
-import dev.skyblock.platform.sdk.GeneralUiTintConfig
+import dev.skyblock.platform.sdk.KeybindField
 import dev.skyblock.platform.sdk.LifecycleState
+import dev.skyblock.platform.sdk.MultiCheckboxField
+import dev.skyblock.platform.sdk.RangeSliderField
+import dev.skyblock.platform.sdk.SliderField
+import dev.skyblock.platform.sdk.SoundField
+import dev.skyblock.platform.sdk.StringListField
+import dev.skyblock.platform.sdk.TextField
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class ColumnLayoutState(
     val category: FeatureCategory,
     var x: Int,
     var y: Int,
-    val width: Int,
+    var width: Int,
     var collapsed: Boolean = false,
+    var maxHeight: Int = 528,
+    var scrollOffset: Int = 0,
+    var maxScroll: Int = 0,
+    var userPositioned: Boolean = false,
 )
 
 data class CatalogFeatureRow(
@@ -44,42 +59,317 @@ data class ProviderSwapPopover(
     val options: List<ProviderOption>,
 )
 
+data class ActiveTextEdit(
+    val moduleId: String,
+    val featureId: String,
+    val fieldKey: String,
+    val maxLength: Int,
+    var buffer: String,
+    val isStringListDraft: Boolean = false,
+)
+
+sealed interface ActiveDragTarget {
+    data class ColumnDrag(val category: FeatureCategory) : ActiveDragTarget
+    data class FeatureSlider(
+        val moduleId: String,
+        val featureId: String,
+        val field: SliderField,
+        val trackX: Int,
+        val trackWidth: Int,
+    ) : ActiveDragTarget
+    data class FeatureRangeSlider(
+        val moduleId: String,
+        val featureId: String,
+        val field: RangeSliderField,
+        val dragMaxThumb: Boolean,
+        val trackX: Int,
+        val trackWidth: Int,
+    ) : ActiveDragTarget
+    data class ThemeSurfaceSlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
+    data class ThemeOpacitySlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
+}
+
 /**
- * Pure-logic state controller for `01-feature-catalog-clickgui.svg`.
+ * Pure-logic state and responsive layout controller for the floating ClickGUI.
+ * Follows Odin / NoammAddons interaction conventions:
+ * - Left-drag column header to move, right-click header to collapse/expand
+ * - Left-click feature row to toggle, right-click feature row to expand/collapse settings
+ * - Auto-normalizes scale across Minecraft GUI scales (2, 3, 4) for crisp compact columns
  */
 class ClickGuiController(
     val runtime: PlatformRuntime,
     val registry: ModuleRegistryIndex,
 ) {
     val columns: MutableList<ColumnLayoutState> = mutableListOf(
-        ColumnLayoutState(FeatureCategory.DUNGEONS, x = 44, y = 42, width = 232, collapsed = false),
-        ColumnLayoutState(FeatureCategory.KUUDRA, x = 294, y = 42, width = 222, collapsed = false),
-        ColumnLayoutState(FeatureCategory.SLAYERS, x = 534, y = 42, width = 222, collapsed = false),
-        ColumnLayoutState(FeatureCategory.ECONOMY_HUD, x = 774, y = 42, width = 222, collapsed = false),
-        ColumnLayoutState(FeatureCategory.FARMING, x = 1014, y = 42, width = 222, collapsed = true),
-        ColumnLayoutState(FeatureCategory.MINING, x = 1014, y = 84, width = 222, collapsed = true),
-        ColumnLayoutState(FeatureCategory.GENERAL, x = 1014, y = 126, width = 222, collapsed = false),
+        ColumnLayoutState(FeatureCategory.DUNGEONS, x = 44, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.KUUDRA, x = 204, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.SLAYERS, x = 364, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.ECONOMY_HUD, x = 524, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.FARMING, x = 684, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.MINING, x = 844, y = 42, width = 148, collapsed = false),
+        ColumnLayoutState(FeatureCategory.GENERAL, x = 1004, y = 42, width = 148, collapsed = false),
     )
 
     var searchQuery: String = ""
     var expandedFeatureKey: Pair<String, String>? = null
-    var clickGuiThemeExpanded: Boolean = true
+    var clickGuiThemeExpanded: Boolean = false
     var providerPopover: ProviderSwapPopover? = null
     var draggingColumn: FeatureCategory? = null
     private var dragOffsetX: Int = 0
     private var dragOffsetY: Int = 0
 
+    var activeDrag: ActiveDragTarget? = null
+        private set
+
+    var activeTextEdit: ActiveTextEdit? = null
+        private set
+    var capturingKeybind: Triple<String, String, String>? = null
+        private set
+    var expandedMultiCheckboxKey: Triple<String, String, String>? = null
+    var expandedStringListKey: Triple<String, String, String>? = null
+
     var modulesOverlayOpen: Boolean = false
     var devOverlayVisible: Boolean = true
+
+    var autoScale: Boolean = true
+        private set
+    var clickGuiScale: Double = 1.0
+        private set
+
+    private var lastLayoutWidth: Int = -1
+    private var lastLayoutHeight: Int = -1
+    private var lastVisibleCategoryMask: Int = -1
+
+    fun column(category: FeatureCategory): ColumnLayoutState? =
+        columns.firstOrNull { it.category == category }
+
+    fun resolvedScale(mcGuiScale: Int = 2): Double = if (autoScale) {
+        (2.0 / mcGuiScale.coerceAtLeast(1).toDouble()).coerceIn(0.45, 1.0)
+    } else {
+        clickGuiScale.coerceIn(0.55, 1.25)
+    }
+
+    fun scaleDisplayLabel(): String = if (autoScale) "Auto" else String.format("%.2fx", clickGuiScale)
+
+    fun setClickGuiScale(scale: Double) {
+        autoScale = false
+        clickGuiScale = scale.coerceIn(0.55, 1.25)
+        invalidateLayout()
+    }
+
+    fun setAutoScale() {
+        autoScale = true
+        invalidateLayout()
+    }
+
+    fun cycleClickGuiScale() {
+        if (autoScale) {
+            setClickGuiScale(SCALE_PRESETS.first())
+            return
+        }
+        val next = SCALE_PRESETS.firstOrNull { it > clickGuiScale + 0.01 }
+        if (next == null) {
+            setAutoScale()
+        } else {
+            setClickGuiScale(next)
+        }
+    }
+
+    fun effectiveViewport(rawWidth: Int, rawHeight: Int, mcGuiScale: Int = 2): Pair<Int, Int> {
+        val s = resolvedScale(mcGuiScale)
+        val vw = (rawWidth / s).roundToInt().coerceAtLeast(320)
+        val vh = (rawHeight / s).roundToInt().coerceAtLeast(240)
+        return vw to vh
+    }
+
+    fun toVirtualCoord(rawCoord: Double, mcGuiScale: Int = 2): Double =
+        rawCoord / resolvedScale(mcGuiScale)
+
+    fun activeInputLayer(modalActive: Boolean): UiClickLayer = when {
+        modalActive -> UiClickLayer.SECURITY_MODAL
+        modulesOverlayOpen -> UiClickLayer.MODULES_OVERLAY
+        providerPopover != null -> UiClickLayer.PROVIDER_POPOVER
+        else -> UiClickLayer.COLUMNS
+    }
+
+    /**
+     * Returns categories that currently have at least one real feature (or General).
+     * Eliminates empty columns and dead unclickable rows.
+     */
+    fun visibleColumns(): List<ColumnLayoutState> {
+        val active = columns.filter { col ->
+            col.category == FeatureCategory.GENERAL || rowsForCategory(col.category).isNotEmpty()
+        }
+        return if (active.isEmpty()) listOfNotNull(column(FeatureCategory.GENERAL)) else active
+    }
+
+    fun availableProviderCount(canonicalSlotId: String): Int {
+        val ids = linkedSetOf<String>()
+        runtime.installedProvidersForSlot(canonicalSlotId).forEach { ids.add(it.manifest.id) }
+        registry.providersForSlot(canonicalSlotId, includeAlpha = false).forEach { ids.add(it.manifest.id) }
+        return ids.size
+    }
+
+    fun computeDockBounds(viewportWidth: Int, viewportHeight: Int): UiRect {
+        val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
+        val dockW = 380.coerceAtMost((viewportWidth - density.margin * 2).coerceAtLeast(260))
+        val dx = (viewportWidth - dockW) / 2
+        val dy = viewportHeight - density.dockHeight - density.dockBottomMargin
+        return UiRect(dx, dy, dockW, density.dockHeight)
+    }
+
+    private fun invalidateLayout() {
+        lastLayoutWidth = -1
+        lastLayoutHeight = -1
+    }
+
+    fun layoutForViewport(viewportWidth: Int, viewportHeight: Int, force: Boolean = false) {
+        if (viewportWidth <= 0 || viewportHeight <= 0) return
+        val visMask = visibleColumns().fold(0) { acc, c -> acc or (1 shl c.category.ordinal) }
+        if (!force && lastLayoutWidth == viewportWidth && lastLayoutHeight == viewportHeight && lastVisibleCategoryMask == visMask) {
+            return
+        }
+        lastLayoutWidth = viewportWidth
+        lastLayoutHeight = viewportHeight
+        lastVisibleCategoryMask = visMask
+
+        val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
+        val dockRect = computeDockBounds(viewportWidth, viewportHeight)
+        val workspaceBottom = (dockRect.y - 8).coerceAtLeast(density.topMargin + density.headerHeight + 24)
+        val topY = density.topMargin
+        val margin = density.margin
+        val gap = density.gap
+
+        val hasAnyUserPos = !force && columns.any { it.userPositioned }
+        if (hasAnyUserPos) {
+            for (col in columns) {
+                col.width = col.width.coerceIn(116, (viewportWidth - margin * 2).coerceAtLeast(116))
+                col.x = col.x.coerceIn(margin, (viewportWidth - col.width - margin).coerceAtLeast(margin))
+                col.y = col.y.coerceIn(topY, (workspaceBottom - density.headerHeight).coerceAtLeast(topY))
+                col.maxHeight = (workspaceBottom - col.y).coerceAtLeast(density.headerHeight)
+                col.scrollOffset = col.scrollOffset.coerceIn(0, col.maxScroll)
+            }
+            return
+        }
+
+        // Lay out all columns cleanly (single sleek Odin/Noamm top row whenever viewport permits,
+        // or neat compact rows on very narrow manual 1.0x viewports)
+        val ordered = listOf(
+            FeatureCategory.GENERAL,
+            FeatureCategory.DUNGEONS,
+            FeatureCategory.KUUDRA,
+            FeatureCategory.SLAYERS,
+            FeatureCategory.ECONOMY_HUD,
+            FeatureCategory.FARMING,
+            FeatureCategory.MINING,
+        )
+        val visSet = visibleColumns().map { it.category }.toSet()
+        val activeOrdered = ordered.filter { it in visSet }
+        val hiddenOrdered = ordered.filter { it !in visSet }
+
+        val count = activeOrdered.size.coerceAtLeast(1)
+        val preferredW = if (viewportWidth >= 1100) 152 else if (viewportWidth >= 880) 136 else 128
+        val maxColsInOneRow = ((viewportWidth - margin * 2 + gap) / (118 + gap)).coerceAtLeast(2)
+
+        if (count <= maxColsInOneRow) {
+            val colW = ((viewportWidth - margin * 2 - gap * (count - 1)) / count).coerceIn(118, preferredW)
+            val totalW = colW * count + gap * (count - 1)
+            val startX = ((viewportWidth - totalW) / 2).coerceAtLeast(margin)
+            val fullH = (workspaceBottom - topY).coerceAtLeast(density.headerHeight)
+            activeOrdered.forEachIndexed { idx, cat ->
+                placeDefault(cat, startX + idx * (colW + gap), topY, colW, fullH, collapsed = false)
+            }
+        } else {
+            val colsAcross = maxColsInOneRow.coerceAtMost(4)
+            val colW = ((viewportWidth - margin * 2 - gap * (colsAcross - 1)) / colsAcross).coerceIn(116, preferredW)
+            val totalW = colW * colsAcross + gap * (colsAcross - 1)
+            val startX = ((viewportWidth - totalW) / 2).coerceAtLeast(margin)
+            val numRows = (count + colsAcross - 1) / colsAcross
+            val usableH = (workspaceBottom - topY).coerceAtLeast(density.headerHeight * numRows + gap)
+            val rowH = ((usableH - gap * (numRows - 1)) / numRows).coerceAtLeast(density.headerHeight)
+
+            activeOrdered.forEachIndexed { idx, cat ->
+                val r = idx / colsAcross
+                val c = idx % colsAcross
+                val cy = topY + r * (rowH + gap)
+                val maxH = (workspaceBottom - cy).coerceAtMost(rowH).coerceAtLeast(density.headerHeight)
+                placeDefault(cat, startX + c * (colW + gap), cy, colW, maxH, collapsed = false)
+            }
+        }
+
+        // Keep non-visible categories neatly parked inside bounds too (for tests / future module loads)
+        val hiddenColsAcross = maxColsInOneRow.coerceIn(2, 7)
+        val hiddenW = ((viewportWidth - margin * 2 - gap * (hiddenColsAcross - 1)) / hiddenColsAcross).coerceIn(116, preferredW)
+        hiddenOrdered.forEachIndexed { idx, cat ->
+            val cx = (margin + (idx % hiddenColsAcross) * (hiddenW + gap))
+                .coerceIn(margin, (viewportWidth - hiddenW - margin).coerceAtLeast(margin))
+            val cy = (topY + (idx / hiddenColsAcross) * (density.headerHeight + gap))
+                .coerceIn(topY, (workspaceBottom - density.headerHeight).coerceAtLeast(topY))
+            placeDefault(cat, cx, cy, hiddenW, density.headerHeight, collapsed = true)
+        }
+    }
+
+    private fun placeDefault(
+        category: FeatureCategory,
+        x: Int,
+        y: Int,
+        width: Int,
+        maxHeight: Int,
+        collapsed: Boolean,
+    ) {
+        val col = column(category) ?: return
+        col.x = x
+        col.y = y
+        col.width = width
+        col.maxHeight = maxHeight
+        col.collapsed = collapsed
+        col.scrollOffset = 0
+        col.userPositioned = false
+    }
+
+    fun resetLayout(viewportWidth: Int, viewportHeight: Int) {
+        for (col in columns) {
+            col.userPositioned = false
+            col.scrollOffset = 0
+        }
+        invalidateLayout()
+        layoutForViewport(viewportWidth, viewportHeight, force = true)
+    }
+
+    fun bringColumnToFront(category: FeatureCategory) {
+        val idx = columns.indexOfFirst { it.category == category }
+        if (idx >= 0 && idx < columns.lastIndex) {
+            val col = columns.removeAt(idx)
+            columns.add(col)
+        }
+    }
+
+    fun updateColumnScrollBounds(category: FeatureCategory, contentHeight: Int, viewportBodyHeight: Int) {
+        val col = column(category) ?: return
+        col.maxScroll = (contentHeight - viewportBodyHeight).coerceAtLeast(0)
+        col.scrollOffset = col.scrollOffset.coerceIn(0, col.maxScroll)
+    }
+
+    fun scrollColumn(category: FeatureCategory, deltaSteps: Double): Boolean {
+        val col = column(category) ?: return false
+        if (col.maxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 18.0).roundToInt()
+        val before = col.scrollOffset
+        col.scrollOffset = (col.scrollOffset + stepPx).coerceIn(0, col.maxScroll)
+        return col.scrollOffset != before
+    }
 
     fun rowsForCategory(category: FeatureCategory): List<CatalogFeatureRow> {
         if (category == FeatureCategory.GENERAL) return emptyList()
         val rows = linkedMapOf<String, CatalogFeatureRow>()
         val query = searchQuery.trim().lowercase()
 
-        // 1. Canonical slots in this category
+        // 1. Canonical slots that are EITHER installed OR actually available in the registry
         for (slot in CanonicalSlots.byCategory(category)) {
             val activeModId = runtime.activeProviderForSlot(slot.id)
+            val hasRegistryRelease = activeModId == null && registry.providersForSlot(slot.id, includeAlpha = false).isNotEmpty()
+            if (activeModId == null && !hasRegistryRelease) continue
+
             val modRecord = activeModId?.let { runtime.getModule(it) }
             val enabled = if (activeModId != null) {
                 runtime.featureState(activeModId, slot.id) == LifecycleState.ENABLED
@@ -138,23 +428,25 @@ class ClickGuiController(
 
     fun leftClickFeature(row: CatalogFeatureRow): RegistryRelease? {
         providerPopover = null
+        cancelTransientEditors()
         val modId = row.installedModuleId
         if (modId != null) {
             runtime.toggleFeature(modId, row.featureId)
             return null
         }
-        // Uninstalled canonical slot: return first verified Git registry release for permission prompt
         return registry.providersForSlot(row.featureId, includeAlpha = false).firstOrNull()
     }
 
     fun rightClickFeature(row: CatalogFeatureRow) {
         providerPopover = null
+        cancelTransientEditors()
         val modId = row.installedModuleId ?: return
         val key = modId to row.featureId
         expandedFeatureKey = if (expandedFeatureKey == key) null else key
     }
 
     fun openProviderSwap(canonicalSlotId: String, anchorX: Int, anchorY: Int) {
+        cancelTransientEditors()
         val activeMod = runtime.activeProviderForSlot(canonicalSlotId)
         val options = linkedMapOf<String, ProviderOption>()
 
@@ -202,26 +494,304 @@ class ClickGuiController(
         return registry.get(option.moduleId)
     }
 
+    // --- Column Dragging & Z-Order ---
+
     fun startDraggingColumn(category: FeatureCategory, mouseX: Int, mouseY: Int) {
-        val col = columns.firstOrNull { it.category == category } ?: return
+        bringColumnToFront(category)
+        val col = column(category) ?: return
         draggingColumn = category
+        activeDrag = ActiveDragTarget.ColumnDrag(category)
         dragOffsetX = mouseX - col.x
         dragOffsetY = mouseY - col.y
     }
 
     fun dragColumnTo(mouseX: Int, mouseY: Int, viewportWidth: Int, viewportHeight: Int) {
         val active = draggingColumn ?: return
-        val col = columns.firstOrNull { it.category == active } ?: return
-        col.x = (mouseX - dragOffsetX).coerceIn(8, (viewportWidth - col.width - 8).coerceAtLeast(8))
-        col.y = (mouseY - dragOffsetY).coerceIn(8, (viewportHeight - 44).coerceAtLeast(8))
+        val col = column(active) ?: return
+        val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
+        val dock = computeDockBounds(viewportWidth, viewportHeight)
+        val maxY = (dock.y - density.headerHeight - 6).coerceAtLeast(8)
+        col.x = (mouseX - dragOffsetX).coerceIn(6, (viewportWidth - col.width - 6).coerceAtLeast(6))
+        col.y = (mouseY - dragOffsetY).coerceIn(6, maxY)
+        col.maxHeight = (dock.y - 6 - col.y).coerceAtLeast(density.headerHeight)
+        col.userPositioned = true
     }
 
     fun stopDraggingColumn() {
         draggingColumn = null
+        if (activeDrag is ActiveDragTarget.ColumnDrag) {
+            activeDrag = null
+        }
     }
 
     fun toggleColumnCollapsed(category: FeatureCategory) {
-        columns.firstOrNull { it.category == category }?.let { it.collapsed = !it.collapsed }
+        bringColumnToFront(category)
+        column(category)?.let {
+            it.collapsed = !it.collapsed
+            if (it.collapsed) it.scrollOffset = 0
+        }
+    }
+
+    // --- Active Slider / RangeSlider / Theme Slider Dragging ---
+
+    fun beginFeatureSliderDrag(
+        moduleId: String,
+        featureId: String,
+        field: SliderField,
+        trackX: Int,
+        trackWidth: Int,
+        mouseX: Double,
+    ) {
+        cancelTransientEditors()
+        val target = ActiveDragTarget.FeatureSlider(moduleId, featureId, field, trackX, trackWidth.coerceAtLeast(1))
+        activeDrag = target
+        applySliderNormalized(target, normalizedFor(mouseX, trackX, trackWidth))
+    }
+
+    fun beginRangeSliderDrag(
+        moduleId: String,
+        featureId: String,
+        field: RangeSliderField,
+        trackX: Int,
+        trackWidth: Int,
+        mouseX: Double,
+    ) {
+        cancelTransientEditors()
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getRange(field.key, field.defaultValue)
+        val norm = normalizedFor(mouseX, trackX, trackWidth)
+        val span = (field.max - field.min).coerceAtLeast(1e-9)
+        val minNorm = ((current.min - field.min) / span).coerceIn(0.0, 1.0)
+        val maxNorm = ((current.max - field.min) / span).coerceIn(0.0, 1.0)
+        val dragMax = abs(norm - maxNorm) < abs(norm - minNorm)
+        val target = ActiveDragTarget.FeatureRangeSlider(moduleId, featureId, field, dragMax, trackX, trackWidth.coerceAtLeast(1))
+        activeDrag = target
+        applyRangeNormalized(target, norm)
+    }
+
+    fun beginThemeSurfaceSliderDrag(trackX: Int, trackWidth: Int, mouseX: Double) {
+        cancelTransientEditors()
+        val target = ActiveDragTarget.ThemeSurfaceSlider(trackX, trackWidth.coerceAtLeast(1))
+        activeDrag = target
+        setSurfaceTintIntensity(normalizedFor(mouseX, trackX, trackWidth))
+    }
+
+    fun beginThemeOpacitySliderDrag(trackX: Int, trackWidth: Int, mouseX: Double) {
+        cancelTransientEditors()
+        val target = ActiveDragTarget.ThemeOpacitySlider(trackX, trackWidth.coerceAtLeast(1))
+        activeDrag = target
+        setPanelOpacity(0.25 + normalizedFor(mouseX, trackX, trackWidth) * 0.75)
+    }
+
+    fun updateActiveDrag(mouseX: Double, mouseY: Double, viewportWidth: Int, viewportHeight: Int): Boolean {
+        val target = activeDrag ?: return false
+        when (target) {
+            is ActiveDragTarget.ColumnDrag -> dragColumnTo(mouseX.toInt(), mouseY.toInt(), viewportWidth, viewportHeight)
+            is ActiveDragTarget.FeatureSlider -> applySliderNormalized(target, normalizedFor(mouseX, target.trackX, target.trackWidth))
+            is ActiveDragTarget.FeatureRangeSlider -> applyRangeNormalized(target, normalizedFor(mouseX, target.trackX, target.trackWidth))
+            is ActiveDragTarget.ThemeSurfaceSlider -> setSurfaceTintIntensity(normalizedFor(mouseX, target.trackX, target.trackWidth))
+            is ActiveDragTarget.ThemeOpacitySlider -> setPanelOpacity(0.25 + normalizedFor(mouseX, target.trackX, target.trackWidth) * 0.75)
+        }
+        return true
+    }
+
+    fun endActiveDrag() {
+        draggingColumn = null
+        activeDrag = null
+    }
+
+    private fun normalizedFor(mouseX: Double, trackX: Int, trackWidth: Int): Double =
+        ((mouseX - trackX) / trackWidth.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
+
+    private fun applySliderNormalized(target: ActiveDragTarget.FeatureSlider, norm: Double) {
+        val config = runtime.getFeatureConfig(target.moduleId, target.featureId) ?: return
+        val field = target.field
+        val raw = field.min + norm.coerceIn(0.0, 1.0) * (field.max - field.min)
+        val stepped = Math.round(raw / field.step) * field.step
+        config.set(field.key, field.clamp(stepped))
+    }
+
+    private fun applyRangeNormalized(target: ActiveDragTarget.FeatureRangeSlider, norm: Double) {
+        val config = runtime.getFeatureConfig(target.moduleId, target.featureId) ?: return
+        val field = target.field
+        val cur = config.getRange(field.key, field.defaultValue)
+        val raw = field.min + norm.coerceIn(0.0, 1.0) * (field.max - field.min)
+        val stepped = (Math.round(raw / field.step) * field.step).coerceIn(field.min, field.max)
+        val updated = if (target.dragMaxThumb) {
+            DoubleRangeValue(cur.min, stepped.coerceAtLeast(cur.min))
+        } else {
+            DoubleRangeValue(stepped.coerceAtMost(cur.max), cur.max)
+        }
+        config.set(field.key, field.clamp(updated))
+    }
+
+    // --- Interactive Config Field Helpers ---
+
+    fun cycleDropdownField(moduleId: String, featureId: String, field: DropdownField, backward: Boolean = false) {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getString(field.key, field.defaultValue)
+        val idx = field.options.indexOf(current).coerceAtLeast(0)
+        val delta = if (backward) -1 else 1
+        val nextIdx = (idx + delta + field.options.size) % field.options.size
+        config.set(field.key, field.options[nextIdx])
+    }
+
+    fun cycleColorField(moduleId: String, featureId: String, field: ColorField, backward: Boolean = false) {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getColor(field.key, field.defaultValue)
+        val palette = COLOR_FIELD_PALETTE
+        val idx = palette.indexOf(current)
+        val nextIdx = if (idx < 0) 0 else (idx + (if (backward) -1 else 1) + palette.size) % palette.size
+        config.set(field.key, palette[nextIdx])
+    }
+
+    fun toggleMultiCheckboxExpanded(moduleId: String, featureId: String, fieldKey: String) {
+        val key = Triple(moduleId, featureId, fieldKey)
+        expandedMultiCheckboxKey = if (expandedMultiCheckboxKey == key) null else key
+    }
+
+    fun toggleMultiCheckboxOption(moduleId: String, featureId: String, field: MultiCheckboxField, option: String) {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getStringSet(field.key, field.defaultValue).toMutableSet()
+        if (!current.add(option)) {
+            current.remove(option)
+        }
+        config.set(field.key, current.toSet())
+    }
+
+    fun toggleAllMultiCheckbox(moduleId: String, featureId: String, field: MultiCheckboxField) {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val selected = config.getStringSet(field.key, field.defaultValue)
+        val next = if (selected.size == field.options.size) emptySet() else field.options.toSet()
+        config.set(field.key, next)
+    }
+
+    fun cycleSoundField(moduleId: String, featureId: String, field: SoundField, backward: Boolean = false): String {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return field.defaultValue
+        val current = config.getString(field.key, field.defaultValue)
+        val choices = buildList {
+            addAll(SOUND_PRESETS)
+            if (field.defaultValue !in this) add(field.defaultValue)
+            if (current !in this) add(current)
+        }
+        val idx = choices.indexOf(current).coerceAtLeast(0)
+        val next = choices[(idx + (if (backward) -1 else 1) + choices.size) % choices.size]
+        config.set(field.key, next)
+        return next
+    }
+
+    fun beginTextFieldEdit(moduleId: String, featureId: String, field: TextField) {
+        capturingKeybind = null
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        activeTextEdit = ActiveTextEdit(
+            moduleId = moduleId,
+            featureId = featureId,
+            fieldKey = field.key,
+            maxLength = field.maxLength.coerceAtLeast(1),
+            buffer = config.getString(field.key, field.defaultValue),
+            isStringListDraft = false,
+        )
+    }
+
+    fun beginStringListDraftEdit(moduleId: String, featureId: String, field: StringListField) {
+        capturingKeybind = null
+        expandedStringListKey = Triple(moduleId, featureId, field.key)
+        activeTextEdit = ActiveTextEdit(
+            moduleId = moduleId,
+            featureId = featureId,
+            fieldKey = field.key,
+            maxLength = 64,
+            buffer = "",
+            isStringListDraft = true,
+        )
+    }
+
+    fun appendTextEditChar(str: String): Boolean {
+        val edit = activeTextEdit ?: return false
+        val filtered = str.filter { !it.isISOControl() }
+        if (filtered.isEmpty()) return false
+        val remaining = (edit.maxLength - edit.buffer.length).coerceAtLeast(0)
+        if (remaining <= 0) return true
+        edit.buffer += filtered.take(remaining)
+        return true
+    }
+
+    fun backspaceTextEdit(): Boolean {
+        val edit = activeTextEdit ?: return false
+        if (edit.buffer.isNotEmpty()) {
+            edit.buffer = edit.buffer.dropLast(1)
+        }
+        return true
+    }
+
+    fun commitTextEdit(): Boolean {
+        val edit = activeTextEdit ?: return false
+        val config = runtime.getFeatureConfig(edit.moduleId, edit.featureId)
+        if (config != null) {
+            if (edit.isStringListDraft) {
+                val trimmed = edit.buffer.trim()
+                if (trimmed.isNotEmpty()) {
+                    val schema = runtime.getFeatureSchema(edit.moduleId, edit.featureId)
+                    val listField = schema.field(edit.fieldKey) as? StringListField
+                    val current = config.getStringList(edit.fieldKey, listField?.defaultValue ?: emptyList())
+                    config.set(edit.fieldKey, current + trimmed)
+                }
+            } else {
+                config.set(edit.fieldKey, edit.buffer)
+            }
+        }
+        activeTextEdit = null
+        return true
+    }
+
+    fun cancelTextEdit() {
+        activeTextEdit = null
+    }
+
+    fun toggleStringListExpanded(moduleId: String, featureId: String, fieldKey: String) {
+        val key = Triple(moduleId, featureId, fieldKey)
+        expandedStringListKey = if (expandedStringListKey == key) null else key
+    }
+
+    fun addStringListItem(moduleId: String, featureId: String, field: StringListField, item: String) {
+        val trimmed = item.trim()
+        if (trimmed.isEmpty()) return
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getStringList(field.key, field.defaultValue)
+        config.set(field.key, current + trimmed)
+    }
+
+    fun removeStringListItem(moduleId: String, featureId: String, field: StringListField, index: Int) {
+        val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        val current = config.getStringList(field.key, field.defaultValue).toMutableList()
+        if (index in current.indices) {
+            current.removeAt(index)
+            config.set(field.key, current.toList())
+        }
+    }
+
+    fun beginKeybindCapture(moduleId: String, featureId: String, field: KeybindField) {
+        activeTextEdit = null
+        capturingKeybind = Triple(moduleId, featureId, field.key)
+    }
+
+    fun isCapturingKeybind(moduleId: String, featureId: String, fieldKey: String): Boolean =
+        capturingKeybind == Triple(moduleId, featureId, fieldKey)
+
+    fun handleKeybindCaptureKey(keyCode: Int): Boolean {
+        val cap = capturingKeybind ?: return false
+        val config = runtime.getFeatureConfig(cap.first, cap.second)
+        if (config != null) {
+            val value = if (keyCode == 256 || keyCode == 259 || keyCode == 261) -1 else keyCode
+            config.set(cap.third, value)
+        }
+        capturingKeybind = null
+        return true
+    }
+
+    fun cancelTransientEditors() {
+        activeTextEdit = null
+        capturingKeybind = null
     }
 
     // --- General -> ClickGUI Theme controls ---
@@ -252,5 +822,27 @@ class ClickGuiController(
         val idx = list.indexOf(runtime.activeProfileName)
         val next = list[(idx + 1) % list.size]
         runtime.switchProfile(next)
+    }
+
+    companion object {
+        val SCALE_PRESETS: List<Double> = listOf(0.65, 0.75, 0.85, 1.0, 1.15)
+        val SOUND_PRESETS: List<String> = listOf(
+            "minecraft:entity.experience_orb.pickup",
+            "minecraft:block.note_block.pling",
+            "minecraft:block.note_block.harp",
+            "minecraft:entity.arrow.hit_player",
+            "minecraft:block.anvil.land",
+            "minecraft:ui.button.click",
+        )
+        val COLOR_FIELD_PALETTE: List<Int> = listOf(
+            0xFF5B9CF6.toInt(),
+            0xFFA371F7.toInt(),
+            0xFF3FB950.toInt(),
+            0xFFF59E0B.toInt(),
+            0xFFF472B6.toInt(),
+            0xFFF85149.toInt(),
+            0xFF22D3EE.toInt(),
+            0xFFFFFFFF.toInt(),
+        )
     }
 }

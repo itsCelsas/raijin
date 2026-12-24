@@ -32,6 +32,17 @@ class SecurityModalController(
     var activeModal: ActiveSecurityModal? = null
         private set
 
+    fun computeBounds(viewportWidth: Int, viewportHeight: Int): UiRect {
+        val margin = if (viewportWidth <= 720 || viewportHeight <= 400) 10 else 16
+        val maxW = (viewportWidth - margin * 2).coerceAtLeast(260)
+        val maxH = (viewportHeight - margin * 2).coerceAtLeast(200)
+        val w = 396.coerceAtMost(maxW)
+        val h = 286.coerceAtMost(maxH)
+        val x = ((viewportWidth - w) / 2).coerceAtLeast(margin)
+        val y = ((viewportHeight - h) / 2).coerceAtLeast(margin)
+        return UiRect(x, y, w, h)
+    }
+
     fun openInstallPrompt(release: RegistryRelease, requestedFeatureId: String? = null) {
         if (release.manifest.isAlphaMixinModule) {
             activeModal = ActiveSecurityModal.AlphaMixinWarning(

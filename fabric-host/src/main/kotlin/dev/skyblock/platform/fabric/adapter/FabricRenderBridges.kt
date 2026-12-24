@@ -1,5 +1,7 @@
 package dev.skyblock.platform.fabric.adapter
 
+import dev.skyblock.platform.fabric.ui.GuiGraphicsUiCanvas
+import dev.skyblock.platform.fabric.ui.UiDrawPrimitives
 import dev.skyblock.platform.sdk.BlockPos3i
 import dev.skyblock.platform.sdk.GpuResourceHandle
 import dev.skyblock.platform.sdk.HudRenderContext2D
@@ -31,35 +33,40 @@ class FabricHudRenderContext2D(
     override val theme: UiThemeTokens,
 ) : HudRenderContext2D {
 
+    private val uiCanvas: GuiGraphicsUiCanvas by lazy { GuiGraphicsUiCanvas(graphics, font) }
+
     override val viewportWidth: Int get() = graphics.guiWidth()
     override val viewportHeight: Int get() = graphics.guiHeight()
 
     override fun fillRect(x: Int, y: Int, width: Int, height: Int, argb: Int) {
+        if (width <= 0 || height <= 0) return
         graphics.fill(x, y, x + width, y + height, argb)
     }
 
     override fun fillRoundedRect(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
-        val r = radius.coerceIn(0, minOf(width, height) / 2)
-        if (r <= 1) {
+        if (width <= 0 || height <= 0) return
+        if (radius <= 0) {
             graphics.fill(x, y, x + width, y + height, argb)
             return
         }
-        graphics.fill(x + r, y, x + width - r, y + height, argb)
-        graphics.fill(x, y + r, x + r, y + height - r, argb)
-        graphics.fill(x + width - r, y + r, x + width, y + height - r, argb)
-        if (r >= 2) {
-            graphics.fill(x + 1, y + 1, x + r, y + r, argb)
-            graphics.fill(x + width - r, y + 1, x + width - 1, y + r, argb)
-            graphics.fill(x + 1, y + height - r, x + r, y + height - 1, argb)
-            graphics.fill(x + width - r, y + height - r, x + width - 1, y + height - 1, argb)
-        }
+        UiDrawPrimitives.fillRoundedRect(
+            canvas = uiCanvas,
+            x = x.toFloat(),
+            y = y.toFloat(),
+            w = width.toFloat(),
+            h = height.toFloat(),
+            radius = radius.toFloat(),
+            argb = argb,
+        )
     }
 
     override fun fillGradientRect(x: Int, y: Int, width: Int, height: Int, topArgb: Int, bottomArgb: Int) {
+        if (width <= 0 || height <= 0) return
         graphics.fillGradient(x, y, x + width, y + height, topArgb, bottomArgb)
     }
 
     override fun drawHorizontalGradientRect(x: Int, y: Int, width: Int, height: Int, leftArgb: Int, rightArgb: Int) {
+        if (width <= 0 || height <= 0) return
         graphics.pose().pushMatrix()
         graphics.pose().translate(x.toFloat(), (y + height).toFloat())
         graphics.pose().rotate((-Math.PI / 2.0).toFloat())
@@ -68,11 +75,17 @@ class FabricHudRenderContext2D(
     }
 
     override fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int) {
+        if (width <= 0 || height <= 0) return
         val t = thickness.coerceAtLeast(1)
         graphics.fill(x, y, x + width, y + t, argb)
         graphics.fill(x, y + height - t, x + width, y + height, argb)
         graphics.fill(x, y + t, x + t, y + height - t, argb)
         graphics.fill(x + width - t, y + t, x + width, y + height - t, argb)
+    }
+
+    override fun drawCircle(centerX: Float, centerY: Float, radius: Float, argb: Int) {
+        if (radius <= 0f) return
+        UiDrawPrimitives.fillCircle(uiCanvas, centerX, centerY, radius, argb)
     }
 
     override fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, argb: Int, thickness: Float) {
@@ -145,7 +158,9 @@ class FabricHudRenderContext2D(
     }
 
     override fun pushScissor(x: Int, y: Int, width: Int, height: Int) {
-        graphics.enableScissor(x, y, x + width, y + height)
+        val rw = width.coerceAtLeast(0)
+        val rh = height.coerceAtLeast(0)
+        graphics.enableScissor(x, y, x + rw, y + rh)
     }
 
     override fun popScissor() {

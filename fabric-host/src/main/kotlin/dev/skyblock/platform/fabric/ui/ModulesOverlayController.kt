@@ -8,6 +8,7 @@ import dev.skyblock.platform.runtime.LoadedModuleRecord
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.sdk.CanonicalSlots
 import dev.skyblock.platform.sdk.LifecycleState
+import kotlin.math.roundToInt
 
 enum class ModulesOverlayTab {
     INSTALLED,
@@ -40,8 +41,48 @@ class ModulesOverlayController(
 ) {
     var activeTab: ModulesOverlayTab = ModulesOverlayTab.INSTALLED
     var searchOrGitUrl: String = ""
+    var searchFocused: Boolean = false
     var expandedModuleId: String? = null
     var lastStatusMessage: String? = null
+    var scrollOffset: Int = 0
+    var maxScroll: Int = 0
+
+    fun selectTab(tab: ModulesOverlayTab) {
+        if (activeTab != tab) {
+            activeTab = tab
+            scrollOffset = 0
+        }
+    }
+
+    fun computeBounds(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): UiRect {
+        val compact = viewportWidth <= 720 || viewportHeight <= 400
+        val marginX = if (compact) 10 else 20
+        val topMargin = if (compact) 8 else 24
+        val bottomGap = if (compact) 6 else 14
+        val maxW = (viewportWidth - marginX * 2).coerceAtLeast(280)
+        val w = 680.coerceAtMost(maxW)
+        val availH = (dockTopY - topMargin - bottomGap).coerceAtLeast(140)
+        val h = 476.coerceAtMost(availH)
+        val x = ((viewportWidth - w) / 2).coerceAtLeast(marginX)
+        val y = (topMargin + (availH - h) / 2).coerceAtLeast(topMargin)
+        return UiRect(x, y, w, h)
+    }
+
+    fun featureTileColumnsForWidth(overlayWidth: Int): Int =
+        if (overlayWidth >= 460) 2 else 1
+
+    fun updateScrollBounds(contentHeight: Int, viewportBodyHeight: Int) {
+        maxScroll = (contentHeight - viewportBodyHeight).coerceAtLeast(0)
+        scrollOffset = scrollOffset.coerceIn(0, maxScroll)
+    }
+
+    fun scroll(deltaSteps: Double): Boolean {
+        if (maxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 22.0).roundToInt()
+        val before = scrollOffset
+        scrollOffset = (scrollOffset + stepPx).coerceIn(0, maxScroll)
+        return scrollOffset != before
+    }
 
     fun installedRows(): List<InstalledModuleAccordionRow> {
         val q = searchOrGitUrl.trim().lowercase()

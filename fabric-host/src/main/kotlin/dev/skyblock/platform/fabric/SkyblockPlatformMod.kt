@@ -176,7 +176,8 @@ object SkyblockPlatformMod : ClientModInitializer {
             val tokens = runtime.currentTokens()
             val hudCtx = versionAdapter.createHudContext(graphics, tokens)
             runtime.renderHudWidgets(hudCtx, previewMode = false)
-            if (clickGuiController.devOverlayVisible) {
+            devOverlayController.visible = clickGuiController.devOverlayVisible
+            if (devOverlayController.visible) {
                 devHudOverlay.render(graphics, deltaTracker)
             }
         }

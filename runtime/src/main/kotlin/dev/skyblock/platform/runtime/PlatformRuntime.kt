@@ -601,6 +601,14 @@ class PlatformRuntime(
         if (currentProvider != null && currentProvider != newModuleId) {
             disableFeature(currentProvider, resolvedSlot)
         }
+        for (mod in loadedModules.values) {
+            if (mod.manifest.id != newModuleId &&
+                mod.featuresById.containsKey(resolvedSlot) &&
+                featureState(mod.manifest.id, resolvedSlot) == LifecycleState.ENABLED
+            ) {
+                disableFeature(mod.manifest.id, resolvedSlot)
+            }
+        }
         activeProfile.activeSlotProviders[resolvedSlot] = newModuleId
         return enableFeature(newModuleId, resolvedSlot)
     }
@@ -682,11 +690,21 @@ class PlatformRuntime(
                     sharedCanonical = entry.widget.sharedCanonical,
                 )
             }
-            if (!anchor.visible && !previewMode) continue
+            if (!anchor.visible) continue
+            val effective = if (ctx.viewportWidth > 0 && ctx.viewportHeight > 0) {
+                anchor.clamped(
+                    ctx.viewportWidth,
+                    ctx.viewportHeight,
+                    entry.widget.baseWidth.toDouble(),
+                    entry.widget.baseHeight.toDouble(),
+                )
+            } else {
+                anchor
+            }
             boundary.execute(entry.key, "hud-render") {
                 ctx.pushMatrix()
-                ctx.translate(anchor.x.toFloat(), anchor.y.toFloat())
-                ctx.scale(anchor.scale.toFloat(), anchor.scale.toFloat())
+                ctx.translate(effective.x.toFloat(), effective.y.toFloat())
+                ctx.scale(effective.scale.toFloat(), effective.scale.toFloat())
                 entry.widget.render(ctx, previewMode)
                 ctx.popMatrix()
             }
