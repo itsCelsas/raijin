@@ -322,6 +322,7 @@ class PlatformRuntime(
     private val activeSchedulers = ConcurrentHashMap<FeatureKey, HostScheduler>()
 
     private val profiles = linkedMapOf("M7" to ConfigProfile("M7"), "Default" to ConfigProfile("Default"))
+    private val uiPreferences = linkedMapOf<String, String>()
     @Volatile
     var activeProfileName: String = "M7"
         private set
@@ -335,14 +336,123 @@ class PlatformRuntime(
     @Volatile
     var unsafeAlphaEnabled: Boolean = false
 
+    @Volatile
+    private var configDirty: Boolean = false
+
+    @Volatile
+    private var lastConfigSaveMs: Long = 0L
+
+    init {
+        loadConfigFromDisk()
+    }
+
     val activeProfile: ConfigProfile
         get() = profiles.getOrPut(activeProfileName) { ConfigProfile(activeProfileName) }
 
     fun availableProfiles(): List<String> = profiles.keys.toList()
 
+    fun getUiPreference(key: String): String? = synchronized(uiPreferences) { uiPreferences[key] }
+
+    fun setUiPreference(key: String, value: String) {
+        synchronized(uiPreferences) { uiPreferences[key] = value }
+        markConfigDirty()
+    }
+
+    fun markConfigDirty() {
+        configDirty = true
+    }
+
+    @Synchronized
+    fun saveConfig(): Boolean {
+        return try {
+            val state = PersistedStrataState(
+                activeProfileName = activeProfileName,
+                uiTint = uiTintConfig,
+                profiles = LinkedHashMap(profiles),
+                uiPreferences = synchronized(uiPreferences) { LinkedHashMap(uiPreferences) },
+            )
+            StrataConfigStore.save(dataRoot, state)
+            configDirty = false
+            lastConfigSaveMs = System.currentTimeMillis()
+            true
+        } catch (t: Throwable) {
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = "strata-core",
+                    featureId = null,
+                    title = "Failed to save strata-config.json",
+                    detail = t.message ?: t::class.simpleName ?: "IO error",
+                )
+            )
+            false
+        }
+    }
+
+    @Synchronized
+    private fun loadConfigFromDisk() {
+        val loaded = StrataConfigStore.load(dataRoot) { backupPath, err ->
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = "strata-core",
+                    featureId = null,
+                    title = "Recovered corrupt config (backed up to ${backupPath.fileName})",
+                    detail = err.message ?: err::class.simpleName ?: "Malformed JSON",
+                )
+            )
+        } ?: return
+
+        profiles.clear()
+        profiles.putAll(loaded.profiles)
+        activeProfileName = loaded.activeProfileName
+        uiTintConfig = loaded.uiTint
+        uiThemeTokens = loaded.uiTint.toTokens()
+        synchronized(uiPreferences) {
+            uiPreferences.clear()
+            uiPreferences.putAll(loaded.uiPreferences)
+        }
+    }
+
+    @Synchronized
     fun switchProfile(profileName: String) {
-        profiles.computeIfAbsent(profileName) { ConfigProfile(profileName) }
-        activeProfileName = profileName
+        val targetName = profileName.trim().ifEmpty { return }
+        if (targetName == activeProfileName && profiles.containsKey(targetName)) return
+        val newProfile = profiles.computeIfAbsent(targetName) { ConfigProfile(targetName) }
+        activeProfileName = targetName
+
+        // Rebind live feature ConfigValues to target profile maps
+        for ((key, ctx) in featureContexts) {
+            val feature = loadedModules[key.moduleId]?.featuresById?.get(key.featureId)
+            val newMap = newProfile.featureConfigs.getOrPut(key.toString()) {
+                mutableMapOf<String, Any>().apply {
+                    feature?.configSchema()?.fields?.forEach { field ->
+                        val def = field.defaultValue
+                        if (def != null && def != Unit) put(field.key, def)
+                    }
+                }
+            }
+            ctx.config.rebind(newMap)
+        }
+
+        // Reconcile enabled features only when target profile already has explicit saved feature choices
+        if (newProfile.enabledFeatures.isNotEmpty() || newProfile.activeSlotProviders.isNotEmpty()) {
+            for (mod in loadedModules.values.toList()) {
+                for (fid in mod.featuresById.keys) {
+                    val keyStr = FeatureKey(mod.manifest.id, fid).toString()
+                    val shouldBeOn = keyStr in newProfile.enabledFeatures
+                    val isOn = featureState(mod.manifest.id, fid) == LifecycleState.ENABLED
+                    if (shouldBeOn && !isOn) {
+                        enableFeature(mod.manifest.id, fid)
+                    } else if (!shouldBeOn && isOn) {
+                        disableFeature(mod.manifest.id, fid)
+                    }
+                }
+            }
+        }
+        markConfigDirty()
     }
 
     override fun currentConfig(): GeneralUiTintConfig = uiTintConfig
@@ -352,6 +462,7 @@ class PlatformRuntime(
     fun updateUiTint(newConfig: GeneralUiTintConfig) {
         uiTintConfig = newConfig
         uiThemeTokens = newConfig.toTokens()
+        markConfigDirty()
         for ((key, listener) in activeThemeListeners) {
             boundary.execute(key, "theme-changed") { listener.onThemeChanged(uiThemeTokens) }
         }
@@ -524,18 +635,65 @@ class PlatformRuntime(
     }
 
     /**
-     * Loads a batch of archives in dependency order (shared libraries first).
+     * Loads a batch of archives in dependency order (shared libraries first) with full per-module
+     * fault isolation: a corrupt JAR, missing dependency, or cycle never prevents healthy sibling
+     * modules from loading.
      */
     fun loadArchivesInOrder(
         archives: List<Pair<Path, ModuleChannel>>,
     ): List<ModuleLoadResult> {
-        val manifestMap = archives.associateBy { readManifestFromArchive(it.first).id }
-        val manifests = manifestMap.values.map { readManifestFromArchive(it.first) }
-        val ordered = DependencyResolver.resolveLoadOrder(manifests)
-        return ordered.map { m ->
-            val (path, channel) = manifestMap.getValue(m.id)
-            loadModuleFromArchive(path, channel)
+        val results = mutableListOf<ModuleLoadResult>()
+        val manifestMap = linkedMapOf<String, Pair<Path, ModuleChannel>>()
+        val parsedManifests = mutableListOf<ModuleManifest>()
+
+        for ((path, channel) in archives) {
+            val parsed = runCatching { readManifestFromArchive(path) }
+            if (parsed.isFailure) {
+                val err = parsed.exceptionOrNull()
+                val msg = "Failed to read module.toml from ${path.fileName}: ${err?.message ?: err?.javaClass?.simpleName}"
+                recordDiagnostic(
+                    DiagnosticEntry(
+                        id = diagSeq.incrementAndGet(),
+                        kind = DiagnosticKind.INFO,
+                        moduleId = path.fileName.toString(),
+                        featureId = null,
+                        title = "Skipped invalid module archive ${path.fileName}",
+                        detail = msg,
+                    )
+                )
+                results.add(ModuleLoadResult(false, null, 0L, msg))
+                continue
+            }
+            val manifest = parsed.getOrThrow()
+            manifestMap[manifest.id] = path to channel
+            parsedManifests.add(manifest)
         }
+
+        val alreadyLoaded = synchronized(loadedModules) {
+            loadedModules.mapValues { it.value.manifest.version }
+        }
+        val resolution = DependencyResolver.resolveLoadOrderPartitioned(parsedManifests, alreadyLoaded)
+
+        for ((failedId, reason) in resolution.failures) {
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = failedId,
+                    featureId = null,
+                    title = "Could not load $failedId (dependency error)",
+                    detail = reason,
+                    suggestedFix = "Install the required library dependency into config/skyblock-platform/modules/.",
+                )
+            )
+            results.add(ModuleLoadResult(false, failedId, 0L, reason))
+        }
+
+        for (m in resolution.ordered) {
+            val (path, channel) = manifestMap.getValue(m.id)
+            results.add(loadModuleFromArchive(path, channel))
+        }
+        return results
     }
 
     /**
@@ -596,6 +754,15 @@ class PlatformRuntime(
             boundary.executeLifecycle(key, "onLoad") { feature.onLoad(fCtx) }
             boundary.setState(key, LifecycleState.DISABLED)
         }
+
+        // Auto-restore features persisted as enabled in the active profile
+        val persistedEnabled = activeProfile.enabledFeatures.toSet()
+        for (fid in features.keys) {
+            val keyStr = FeatureKey(manifest.id, fid).toString()
+            if (keyStr in persistedEnabled) {
+                enableFeature(manifest.id, fid)
+            }
+        }
     }
 
     @Synchronized
@@ -639,6 +806,7 @@ class PlatformRuntime(
         val ok = boundary.executeLifecycle(key, "onEnable") { feature.onEnable(ctx) }
         if (ok) {
             activeProfile.enabledFeatures.add(key.toString())
+            markConfigDirty()
         }
         return ok
     }
@@ -658,6 +826,7 @@ class PlatformRuntime(
         val swept = boundary.trackerFor(key).sweepAll()
         boundary.setState(key, LifecycleState.DISABLED)
         activeProfile.enabledFeatures.remove(key.toString())
+        markConfigDirty()
         return swept
     }
 
@@ -743,6 +912,29 @@ class PlatformRuntime(
     fun getFeatureSchema(moduleId: String, featureId: String): ConfigSchema =
         getModule(moduleId)?.featuresById?.get(featureId)?.configSchema() ?: ConfigSchema.EMPTY
 
+    fun resetFeatureConfigKey(moduleId: String, featureId: String, configKey: String): Boolean {
+        val field = getFeatureSchema(moduleId, featureId).field(configKey) ?: return false
+        val def = field.defaultValue ?: return false
+        if (def == Unit) return false
+        val cfg = getFeatureConfig(moduleId, featureId) ?: return false
+        cfg.set(configKey, def)
+        return true
+    }
+
+    fun resetFeatureConfig(moduleId: String, featureId: String): Int {
+        val schema = getFeatureSchema(moduleId, featureId)
+        val cfg = getFeatureConfig(moduleId, featureId) ?: return 0
+        var count = 0
+        for (field in schema.fields) {
+            val def = field.defaultValue
+            if (def != null && def != Unit) {
+                cfg.set(field.key, def)
+                count++
+            }
+        }
+        return count
+    }
+
     // --- Shared HUD Anchors ---
 
     fun registeredHudWidgets(): List<RegisteredHudWidget> = activeHudWidgets.toList()
@@ -751,6 +943,7 @@ class PlatformRuntime(
 
     fun updateHudAnchor(anchor: HudAnchor) {
         activeProfile.hudAnchors[anchor.anchorKey] = anchor
+        markConfigDirty()
     }
 
     fun resetHudAnchor(anchorKey: String) {
@@ -763,6 +956,7 @@ class PlatformRuntime(
             visible = true,
             sharedCanonical = widget.sharedCanonical,
         )
+        markConfigDirty()
     }
 
     // --- Host Tick, Render, Chat, and Keybind Dispatch ---
@@ -773,6 +967,12 @@ class PlatformRuntime(
         }
         for (scheduler in activeSchedulers.values) {
             scheduler.onHostTick()
+        }
+        if (configDirty && tickCount % 40L == 0L) {
+            val now = System.currentTimeMillis()
+            if (now - lastConfigSaveMs >= 1500L) {
+                saveConfig()
+            }
         }
     }
 
@@ -888,6 +1088,9 @@ class PlatformRuntime(
     }
 
     fun shutdown() {
+        if (configDirty) {
+            saveConfig()
+        }
         loadedModules().map { it.manifest.id }.forEach { unloadModule(it) }
         asyncExecutor.shutdownNow()
     }
@@ -952,7 +1155,7 @@ class PlatformRuntime(
                 }
             }
         }
-        val configValues = ProfileBackedConfigValues(configMap)
+        val configValues = ProfileBackedConfigValues(configMap) { markConfigDirty() }
 
         return RuntimeFeatureContext(
             moduleId = manifest.id,
@@ -1073,9 +1276,14 @@ class PlatformRuntime(
     }
 
     private class ProfileBackedConfigValues(
-        private val backing: MutableMap<String, Any>,
+        @Volatile private var backing: MutableMap<String, Any>,
+        private val onMutate: () -> Unit = {},
     ) : ConfigValues {
         private val listeners = CopyOnWriteArrayList<ConfigChangeListener>()
+
+        fun rebind(newBacking: MutableMap<String, Any>) {
+            backing = newBacking
+        }
 
         fun addListener(listener: ConfigChangeListener) = listeners.add(listener)
         fun removeListener(listener: ConfigChangeListener) = listeners.remove(listener)
@@ -1118,6 +1326,7 @@ class PlatformRuntime(
 
         override fun set(key: String, value: Any) {
             backing[key] = value
+            onMutate()
             listeners.forEach { it.onChanged(key, value) }
         }
 

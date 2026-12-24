@@ -16,6 +16,11 @@ data class RegistryRelease(
 
 class DependencyResolutionException(message: String) : IllegalStateException(message)
 
+data class PartitionedDependencyResolution(
+    val ordered: List<ModuleManifest>,
+    val failures: Map<String, String>,
+)
+
 /**
  * Resolves semantic version dependencies across library and feature modules in topological load order.
  */
@@ -55,6 +60,76 @@ object DependencyResolver {
             visit(manifest)
         }
         return result
+    }
+
+    /**
+     * Fault-isolated topological sort: healthy modules with satisfied dependencies resolve in load order,
+     * while modules with missing dependencies, incompatible versions, or cycles are quarantined into [failures]
+     * without blocking unrelated modules.
+     */
+    fun resolveLoadOrderPartitioned(
+        manifests: Collection<ModuleManifest>,
+        alreadyLoadedVersions: Map<String, SemVer> = emptyMap(),
+    ): PartitionedDependencyResolution {
+        val byId = manifests.associateBy { it.id }
+        val resolved = mutableSetOf<String>()
+        val visiting = linkedSetOf<String>()
+        val failed = linkedMapOf<String, String>()
+        val ordered = mutableListOf<ModuleManifest>()
+
+        fun visit(manifest: ModuleManifest): Boolean {
+            if (manifest.id in resolved) return true
+            if (manifest.id in failed) return false
+            if (!visiting.add(manifest.id)) {
+                failed[manifest.id] = "Circular module dependency detected involving '${manifest.id}'"
+                return false
+            }
+
+            var failureReason: String? = null
+            for ((depId, requiredRange) in manifest.dependencies) {
+                val loadedVer = alreadyLoadedVersions[depId]
+                if (loadedVer != null) {
+                    if (!requiredRange.matches(loadedVer)) {
+                        failureReason = "Module '${manifest.id}' requires '$depId' $requiredRange, but loaded version is $loadedVer"
+                        break
+                    }
+                    continue
+                }
+                val dep = byId[depId]
+                if (dep == null) {
+                    failureReason = "Module '${manifest.id}' requires missing library dependency '$depId' ($requiredRange)"
+                    break
+                }
+                if (!requiredRange.matches(dep.version)) {
+                    failureReason = "Module '${manifest.id}' requires '$depId' $requiredRange, but found ${dep.version}"
+                    break
+                }
+                if (dep.id in visiting) {
+                    failureReason = "Circular module dependency detected between '${manifest.id}' and '${dep.id}'"
+                    break
+                }
+                if (!visit(dep)) {
+                    val upstream = failed[dep.id] ?: "dependency '${dep.id}' failed to resolve"
+                    failureReason = "Module '${manifest.id}' skipped because $upstream"
+                    break
+                }
+            }
+
+            visiting.remove(manifest.id)
+            if (failureReason != null) {
+                failed[manifest.id] = failureReason
+                return false
+            }
+            resolved.add(manifest.id)
+            ordered.add(manifest)
+            return true
+        }
+
+        val sorted = manifests.sortedWith(compareByDescending<ModuleManifest> { it.isLibraryModule }.thenBy { it.id })
+        for (manifest in sorted) {
+            visit(manifest)
+        }
+        return PartitionedDependencyResolution(ordered = ordered, failures = failed)
     }
 }
 

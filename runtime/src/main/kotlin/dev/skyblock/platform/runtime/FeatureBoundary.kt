@@ -41,6 +41,10 @@ data class FeatureHealthSnapshot(
     val lastExecutionMs: Double,
     val trackedResources: Int,
     val lastErrorSummary: String?,
+    val avgExecutionMs: Double = lastExecutionMs,
+    val peakExecutionMs: Double = lastExecutionMs,
+    val totalCalls: Long = 0L,
+    val crashCount: Int = 0,
 )
 
 /**
@@ -104,9 +108,25 @@ class FeatureBoundary(
     private val onFeatureTrip: (FeatureKey, Throwable, Int) -> Unit,
     private val onDiagnostic: (DiagnosticEntry) -> Unit,
 ) {
+    private class FeatureMetrics {
+        @Volatile var lastMs: Double = 0.0
+        @Volatile var emaMs: Double = 0.0
+        @Volatile var peakMs: Double = 0.0
+        @Volatile var calls: Long = 0L
+        @Volatile var crashes: Int = 0
+
+        fun record(elapsedMs: Double) {
+            lastMs = elapsedMs
+            val c = calls + 1L
+            calls = c
+            emaMs = if (c == 1L) elapsedMs else (emaMs * 0.90 + elapsedMs * 0.10)
+            if (elapsedMs > peakMs) peakMs = elapsedMs
+        }
+    }
+
     private val states = ConcurrentHashMap<FeatureKey, LifecycleState>()
     private val trackers = ConcurrentHashMap<FeatureKey, FeatureResourceTracker>()
-    private val lastDurationMs = ConcurrentHashMap<FeatureKey, Double>()
+    private val metrics = ConcurrentHashMap<FeatureKey, FeatureMetrics>()
     private val lastError = ConcurrentHashMap<FeatureKey, String>()
     private val diagSeq = AtomicInteger(0)
 
@@ -130,7 +150,7 @@ class FeatureBoundary(
         return try {
             val result = block()
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-            lastDurationMs[key] = elapsedMs
+            metrics.computeIfAbsent(key) { FeatureMetrics() }.record(elapsedMs)
             result
         } catch (t: Throwable) {
             tripBreaker(key, operation, t)
@@ -142,7 +162,8 @@ class FeatureBoundary(
         val startNs = System.nanoTime()
         return try {
             block()
-            lastDurationMs[key] = (System.nanoTime() - startNs) / 1_000_000.0
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+            metrics.computeIfAbsent(key) { FeatureMetrics() }.lastMs = elapsedMs
             true
         } catch (t: Throwable) {
             tripBreaker(key, operation, t)
@@ -153,10 +174,12 @@ class FeatureBoundary(
     private fun tripBreaker(key: FeatureKey, operation: String, error: Throwable) {
         states[key] = LifecycleState.CRASHED_PAUSED
         val swept = trackerFor(key).sweepAll()
+        val m = metrics.computeIfAbsent(key) { FeatureMetrics() }
+        m.crashes += 1
         val summary = "${error::class.simpleName}: ${error.message ?: operation}"
         lastError[key] = summary
 
-        val frames = error.stackTrace.take(6).map { frame ->
+        val frames = error.stackTrace.take(8).map { frame ->
             "  at ${frame.className}.${frame.methodName}(${frame.fileName ?: "Unknown"}:${frame.lineNumber})"
         }
 
@@ -175,17 +198,33 @@ class FeatureBoundary(
         onFeatureTrip(key, error, swept)
     }
 
-    fun healthSnapshot(key: FeatureKey): FeatureHealthSnapshot = FeatureHealthSnapshot(
-        key = key,
-        state = stateOf(key),
-        lastExecutionMs = lastDurationMs[key] ?: 0.0,
-        trackedResources = trackerFor(key).activeCount(),
-        lastErrorSummary = lastError[key],
-    )
+    fun healthSnapshot(key: FeatureKey): FeatureHealthSnapshot {
+        val m = metrics[key]
+        return FeatureHealthSnapshot(
+            key = key,
+            state = stateOf(key),
+            lastExecutionMs = m?.lastMs ?: 0.0,
+            trackedResources = trackerFor(key).activeCount(),
+            lastErrorSummary = lastError[key],
+            avgExecutionMs = m?.emaMs ?: 0.0,
+            peakExecutionMs = m?.peakMs ?: 0.0,
+            totalCalls = m?.calls ?: 0L,
+            crashCount = m?.crashes ?: 0,
+        )
+    }
+
+    fun resetProfiler() {
+        for (m in metrics.values) {
+            m.lastMs = 0.0
+            m.emaMs = 0.0
+            m.peakMs = 0.0
+            m.calls = 0L
+        }
+    }
 
     fun removeFeature(key: FeatureKey): Int {
         states.remove(key)
-        lastDurationMs.remove(key)
+        metrics.remove(key)
         lastError.remove(key)
         return trackers.remove(key)?.sweepAll() ?: 0
     }
