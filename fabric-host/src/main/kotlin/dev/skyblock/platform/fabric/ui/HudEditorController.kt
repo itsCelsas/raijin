@@ -9,6 +9,7 @@ data class SnapGuideLine(
     val vertical: Boolean,
     val position: Int,
     val accent: Boolean,
+    val label: String? = null,
 )
 
 enum class ResizeCorner {
@@ -39,8 +40,10 @@ data class HudProviderChoice(
 data class HudBottomBarLayout(
     val barRect: UiRect,
     val snapRect: UiRect,
+    val gridRect: UiRect,
     val hiddenRect: UiRect,
     val profileRect: UiRect,
+    val undoRect: UiRect?,
     val hintRect: UiRect?,
     val doneRect: UiRect,
 )
@@ -64,12 +67,22 @@ class HudEditorController(
     private val runtime: PlatformRuntime,
 ) {
     var snapEnabled: Boolean = true
+    var showGrid: Boolean = false
+    var hiddenDrawerOpen: Boolean = false
     var selectedAnchorKey: String? = null
     var draggingAnchorKey: String? = null
     var resizingAnchorKey: String? = null
     var resizingCorner: ResizeCorner? = null
     var contextMenu: HudContextMenuState? = null
     val activeSnapLines: MutableList<SnapGuideLine> = mutableListOf()
+
+    private val undoStack = ArrayDeque<HudAnchor>()
+    private val redoStack = ArrayDeque<HudAnchor>()
+    private var dragSnapshotBefore: HudAnchor? = null
+    private var resizeSnapshotBefore: HudAnchor? = null
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
 
     private var dragOffsetX: Double = 0.0
     private var dragOffsetY: Double = 0.0
@@ -78,9 +91,34 @@ class HudEditorController(
 
     fun widgets(): List<RegisteredHudWidget> = runtime.registeredHudWidgets()
 
-    fun hiddenCount(): Int = widgets().count { w ->
-        val a = anchorFor(w)
-        !a.visible
+    fun hiddenWidgets(): List<RegisteredHudWidget> = widgets().filter { !anchorFor(it).visible }
+
+    fun hiddenCount(): Int = hiddenWidgets().size
+
+    private fun pushUndoSnapshot(before: HudAnchor) {
+        val current = runtime.hudAnchor(before.anchorKey)
+        if (current == before) return
+        undoStack.addLast(before)
+        while (undoStack.size > 40) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    fun undo(): Boolean {
+        val prev = undoStack.removeLastOrNull() ?: return false
+        val current = runtime.hudAnchor(prev.anchorKey)
+        if (current != null) redoStack.addLast(current)
+        runtime.updateHudAnchor(prev)
+        selectedAnchorKey = prev.anchorKey
+        return true
+    }
+
+    fun redo(): Boolean {
+        val next = redoStack.removeLastOrNull() ?: return false
+        val current = runtime.hudAnchor(next.anchorKey)
+        if (current != null) undoStack.addLast(current)
+        runtime.updateHudAnchor(next)
+        selectedAnchorKey = next.anchorKey
+        return true
     }
 
     fun anchorFor(
@@ -117,28 +155,50 @@ class HudEditorController(
         val compact = viewportWidth <= 720 || viewportHeight <= 400
         val bh = if (compact) 28 else 32
         val bottomMargin = if (compact) 8 else 16
-        val showHint = viewportWidth >= 500
-        val bw = (if (showHint) 392 else 300).coerceAtMost((viewportWidth - 16).coerceAtLeast(240))
+        val showHint = viewportWidth >= 560
+        val bw = (if (showHint) 490 else 380).coerceAtMost((viewportWidth - 16).coerceAtLeast(260))
         val bx = (viewportWidth - bw) / 2
         val by = (viewportHeight - bh - bottomMargin).coerceAtLeast(8)
         val barRect = UiRect(bx, by, bw, bh)
 
-        val doneW = if (compact) 54 else 66
-        val snapW = if (compact) 48 else 56
-        val hiddenW = if (compact) 74 else 84
-        val profileW = if (compact) 52 else 58
+        val emblemPad = 24
+        val doneW = if (compact) 52 else 62
+        val snapW = if (compact) 42 else 48
+        val gridW = if (compact) 38 else 42
+        val hiddenW = if (compact) 70 else 78
+        val profileW = if (compact) 46 else 52
+        val undoW = if (compact) 38 else 42
 
-        val snapRect = UiRect(bx + 2, by + 2, snapW, bh - 4)
-        val hiddenRect = UiRect(snapRect.right + 1, by + 2, hiddenW, bh - 4)
+        val snapRect = UiRect(bx + emblemPad, by + 2, snapW, bh - 4)
+        val gridRect = UiRect(snapRect.right + 1, by + 2, gridW, bh - 4)
+        val hiddenRect = UiRect(gridRect.right + 1, by + 2, hiddenW, bh - 4)
         val profileRect = UiRect(hiddenRect.right + 1, by + 2, profileW, bh - 4)
         val doneRect = UiRect(bx + bw - doneW - 5, by + 4, doneW, bh - 8)
-        val hintW = doneRect.x - profileRect.right - 8
-        val hintRect = if (showHint && hintW >= 68) {
-            UiRect(profileRect.right + 4, by + 2, hintW, bh - 4)
+        val undoRect = if (profileRect.right + undoW + 6 < doneRect.x) {
+            UiRect(profileRect.right + 1, by + 2, undoW, bh - 4)
         } else {
             null
         }
-        return HudBottomBarLayout(barRect, snapRect, hiddenRect, profileRect, hintRect, doneRect)
+        val afterControls = undoRect?.right ?: profileRect.right
+        val hintW = doneRect.x - afterControls - 8
+        val hintRect = if (showHint && hintW >= 68) {
+            UiRect(afterControls + 4, by + 2, hintW, bh - 4)
+        } else {
+            null
+        }
+        return HudBottomBarLayout(barRect, snapRect, gridRect, hiddenRect, profileRect, undoRect, hintRect, doneRect)
+    }
+
+    fun computeHiddenDrawerRect(viewportWidth: Int, viewportHeight: Int): UiRect? {
+        if (!hiddenDrawerOpen) return null
+        val bar = computeBottomBarLayout(viewportWidth, viewportHeight)
+        val items = hiddenWidgets()
+        val w = 186.coerceAtMost((viewportWidth - 16).coerceAtLeast(150))
+        val rowH = 20
+        val h = (26 + items.size.coerceAtLeast(1) * rowH + 26).coerceAtMost((bar.barRect.y - 16).coerceAtLeast(64))
+        val x = bar.hiddenRect.x.coerceIn(8, (viewportWidth - w - 8).coerceAtLeast(8))
+        val y = (bar.barRect.y - h - 6).coerceAtLeast(8)
+        return UiRect(x, y, w, h)
     }
 
     fun computeContextMenuLayout(
@@ -264,7 +324,9 @@ class HudEditorController(
     ): Boolean {
         val (reg, corner) = hitTestResizeHandle(mouseX, mouseY, viewportWidth, viewportHeight) ?: return false
         contextMenu = null
+        hiddenDrawerOpen = false
         val a = anchorFor(reg, viewportWidth, viewportHeight)
+        resizeSnapshotBefore = a
         val w = reg.widget.baseWidth * a.scale
         val h = reg.widget.baseHeight * a.scale
         resizingAnchorKey = a.anchorKey
@@ -318,6 +380,8 @@ class HudEditorController(
     }
 
     fun endResize() {
+        resizeSnapshotBefore?.let { pushUndoSnapshot(it) }
+        resizeSnapshotBefore = null
         resizingAnchorKey = null
         resizingCorner = null
     }
@@ -329,11 +393,13 @@ class HudEditorController(
         viewportHeight: Int = 0,
     ): Boolean {
         contextMenu = null
+        hiddenDrawerOpen = false
         val hit = hitTest(mouseX, mouseY, viewportWidth, viewportHeight) ?: run {
             selectedAnchorKey = null
             return false
         }
         val anchor = anchorFor(hit, viewportWidth, viewportHeight)
+        dragSnapshotBefore = anchor
         selectedAnchorKey = anchor.anchorKey
         draggingAnchorKey = anchor.anchorKey
         dragOffsetX = mouseX - anchor.x
@@ -357,33 +423,98 @@ class HudEditorController(
             val centerX = viewportWidth / 2.0
             val centerY = viewportHeight / 2.0
 
+            var snappedX = false
+            var snappedY = false
+
             when {
                 abs(targetX - margin) <= snapThreshold -> {
                     targetX = margin
-                    activeSnapLines.add(SnapGuideLine(vertical = true, position = margin.toInt(), accent = true))
+                    activeSnapLines.add(SnapGuideLine(vertical = true, position = margin.toInt(), accent = true, label = "${margin.toInt()}px"))
+                    snappedX = true
                 }
                 abs((targetX + w) - (viewportWidth - margin)) <= snapThreshold -> {
                     targetX = viewportWidth - margin - w
-                    activeSnapLines.add(SnapGuideLine(vertical = true, position = (viewportWidth - margin).toInt(), accent = true))
+                    activeSnapLines.add(SnapGuideLine(vertical = true, position = (viewportWidth - margin).toInt(), accent = true, label = "${margin.toInt()}px"))
+                    snappedX = true
                 }
                 abs((targetX + w / 2.0) - centerX) <= snapThreshold -> {
                     targetX = centerX - w / 2.0
-                    activeSnapLines.add(SnapGuideLine(vertical = true, position = centerX.toInt(), accent = false))
+                    activeSnapLines.add(SnapGuideLine(vertical = true, position = centerX.toInt(), accent = false, label = "Center X"))
+                    snappedX = true
                 }
             }
 
             when {
                 abs(targetY - margin) <= snapThreshold -> {
                     targetY = margin
-                    activeSnapLines.add(SnapGuideLine(vertical = false, position = margin.toInt(), accent = true))
+                    activeSnapLines.add(SnapGuideLine(vertical = false, position = margin.toInt(), accent = true, label = "${margin.toInt()}px"))
+                    snappedY = true
                 }
                 abs((targetY + h) - (viewportHeight - margin)) <= snapThreshold -> {
                     targetY = viewportHeight - margin - h
-                    activeSnapLines.add(SnapGuideLine(vertical = false, position = (viewportHeight - margin).toInt(), accent = true))
+                    activeSnapLines.add(SnapGuideLine(vertical = false, position = (viewportHeight - margin).toInt(), accent = true, label = "${margin.toInt()}px"))
+                    snappedY = true
                 }
                 abs((targetY + h / 2.0) - centerY) <= snapThreshold -> {
                     targetY = centerY - h / 2.0
-                    activeSnapLines.add(SnapGuideLine(vertical = false, position = centerY.toInt(), accent = false))
+                    activeSnapLines.add(SnapGuideLine(vertical = false, position = centerY.toInt(), accent = false, label = "Center Y"))
+                    snappedY = true
+                }
+            }
+
+            // Widget-to-widget magnetic edge and center snapping
+            if (!snappedX || !snappedY) {
+                for (other in widgets()) {
+                    if (other.widget.anchorKey == key) continue
+                    val oa = anchorFor(other, viewportWidth, viewportHeight)
+                    if (!oa.visible) continue
+                    val ow = other.widget.baseWidth * oa.scale
+                    val oh = other.widget.baseHeight * oa.scale
+                    val oRight = oa.x + ow
+                    val oBottom = oa.y + oh
+                    val oCenterX = oa.x + ow / 2.0
+                    val oCenterY = oa.y + oh / 2.0
+
+                    if (!snappedX) {
+                        when {
+                            abs(targetX - oa.x) <= snapThreshold -> {
+                                targetX = oa.x
+                                activeSnapLines.add(SnapGuideLine(vertical = true, position = oa.x.toInt(), accent = true, label = "Align L"))
+                                snappedX = true
+                            }
+                            abs((targetX + w) - oRight) <= snapThreshold -> {
+                                targetX = oRight - w
+                                activeSnapLines.add(SnapGuideLine(vertical = true, position = oRight.toInt(), accent = true, label = "Align R"))
+                                snappedX = true
+                            }
+                            abs((targetX + w / 2.0) - oCenterX) <= snapThreshold -> {
+                                targetX = oCenterX - w / 2.0
+                                activeSnapLines.add(SnapGuideLine(vertical = true, position = oCenterX.toInt(), accent = false, label = "Align C"))
+                                snappedX = true
+                            }
+                        }
+                    }
+
+                    if (!snappedY) {
+                        when {
+                            abs(targetY - oa.y) <= snapThreshold -> {
+                                targetY = oa.y
+                                activeSnapLines.add(SnapGuideLine(vertical = false, position = oa.y.toInt(), accent = true, label = "Align T"))
+                                snappedY = true
+                            }
+                            abs((targetY + h) - oBottom) <= snapThreshold -> {
+                                targetY = oBottom - h
+                                activeSnapLines.add(SnapGuideLine(vertical = false, position = oBottom.toInt(), accent = true, label = "Align B"))
+                                snappedY = true
+                            }
+                            abs((targetY + h / 2.0) - oCenterY) <= snapThreshold -> {
+                                targetY = oCenterY - h / 2.0
+                                activeSnapLines.add(SnapGuideLine(vertical = false, position = oCenterY.toInt(), accent = false, label = "Align C"))
+                                snappedY = true
+                            }
+                        }
+                    }
+                    if (snappedX && snappedY) break
                 }
             }
         }
@@ -394,8 +525,26 @@ class HudEditorController(
     }
 
     fun endDrag() {
+        dragSnapshotBefore?.let { pushUndoSnapshot(it) }
+        dragSnapshotBefore = null
         draggingAnchorKey = null
         activeSnapLines.clear()
+    }
+
+    fun scaleByScroll(mouseX: Double, mouseY: Double, deltaY: Double, viewportWidth: Int, viewportHeight: Int): Boolean {
+        val target = hitTest(mouseX, mouseY, viewportWidth, viewportHeight)
+            ?: selectedAnchorKey?.let { key -> widgets().firstOrNull { it.widget.anchorKey == key } }
+            ?: return false
+        val cur = anchorFor(target, viewportWidth, viewportHeight)
+        val step = if (deltaY > 0.0) 0.05 else -0.05
+        val nextScale = (Math.round((cur.scale + step) * 20.0) / 20.0).coerceIn(0.5, 3.0)
+        if (abs(nextScale - cur.scale) < 0.001) return false
+        selectedAnchorKey = cur.anchorKey
+        val updated = cur.copy(scale = nextScale)
+            .clamped(viewportWidth, viewportHeight, target.widget.baseWidth.toDouble(), target.widget.baseHeight.toDouble())
+        runtime.updateHudAnchor(updated)
+        pushUndoSnapshot(cur)
+        return true
     }
 
     fun nudgeSelected(dx: Int, dy: Int, viewportWidth: Int, viewportHeight: Int): Boolean {
@@ -405,6 +554,7 @@ class HudEditorController(
         val updated = cur.copy(x = cur.x + dx, y = cur.y + dy)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
+        pushUndoSnapshot(cur)
         return true
     }
 
@@ -449,7 +599,17 @@ class HudEditorController(
         val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
         val cur = anchorFor(reg)
         runtime.updateHudAnchor(cur.copy(visible = false))
+        pushUndoSnapshot(cur)
         contextMenu = null
+    }
+
+    fun showWidget(anchorKey: String) {
+        val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
+        val cur = anchorFor(reg)
+        runtime.updateHudAnchor(cur.copy(visible = true))
+        pushUndoSnapshot(cur)
+        selectedAnchorKey = anchorKey
+        if (hiddenCount() == 0) hiddenDrawerOpen = false
     }
 
     fun showAllHidden() {
@@ -459,10 +619,14 @@ class HudEditorController(
                 runtime.updateHudAnchor(cur.copy(visible = true))
             }
         }
+        hiddenDrawerOpen = false
     }
 
     fun resetPosition(anchorKey: String) {
+        val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey }
+        val before = reg?.let { anchorFor(it) }
         runtime.resetHudAnchor(anchorKey)
+        before?.let { pushUndoSnapshot(it) }
         contextMenu = null
     }
 

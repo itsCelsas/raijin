@@ -43,16 +43,48 @@ class BuiltinCoreModule : SkyblockModule {
                 override val displayName = "Stats Bar"
                 override val defaultX = 218.0
                 override val defaultY = 10.0
-                override val baseWidth = 204
-                override val baseHeight = 18
+                override val baseWidth = 216
+                override val baseHeight = 20
                 override val sharedCanonical = true
 
                 override fun render(ctx: HudRenderContext2D, previewMode: Boolean) {
-                    ctx.fillRoundedRect(0, 0, baseWidth, baseHeight, 3, ctx.theme.hudSurfaceTint)
+                    val snap = context.skyblockData.snapshot()
+                    val bar = snap.player.actionBarText
+                    val hpStr = if (!previewMode && bar.isNotBlank()) {
+                        HP_REGEX.find(bar)?.groupValues?.getOrNull(1)?.let { "$it HP" }
+                            ?: "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()} HP"
+                    } else if (!previewMode && snap.player.maxHealth > 0f && !snap.location.inSkyBlock) {
+                        "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()} HP"
+                    } else {
+                        "14,200 HP"
+                    }
+                    val midStr = if (!previewMode && bar.isNotBlank()) {
+                        DEF_REGEX.find(bar)?.groupValues?.getOrNull(1)?.let { "$it DEF" }
+                            ?: "${snap.player.fps.coerceAtLeast(0)} FPS"
+                    } else if (!previewMode && !snap.location.inSkyBlock) {
+                        "${snap.player.fps.coerceAtLeast(0)} FPS"
+                    } else {
+                        "2,410 DEF"
+                    }
+                    val rightStr = if (!previewMode && bar.isNotBlank()) {
+                        MANA_REGEX.find(bar)?.groupValues?.getOrNull(1)?.let { "$it MANA" }
+                            ?: String.format("%.1f TPS", snap.player.serverTps)
+                    } else if (!previewMode && !snap.location.inSkyBlock) {
+                        String.format("%.1f TPS", snap.player.serverTps)
+                    } else {
+                        "6,840 MANA"
+                    }
+
+                    ctx.fillRoundedRect(0, 0, baseWidth, baseHeight, 4, ctx.theme.hudSurfaceTint)
                     ctx.drawOutlineRect(0, 0, baseWidth, baseHeight, ctx.theme.panelBorder, 1)
-                    ctx.drawText("14,200 HP", 8, 5, 0xFFF85149.toInt())
-                    ctx.drawText("2,410 DEF", 72, 5, 0xFF3FB950.toInt())
-                    ctx.drawText("6,840 MANA", 136, 5, ctx.theme.hudAccentOrNeutral)
+                    // Subtle colored bottom accent segments per stat
+                    ctx.fillRect(4, baseHeight - 2, 62, 2, 0xFFF85149.toInt())
+                    ctx.fillRect(76, baseHeight - 2, 62, 2, 0xFF3FB950.toInt())
+                    ctx.fillRect(148, baseHeight - 2, 64, 2, ctx.theme.hudAccentOrNeutral)
+
+                    ctx.drawText(hpStr, 8, 5, 0xFFF85149.toInt())
+                    ctx.drawText(midStr, 78, 5, 0xFF3FB950.toInt())
+                    ctx.drawText(rightStr, 148, 5, ctx.theme.hudAccentOrNeutral)
                 }
             })
         }
@@ -129,5 +161,11 @@ class BuiltinCoreModule : SkyblockModule {
                 }
             })
         }
+    }
+
+    companion object {
+        private val HP_REGEX = Regex("""([0-9,]+)/[0-9,]+❤""")
+        private val DEF_REGEX = Regex("""([0-9,]+)❈\s*Defense""")
+        private val MANA_REGEX = Regex("""([0-9,]+)/[0-9,]+✎\s*Mana""")
     }
 }

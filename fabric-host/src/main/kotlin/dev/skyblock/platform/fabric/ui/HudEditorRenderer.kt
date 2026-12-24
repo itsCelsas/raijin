@@ -21,17 +21,44 @@ class HudEditorRenderer(
         val tokens = runtime.currentTokens()
         val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
 
-        // 1. Magnetic dashed snap guide lines while dragging (matches SVG 03)
+        // 0. Optional subtle alignment grid overlay
+        if (controller.showGrid) {
+            val step = if (density.compact) 24 else 32
+            var gx = step
+            while (gx < viewportWidth) {
+                canvas.fillRect(gx, 0, 1, viewportHeight, 0x12FFFFFF)
+                gx += step
+            }
+            var gy = step
+            while (gy < viewportHeight) {
+                canvas.fillRect(0, gy, viewportWidth, 1, 0x12FFFFFF)
+                gy += step
+            }
+        }
+
+        // 1. Magnetic dashed snap guide lines with pixel/alignment badges while dragging
         for (line in controller.activeSnapLines) {
             val color = if (line.accent) {
-                UiDrawPrimitives.multiplyAlpha(tokens.hudSelectionOutline, 0.55)
+                UiDrawPrimitives.multiplyAlpha(tokens.hudSelectionOutline, 0.72)
             } else {
-                0x28FFFFFF
+                0x3CFFFFFF
             }
             if (line.vertical) {
                 UiDrawPrimitives.drawDashedLine(canvas, line.position, 0, line.position, viewportHeight, color, 3, 4)
+                line.label?.let { lbl ->
+                    val tw = canvas.measureText(lbl, density.metaTextScale) + 8
+                    val bx = (line.position + 4).coerceIn(6, (viewportWidth - tw - 6).coerceAtLeast(6))
+                    UiDrawPrimitives.fillRoundedRect(canvas, bx.toFloat(), 6f, tw.toFloat(), 13f, 3f, 0xE810141E.toInt())
+                    canvas.drawText(lbl, (bx + 4).toFloat(), 8f, if (line.accent) tokens.accentColor else 0xFFD5DBE6.toInt(), density.metaTextScale)
+                }
             } else {
                 UiDrawPrimitives.drawDashedLine(canvas, 0, line.position, viewportWidth, line.position, color, 3, 4)
+                line.label?.let { lbl ->
+                    val tw = canvas.measureText(lbl, density.metaTextScale) + 8
+                    val by = (line.position + 4).coerceIn(6, (viewportHeight - 48).coerceAtLeast(6))
+                    UiDrawPrimitives.fillRoundedRect(canvas, 6f, by.toFloat(), tw.toFloat(), 13f, 3f, 0xE810141E.toInt())
+                    canvas.drawText(lbl, 10f, (by + 2).toFloat(), if (line.accent) tokens.accentColor else 0xFFD5DBE6.toInt(), density.metaTextScale)
+                }
             }
         }
 
@@ -75,11 +102,25 @@ class HudEditorRenderer(
                     val active = controller.resizingCorner == corner || hoveredHandle?.second == corner
                     drawCornerHandle(canvas, pt.first, pt.second, tokens.hudSelectionOutline, active)
                 }
+
+                // Floating live coordinate & scale readout pill for selected widget
+                val pillText = "${reg.widget.displayName} · X:${rect.x} Y:${rect.y} · ${String.format("%.2fx", anchor.scale)}"
+                val pillW = (canvas.measureText(pillText, density.metaTextScale) + 12).coerceAtMost(viewportWidth - 16)
+                val pillH = 15
+                val px = rect.x.coerceIn(6, (viewportWidth - pillW - 6).coerceAtLeast(6))
+                val py = if (rect.y >= pillH + 8) rect.y - pillH - 5 else (rect.bottom + 5).coerceAtMost(viewportHeight - 48)
+                UiDrawPrimitives.fillRoundedRect(canvas, px.toFloat(), py.toFloat(), pillW.toFloat(), pillH.toFloat(), 3.5f, 0xEC10141E.toInt())
+                UiDrawPrimitives.strokeRoundedRect(canvas, px.toFloat(), py.toFloat(), pillW.toFloat(), pillH.toFloat(), 3.5f, UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.72), 1f)
+                val pty = py + (pillH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+                UiDrawPrimitives.drawTextTruncated(canvas, pillText, (px + 6).toFloat(), pty, pillW - 12, 0xFFF4F7FC.toInt(), density.metaTextScale)
             } else {
                 val borderCol = if (hovered) 0xCC7D8596.toInt() else 0xAA424959.toInt()
                 UiDrawPrimitives.drawDashedRoundedRect(canvas, rect.x, rect.y, rect.w, rect.h, borderCol, 3, 3)
             }
         }
+
+        // 2b. Optional Hidden Widgets Popover Drawer
+        renderHiddenDrawer(canvas, tokens, density, viewportWidth, viewportHeight, mouseX, mouseY)
 
         // 3. Right-click Context Menu (and optional Provider picker submenu)
         controller.contextMenu?.let { menu ->
@@ -144,7 +185,7 @@ class HudEditorRenderer(
         val fillW = (sr.w * norm).roundToInt().coerceIn(0, sr.w)
         if (fillW > 0) {
             UiDrawPrimitives.fillRoundedRect(canvas, sr.x.toFloat(), sr.y.toFloat(), fillW.toFloat(), sr.h.toFloat(), 3.5f, tokens.sliderFillColor)
-            canvas.fillRect(sr.x + (fillW - 2).coerceAtLeast(0), sr.y + 1, 2, (sr.h - 2).coerceAtLeast(1), tokens.accentColor)
+            canvas.fillRect(sr.x + 1, sr.y + sr.h - 2, (fillW - 1).coerceAtLeast(1), 2, tokens.accentColor)
         }
         val scText = String.format("%.2fx", scale)
         val scW = canvas.measureText(scText, metaScale)
@@ -222,6 +263,53 @@ class HudEditorRenderer(
         }
     }
 
+    private fun renderHiddenDrawer(
+        canvas: UiCanvas,
+        tokens: UiThemeTokens,
+        density: UiDensityProfile,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        mouseX: Int,
+        mouseY: Int,
+    ) {
+        val dr = controller.computeHiddenDrawerRect(viewportWidth, viewportHeight) ?: return
+        val hidden = controller.hiddenWidgets()
+        val metaScale = density.metaTextScale
+
+        UiDrawPrimitives.drawSoftShadow(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, offsetY = 5f, spread = 5f, maxAlpha = 0x6A)
+        UiDrawPrimitives.fillRoundedRect(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, 0xF8121621.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, tokens.panelBorder, 1f)
+
+        canvas.drawText("Hidden HUDs (${hidden.size})", (dr.x + 10).toFloat(), (dr.y + 7).toFloat(), 0xFFF4F7FC.toInt(), metaScale)
+        UiDrawPrimitives.drawHorizontalDivider(canvas, dr.x + 1, dr.y + 22, dr.w - 2, 0xFF222838.toInt())
+
+        var ry = dr.y + 26
+        if (hidden.isEmpty()) {
+            canvas.drawText("All HUD widgets visible", (dr.x + 10).toFloat(), (ry + 4).toFloat(), 0xFF7B879E.toInt(), metaScale)
+        } else {
+            for (reg in hidden) {
+                if (ry + 20 > dr.bottom - 24) break
+                val rowRect = UiRect(dr.x + 5, ry, dr.w - 10, 18)
+                val hov = rowRect.contains(mouseX.toDouble(), mouseY.toDouble())
+                if (hov) UiDrawPrimitives.fillRoundedRect(canvas, rowRect.x.toFloat(), rowRect.y.toFloat(), rowRect.w.toFloat(), rowRect.h.toFloat(), 3f, 0x1AFFFFFF)
+                val showW = canvas.measureText("Show", metaScale)
+                val ty = rowRect.y + (rowRect.h - canvas.lineHeight(metaScale)) / 2f + 0.5f
+                UiDrawPrimitives.drawTextTruncated(canvas, reg.widget.displayName, (rowRect.x + 5).toFloat(), ty, rowRect.w - showW - 14, 0xFFD5DBE6.toInt(), metaScale)
+                canvas.drawText("Show", (rowRect.right - 5 - showW).toFloat(), ty, tokens.accentColor, metaScale)
+                ry += 20
+            }
+        }
+
+        val footY = dr.bottom - 22
+        UiDrawPrimitives.drawHorizontalDivider(canvas, dr.x + 1, footY, dr.w - 2, 0xFF222838.toInt())
+        val allRect = UiRect(dr.x + 6, footY + 3, dr.w - 12, 16)
+        val allHov = allRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (allHov && hidden.isNotEmpty()) UiDrawPrimitives.fillRoundedRect(canvas, allRect.x.toFloat(), allRect.y.toFloat(), allRect.w.toFloat(), allRect.h.toFloat(), 3f, 0x1AFFFFFF)
+        val allLabel = "Show All"
+        val aw = canvas.measureText(allLabel, metaScale)
+        canvas.drawText(allLabel, (allRect.centerX - aw / 2).toFloat(), footY + 6f, if (hidden.isNotEmpty()) tokens.accentColor else 0xFF5A6378.toInt(), metaScale)
+    }
+
     private fun renderBottomBar(
         canvas: UiCanvas,
         tokens: UiThemeTokens,
@@ -233,30 +321,42 @@ class HudEditorRenderer(
     ) {
         val bar = controller.computeBottomBarLayout(viewportWidth, viewportHeight)
         val r = bar.barRect
-        val scale = density.textScale
+        val scale = density.metaTextScale
         val textY = r.y + (r.h - canvas.lineHeight(scale)) / 2f + 0.5f
 
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, offsetY = 5f, spread = 6f, maxAlpha = 0x5A)
-        UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, tokens.panelBackground)
+        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, offsetY = 5f, spread = 5f, maxAlpha = 0x5E)
+        UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, 0xF210141D.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, tokens.panelBorder, 1f)
+
+        // Strata isometric emblem on left
+        val emblemSize = (r.h - 10).coerceIn(12, 18).toFloat()
+        UiDrawPrimitives.drawStrataEmblem(canvas, (r.x + 6).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
+
+        val divY = r.y + 6
+        val divH = r.h - 12
+        UiDrawPrimitives.drawVerticalDivider(canvas, bar.snapRect.x - 1, divY, divH, 0xFF222838.toInt())
 
         // Snap toggle
         val snapHov = bar.snapRect.contains(mouseX.toDouble(), mouseY.toDouble())
         if (snapHov) UiDrawPrimitives.fillRoundedRect(canvas, (bar.snapRect.x + 2).toFloat(), (bar.snapRect.y + 2).toFloat(), (bar.snapRect.w - 4).toFloat(), (bar.snapRect.h - 4).toFloat(), 4f, 0x18FFFFFF)
         val snapW = canvas.measureText("Snap", scale)
         canvas.drawText("Snap", (bar.snapRect.centerX - snapW / 2).toFloat(), textY, if (controller.snapEnabled) tokens.accentColor else 0xFF676F80.toInt(), scale)
+        UiDrawPrimitives.drawVerticalDivider(canvas, bar.snapRect.right, divY, divH, 0xFF222838.toInt())
 
-        val divY = r.y + 6
-        val divH = r.h - 12
-        UiDrawPrimitives.drawVerticalDivider(canvas, bar.snapRect.right, divY, divH, 0xFF222530.toInt())
+        // Grid toggle
+        val gridHov = bar.gridRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (gridHov) UiDrawPrimitives.fillRoundedRect(canvas, (bar.gridRect.x + 2).toFloat(), (bar.gridRect.y + 2).toFloat(), (bar.gridRect.w - 4).toFloat(), (bar.gridRect.h - 4).toFloat(), 4f, 0x18FFFFFF)
+        val gridW = canvas.measureText("Grid", scale)
+        canvas.drawText("Grid", (bar.gridRect.centerX - gridW / 2).toFloat(), textY, if (controller.showGrid) tokens.accentColor else 0xFF676F80.toInt(), scale)
+        UiDrawPrimitives.drawVerticalDivider(canvas, bar.gridRect.right, divY, divH, 0xFF222838.toInt())
 
-        // Hidden count
-        val hidHov = bar.hiddenRect.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (hidHov) UiDrawPrimitives.fillRoundedRect(canvas, (bar.hiddenRect.x + 2).toFloat(), (bar.hiddenRect.y + 2).toFloat(), (bar.hiddenRect.w - 4).toFloat(), (bar.hiddenRect.h - 4).toFloat(), 4f, 0x18FFFFFF)
+        // Hidden count (opens individual Hidden Widgets drawer!)
+        val hidHov = bar.hiddenRect.contains(mouseX.toDouble(), mouseY.toDouble()) || controller.hiddenDrawerOpen
+        if (hidHov) UiDrawPrimitives.fillRoundedRect(canvas, (bar.hiddenRect.x + 2).toFloat(), (bar.hiddenRect.y + 2).toFloat(), (bar.hiddenRect.w - 4).toFloat(), (bar.hiddenRect.h - 4).toFloat(), 4f, if (controller.hiddenDrawerOpen) tokens.activeRowBackground else 0x18FFFFFF)
         val hidLabel = "Hidden (${controller.hiddenCount()})"
         val hidW = canvas.measureText(hidLabel, scale)
-        canvas.drawText(hidLabel, (bar.hiddenRect.centerX - hidW / 2).toFloat(), textY, if (hidHov) 0xFFEDF0F5.toInt() else 0xFF828A9C.toInt(), scale)
-        UiDrawPrimitives.drawVerticalDivider(canvas, bar.hiddenRect.right, divY, divH, 0xFF222530.toInt())
+        canvas.drawText(hidLabel, (bar.hiddenRect.centerX - hidW / 2).toFloat(), textY, if (controller.hiddenDrawerOpen) tokens.accentColor else if (hidHov) 0xFFEDF0F5.toInt() else 0xFF828A9C.toInt(), scale)
+        UiDrawPrimitives.drawVerticalDivider(canvas, bar.hiddenRect.right, divY, divH, 0xFF222838.toInt())
 
         // Profile switcher
         val profHov = bar.profileRect.contains(mouseX.toDouble(), mouseY.toDouble())
@@ -265,11 +365,20 @@ class HudEditorRenderer(
         val pW = canvas.measureText(profName, scale)
         canvas.drawText(profName, (bar.profileRect.centerX - pW / 2).toFloat(), textY, if (profHov) 0xFFF2F5FA.toInt() else 0xFFC7CEDB.toInt(), scale)
 
+        // Undo button
+        bar.undoRect?.let { ur ->
+            UiDrawPrimitives.drawVerticalDivider(canvas, bar.profileRect.right, divY, divH, 0xFF222838.toInt())
+            val uHov = controller.canUndo && ur.contains(mouseX.toDouble(), mouseY.toDouble())
+            if (uHov) UiDrawPrimitives.fillRoundedRect(canvas, (ur.x + 2).toFloat(), (ur.y + 2).toFloat(), (ur.w - 4).toFloat(), (ur.h - 4).toFloat(), 4f, 0x18FFFFFF)
+            val uW = canvas.measureText("Undo", scale)
+            canvas.drawText("Undo", (ur.centerX - uW / 2).toFloat(), textY, if (controller.canUndo) (if (uHov) tokens.accentColor else 0xFFC7CEDB.toInt()) else 0xFF4B5366.toInt(), scale)
+        }
+
         // Optional hint text
         bar.hintRect?.let { hr ->
-            UiDrawPrimitives.drawVerticalDivider(canvas, bar.profileRect.right, divY, divH, 0xFF222530.toInt())
-            val hint = "Strata HUD · R-Click"
-            UiDrawPrimitives.drawTextTruncated(canvas, hint, (hr.x + 6).toFloat(), textY, hr.w - 8, 0xFF676F80.toInt(), scale)
+            UiDrawPrimitives.drawVerticalDivider(canvas, hr.x - 4, divY, divH, 0xFF222838.toInt())
+            val hint = "Strata HUD · Scroll scale · R-Click"
+            UiDrawPrimitives.drawTextTruncated(canvas, hint, (hr.x + 4).toFloat(), textY, hr.w - 6, 0xFF676F80.toInt(), scale)
         }
 
         // Done button (accent pill)

@@ -55,12 +55,43 @@ class HudEditorScreen(
             if (isLeft) {
                 when {
                     bar.snapRect.contains(mx, my) -> controller.snapEnabled = !controller.snapEnabled
-                    bar.hiddenRect.contains(mx, my) -> controller.showAllHidden()
+                    bar.gridRect.contains(mx, my) -> controller.showGrid = !controller.showGrid
+                    bar.hiddenRect.contains(mx, my) -> {
+                        controller.contextMenu = null
+                        controller.hiddenDrawerOpen = !controller.hiddenDrawerOpen
+                    }
                     bar.profileRect.contains(mx, my) -> controller.cycleProfile()
+                    bar.undoRect?.contains(mx, my) == true -> controller.undo()
                     bar.doneRect.contains(mx, my) -> onDone()
                 }
             }
             return true
+        }
+
+        // 1b. Hidden Widgets Popover hit test
+        controller.computeHiddenDrawerRect(width, height)?.let { dr ->
+            if (dr.contains(mx, my)) {
+                if (isLeft) {
+                    val hidden = controller.hiddenWidgets()
+                    val footY = dr.bottom - 22
+                    if (my >= footY) {
+                        controller.showAllHidden()
+                        return true
+                    }
+                    var ry = dr.y + 26
+                    for (reg in hidden) {
+                        if (ry + 20 > footY) break
+                        if (my >= ry && my < ry + 18) {
+                            controller.showWidget(reg.widget.anchorKey)
+                            return true
+                        }
+                        ry += 20
+                    }
+                }
+                return true
+            } else {
+                controller.hiddenDrawerOpen = false
+            }
         }
 
         // 2. Context menu & provider submenu hit test (blocks click-through to widgets beneath)
@@ -152,14 +183,48 @@ class HudEditorScreen(
         return true
     }
 
+    override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double): Boolean {
+        if (controller.contextMenu == null && !controller.hiddenDrawerOpen) {
+            if (controller.scaleByScroll(mouseX, mouseY, verticalAmount, width, height)) {
+                return true
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
+    }
+
     override fun keyPressed(event: KeyEvent): Boolean {
         val key = event.key()
+        val ctrlDown = event.hasControlDown() || event.hasControlDownWithQuirk()
         if (key == InputConstants.KEY_ESCAPE) {
             if (controller.contextMenu != null) {
                 controller.contextMenu = null
                 return true
             }
+            if (controller.hiddenDrawerOpen) {
+                controller.hiddenDrawerOpen = false
+                return true
+            }
             onDone()
+            return true
+        }
+        if (ctrlDown && key == InputConstants.KEY_Z) {
+            return if (event.hasShiftDown()) controller.redo() else controller.undo()
+        }
+        if (ctrlDown && key == InputConstants.KEY_Y) {
+            return controller.redo()
+        }
+        if (key == InputConstants.KEY_G) {
+            controller.showGrid = !controller.showGrid
+            return true
+        }
+        if (key == InputConstants.KEY_H || key == InputConstants.KEY_DELETE) {
+            val sel = controller.selectedAnchorKey ?: return false
+            controller.hideWidget(sel)
+            return true
+        }
+        if (key == InputConstants.KEY_R) {
+            val sel = controller.selectedAnchorKey ?: return false
+            controller.resetPosition(sel)
             return true
         }
         val step = if (event.hasShiftDown()) 5 else 1
