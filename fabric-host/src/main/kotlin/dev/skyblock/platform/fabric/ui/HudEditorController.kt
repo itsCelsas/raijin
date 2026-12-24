@@ -471,6 +471,11 @@ class HudEditorController(
         if (list.isEmpty()) return
         val idx = list.indexOf(runtime.activeProfileName)
         val next = list[(idx + 1) % list.size]
+        contextMenu = null
+        draggingAnchorKey = null
+        resizingAnchorKey = null
+        resizingCorner = null
+        activeSnapLines.clear()
         runtime.switchProfile(next)
     }
 }

@@ -616,9 +616,10 @@ class PlatformRuntime(
     fun activeProviderForSlot(canonicalSlotId: String): String? {
         val resolved = CanonicalSlots.resolveCanonicalId(canonicalSlotId)
         activeProfile.activeSlotProviders[resolved]?.let { return it }
-        return loadedModules.values.firstOrNull { mod ->
-            mod.featuresById.containsKey(resolved)
-        }?.manifest?.id
+        val candidates = loadedModules().filter { mod -> mod.featuresById.containsKey(resolved) }
+        return candidates.firstOrNull { mod ->
+            featureState(mod.manifest.id, resolved) == LifecycleState.ENABLED
+        }?.manifest?.id ?: candidates.firstOrNull()?.manifest?.id
     }
 
     fun installedProvidersForSlot(canonicalSlotId: String): List<LoadedModuleRecord> {

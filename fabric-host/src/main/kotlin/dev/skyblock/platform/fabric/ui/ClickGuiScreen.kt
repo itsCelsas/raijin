@@ -101,7 +101,8 @@ class ClickGuiScreen(
         val guiScale = mcGuiScale()
         val vmx = controller.toVirtualCoord(event.x(), guiScale)
         val vmy = controller.toVirtualCoord(event.y(), guiScale)
-        if (renderer.handleMouseClicked(vmx, vmy, event.button())) {
+        val logicalButton = UiInputMapping.normalizeSdlMouseButton(event.button())
+        if (logicalButton >= 0 && renderer.handleMouseClicked(vmx, vmy, logicalButton)) {
             setTextInputActive(controller.capturingKeybind == null)
             return true
         }
@@ -136,7 +137,7 @@ class ClickGuiScreen(
 
     override fun keyPressed(event: KeyEvent): Boolean {
         val key = event.key()
-        val ctrlDown = (event.modifiers() and 2) != 0
+        val ctrlDown = event.hasControlDown() || event.hasControlDownWithQuirk()
 
         // 1. Keybind capture intercepts all keys first
         if (controller.capturingKeybind != null) {
@@ -152,7 +153,7 @@ class ClickGuiScreen(
                     controller.cancelTextEdit()
                     true
                 }
-                InputConstants.KEY_RETURN -> {
+                InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
                     controller.commitTextEdit()
                     true
                 }
@@ -187,7 +188,7 @@ class ClickGuiScreen(
                     modulesController.searchOrGitUrl = if (ctrlDown) "" else modulesController.searchOrGitUrl.dropLast(1)
                     return true
                 }
-                InputConstants.KEY_RETURN -> {
+                InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
                     val release = modulesController.resolvePastedGitUrl()
                     if (release != null) {
                         modalController.openInstallPrompt(release)
@@ -245,7 +246,7 @@ class ClickGuiScreen(
                     controller.searchQuery = if (ctrlDown) "" else controller.searchQuery.dropLast(1)
                     return true
                 }
-                InputConstants.KEY_RETURN -> {
+                InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
                     renderer.searchFocused = false
                     return true
                 }

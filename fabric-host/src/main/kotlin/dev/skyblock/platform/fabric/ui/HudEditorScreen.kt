@@ -45,15 +45,19 @@ class HudEditorScreen(
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
         val mx = event.x()
         val my = event.y()
+        val isLeft = event.button() == InputConstants.MOUSE_BUTTON_LEFT
+        val isRight = event.button() == InputConstants.MOUSE_BUTTON_RIGHT
 
         // 1. Bottom bar hit test (shared layout with renderer!)
         val bar = controller.computeBottomBarLayout(width, height)
         if (bar.barRect.contains(mx, my)) {
-            when {
-                bar.snapRect.contains(mx, my) -> controller.snapEnabled = !controller.snapEnabled
-                bar.hiddenRect.contains(mx, my) -> controller.showAllHidden()
-                bar.profileRect.contains(mx, my) -> controller.cycleProfile()
-                bar.doneRect.contains(mx, my) -> onDone()
+            if (isLeft) {
+                when {
+                    bar.snapRect.contains(mx, my) -> controller.snapEnabled = !controller.snapEnabled
+                    bar.hiddenRect.contains(mx, my) -> controller.showAllHidden()
+                    bar.profileRect.contains(mx, my) -> controller.cycleProfile()
+                    bar.doneRect.contains(mx, my) -> onDone()
+                }
             }
             return true
         }
@@ -65,39 +69,43 @@ class HudEditorScreen(
             // Provider picker submenu
             layout.providerSubmenuRect?.let { sub ->
                 if (sub.contains(mx, my)) {
-                    val choices = controller.providerOptionsForContextMenu(menu)
-                    var sy = sub.y + 6
-                    for (choice in choices) {
-                        val cRect = UiRect(sub.x + 5, sy, sub.w - 10, 22)
-                        if (cRect.contains(mx, my)) {
-                            controller.switchContextMenuProvider(choice.moduleId)
-                            return true
+                    if (isLeft) {
+                        val choices = controller.providerOptionsForContextMenu(menu)
+                        var sy = sub.y + 6
+                        for (choice in choices) {
+                            val cRect = UiRect(sub.x + 5, sy, sub.w - 10, 22)
+                            if (cRect.contains(mx, my)) {
+                                controller.switchContextMenuProvider(choice.moduleId)
+                                return true
+                            }
+                            sy += 24
                         }
-                        sy += 24
                     }
                     return true
                 }
             }
 
             if (layout.menuRect.contains(mx, my)) {
-                when {
-                    layout.scaleSliderRect.contains(mx, my) -> {
-                        draggingContextScale = true
-                        val norm = ((mx - layout.scaleSliderRect.x) / layout.scaleSliderRect.w.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
-                        controller.setScale(menu.anchorKey, 0.5 + norm * 2.5, width, height)
-                    }
-                    layout.providerRowRect.contains(mx, my) -> {
-                        menu.providerPickerOpen = !menu.providerPickerOpen
-                    }
-                    layout.settingsRowRect.contains(mx, my) -> {
-                        controller.contextMenu = null
-                        onOpenSettingsFor(menu.moduleId, menu.featureId)
-                    }
-                    layout.resetRowRect.contains(mx, my) -> {
-                        controller.resetPosition(menu.anchorKey)
-                    }
-                    layout.hideRowRect.contains(mx, my) -> {
-                        controller.hideWidget(menu.anchorKey)
+                if (isLeft) {
+                    when {
+                        layout.scaleSliderRect.contains(mx, my) -> {
+                            draggingContextScale = true
+                            val norm = ((mx - layout.scaleSliderRect.x) / layout.scaleSliderRect.w.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
+                            controller.setScale(menu.anchorKey, 0.5 + norm * 2.5, width, height)
+                        }
+                        layout.providerRowRect.contains(mx, my) -> {
+                            menu.providerPickerOpen = !menu.providerPickerOpen
+                        }
+                        layout.settingsRowRect.contains(mx, my) -> {
+                            controller.contextMenu = null
+                            onOpenSettingsFor(menu.moduleId, menu.featureId)
+                        }
+                        layout.resetRowRect.contains(mx, my) -> {
+                            controller.resetPosition(menu.anchorKey)
+                        }
+                        layout.hideRowRect.contains(mx, my) -> {
+                            controller.hideWidget(menu.anchorKey)
+                        }
                     }
                 }
                 return true
@@ -105,15 +113,15 @@ class HudEditorScreen(
         }
 
         // 3. Corner resize handles on selected widget (left-click)
-        if (event.button() == 0 && controller.beginResize(mx, my, width, height)) {
+        if (isLeft && controller.beginResize(mx, my, width, height)) {
             return true
         }
 
         // 4. Right-click context menu or left-click widget drag
-        return if (event.button() == 1) {
-            controller.openContextMenuAt(mx, my, width, height) != null
-        } else {
-            controller.beginDrag(mx, my, width, height)
+        return when {
+            isRight -> controller.openContextMenuAt(mx, my, width, height) != null
+            isLeft -> controller.beginDrag(mx, my, width, height)
+            else -> false
         }
     }
 
@@ -153,7 +161,7 @@ class HudEditorScreen(
             onDone()
             return true
         }
-        val step = if ((event.modifiers() and 1) != 0) 5 else 1
+        val step = if (event.hasShiftDown()) 5 else 1
         return when (key) {
             InputConstants.KEY_LEFT -> controller.nudgeSelected(-step, 0, width, height)
             InputConstants.KEY_RIGHT -> controller.nudgeSelected(step, 0, width, height)

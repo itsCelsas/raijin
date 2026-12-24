@@ -67,10 +67,10 @@ object UiDrawPrimitives {
         val yi = y.roundToInt()
         val wi = w.roundToInt()
         val hi = h.roundToInt()
-        val dy = offsetY.roundToInt().coerceAtLeast(1)
-        val sp = spread.roundToInt().coerceAtLeast(1)
-        val outerA = (maxAlpha * 0.40).roundToInt().coerceIn(8, 255) shl 24
-        val innerA = (maxAlpha * 0.65).roundToInt().coerceIn(12, 255) shl 24
+        val dy = offsetY.roundToInt().coerceIn(1, 3)
+        val sp = spread.roundToInt().coerceIn(1, 3)
+        val outerA = (maxAlpha * 0.35).roundToInt().coerceIn(6, 255) shl 24
+        val innerA = (maxAlpha * 0.60).roundToInt().coerceIn(10, 255) shl 24
         canvas.fillRect(xi - sp, yi + dy, wi + sp * 2, hi + sp, outerA)
         canvas.fillRect(xi - 1, yi + 1, wi + 2, hi + dy, innerA)
     }

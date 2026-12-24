@@ -537,10 +537,11 @@ class ClickGuiRenderer(
             canvas.drawText(provName, (x + w - padX - provW).toFloat(), textY, tokens.accentColor, density.metaTextScale)
 
             if (interactive && clipped != null) {
+                val providerRowY = y.coerceAtLeast(clipRect.y)
                 clickRegions.add(
                     ClickRegion(clipped, onLeft = {
                         controller.bringColumnToFront(colCategory)
-                        controller.openProviderSwap(row.featureId, x + w + 4, y.coerceAtLeast(clipRect.y))
+                        controller.openProviderSwap(row.featureId, x + w + 4, providerRowY)
                     })
                 )
             }

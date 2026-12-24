@@ -782,7 +782,10 @@ class ClickGuiController(
         val cap = capturingKeybind ?: return false
         val config = runtime.getFeatureConfig(cap.first, cap.second)
         if (config != null) {
-            val value = if (keyCode == 256 || keyCode == 259 || keyCode == 261) -1 else keyCode
+            // Clear keybind on SDL3 Escape (41), Backspace (42), Delete (76) or legacy GLFW equivalents
+            val isClearKey = keyCode == 41 || keyCode == 42 || keyCode == 76 ||
+                keyCode == 256 || keyCode == 259 || keyCode == 261
+            val value = if (isClearKey) -1 else keyCode
             config.set(cap.third, value)
         }
         capturingKeybind = null

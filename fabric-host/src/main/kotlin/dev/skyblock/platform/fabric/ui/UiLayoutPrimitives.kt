@@ -123,6 +123,28 @@ data class UiDensityProfile(
 }
 
 /**
+ * Normalizes Minecraft 26.3 SDL3 mouse button constants (`MOUSE_BUTTON_LEFT=1`,
+ * `MOUSE_BUTTON_MIDDLE=2`, `MOUSE_BUTTON_RIGHT=3`) into renderer logical indices
+ * (`0` = left, `1` = right, `2` = middle).
+ */
+object UiInputMapping {
+    const val SDL_MOUSE_LEFT = 1
+    const val SDL_MOUSE_MIDDLE = 2
+    const val SDL_MOUSE_RIGHT = 3
+
+    const val LOGICAL_LEFT = 0
+    const val LOGICAL_RIGHT = 1
+    const val LOGICAL_MIDDLE = 2
+
+    fun normalizeSdlMouseButton(sdlButton: Int): Int = when (sdlButton) {
+        SDL_MOUSE_LEFT -> LOGICAL_LEFT
+        SDL_MOUSE_RIGHT -> LOGICAL_RIGHT
+        SDL_MOUSE_MIDDLE -> LOGICAL_MIDDLE
+        else -> -1
+    }
+}
+
+/**
  * Pure-Kotlin text truncation, wrapping, and key name formatting utilities.
  */
 object UiTextUtils {
@@ -181,43 +203,53 @@ object UiTextUtils {
         return result
     }
 
+    /**
+     * Formats Minecraft 26.3 SDL3 (`InputConstants` / USB HID scancode) key codes.
+     */
     fun formatKeyCode(keyCode: Int): String = when (keyCode) {
         in Int.MIN_VALUE..0 -> "None"
-        32 -> "Space"
-        39 -> "'"
-        44 -> ","
+        in 4..29 -> ('A' + (keyCode - 4)).toString()
+        in 30..38 -> ('1' + (keyCode - 30)).toString()
+        39 -> "0"
+        40 -> "Enter"
+        41 -> "Esc"
+        42 -> "Bksp"
+        43 -> "Tab"
+        44 -> "Space"
         45 -> "-"
-        46 -> "."
-        47 -> "/"
-        in 48..57 -> ('0' + (keyCode - 48)).toString()
-        59 -> ";"
-        61 -> "="
-        in 65..90 -> ('A' + (keyCode - 65)).toString()
-        91 -> "["
-        92 -> "\\"
-        93 -> "]"
-        96 -> "`"
-        256 -> "Esc"
-        257 -> "Enter"
-        258 -> "Tab"
-        259 -> "Bksp"
-        260 -> "Ins"
-        261 -> "Del"
-        262 -> "Right"
-        263 -> "Left"
-        264 -> "Down"
-        265 -> "Up"
-        266 -> "PgUp"
-        267 -> "PgDn"
-        268 -> "Home"
-        269 -> "End"
-        in 290..314 -> "F${keyCode - 289}"
-        340 -> "LShift"
-        341 -> "LCtrl"
-        342 -> "LAlt"
-        344 -> "RShift"
-        345 -> "RCtrl"
-        346 -> "RAlt"
+        46 -> "="
+        47 -> "["
+        48 -> "]"
+        49 -> "\\"
+        51 -> ";"
+        52 -> "'"
+        53 -> "`"
+        54 -> ","
+        55 -> "."
+        56 -> "/"
+        in 58..69 -> "F${keyCode - 57}"
+        73 -> "Ins"
+        74 -> "Home"
+        75 -> "PgUp"
+        76 -> "Del"
+        77 -> "End"
+        78 -> "PgDn"
+        79 -> "Right"
+        80 -> "Left"
+        81 -> "Down"
+        82 -> "Up"
+        88 -> "NumEnter"
+        in 89..97 -> "Num${keyCode - 88}"
+        98 -> "Num0"
+        in 104..115 -> "F${keyCode - 91}"
+        224 -> "LCtrl"
+        225 -> "LShift"
+        226 -> "LAlt"
+        227 -> "LSuper"
+        228 -> "RCtrl"
+        229 -> "RShift"
+        230 -> "RAlt"
+        231 -> "RSuper"
         else -> "Key$keyCode"
     }
 }

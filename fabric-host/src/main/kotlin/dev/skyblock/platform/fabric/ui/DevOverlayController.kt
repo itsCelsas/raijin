@@ -110,7 +110,12 @@ class DevOverlayController(
     }
 
     fun snapshot(): DevOverlaySnapshot {
-        val devModule = runtime.loadedModules().firstOrNull { it.channel == ModuleChannel.LOCAL_DEV }
+        val devModule = runtime.loadedModules().firstOrNull {
+            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule && it.featuresById.isNotEmpty()
+        } ?: runtime.loadedModules().firstOrNull {
+            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule
+        } ?: runtime.loadedModules().firstOrNull { it.channel == ModuleChannel.LOCAL_DEV }
+            ?: runtime.loadedModules().firstOrNull { !it.manifest.isLibraryModule && it.featuresById.isNotEmpty() }
             ?: runtime.loadedModules().firstOrNull { !it.manifest.isLibraryModule }
         return DevOverlaySnapshot(
             activeDevModuleId = devModule?.manifest?.id,
@@ -126,7 +131,11 @@ class DevOverlayController(
         runtime.retryCrashedFeature(moduleId, featureId)
 
     fun reloadActiveDevModule(): Boolean {
-        val devMod = runtime.loadedModules().firstOrNull { it.archivePath != null } ?: return false
+        val devMod = runtime.loadedModules().firstOrNull {
+            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule && it.featuresById.isNotEmpty() && it.archivePath != null
+        } ?: runtime.loadedModules().firstOrNull {
+            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule && it.archivePath != null
+        } ?: runtime.loadedModules().firstOrNull { it.archivePath != null } ?: return false
         val path = devMod.archivePath ?: return false
         return runtime.loadModuleFromArchive(path, ModuleChannel.LOCAL_DEV).success
     }

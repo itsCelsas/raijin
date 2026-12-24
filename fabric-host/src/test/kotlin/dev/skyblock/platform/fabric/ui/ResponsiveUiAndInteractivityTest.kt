@@ -296,20 +296,28 @@ class ResponsiveUiAndInteractivityTest {
         gui.removeStringListItem("rich-config-mod", "dungeon.map", listField, 1)
         assertEquals(listOf("Celsas", "NewFriend"), config.getStringList("whitelist"))
 
-        // KeybindField capture and clear
-        val kbField = KeybindField("toggle_key", "Toggle Key", 77)
+        // KeybindField capture and clear (Minecraft 26.3 SDL3 InputConstants scancodes)
+        val kbField = KeybindField("toggle_key", "Toggle Key", 16) // SDL3 KEY_M = 16
         gui.beginKeybindCapture("rich-config-mod", "dungeon.map", kbField)
         assertTrue(gui.isCapturingKeybind("rich-config-mod", "dungeon.map", "toggle_key"))
-        assertTrue(gui.handleKeybindCaptureKey(75)) // 'K'
+        assertTrue(gui.handleKeybindCaptureKey(14)) // SDL3 KEY_K = 14
         assertFalse(gui.isCapturingKeybind("rich-config-mod", "dungeon.map", "toggle_key"))
-        assertEquals(75, config.getKeybind("toggle_key"))
-        assertEquals("K", UiTextUtils.formatKeyCode(75))
+        assertEquals(14, config.getKeybind("toggle_key"))
+        assertEquals("K", UiTextUtils.formatKeyCode(14))
+        assertEquals("RShift", UiTextUtils.formatKeyCode(229))
+        assertEquals("F5", UiTextUtils.formatKeyCode(62))
 
-        // Escape clears keybind to -1
+        // SDL3 Escape (41), Backspace (42), Delete (76) clear keybind to -1
         gui.beginKeybindCapture("rich-config-mod", "dungeon.map", kbField)
-        assertTrue(gui.handleKeybindCaptureKey(256)) // GLFW_KEY_ESCAPE
+        assertTrue(gui.handleKeybindCaptureKey(41)) // SDL3 KEY_ESCAPE
         assertEquals(-1, config.getKeybind("toggle_key"))
         assertEquals("None", UiTextUtils.formatKeyCode(-1))
+
+        // SDL3 mouse button normalization (1=Left->0, 3=Right->1, 2=Middle->2)
+        assertEquals(0, UiInputMapping.normalizeSdlMouseButton(1))
+        assertEquals(1, UiInputMapping.normalizeSdlMouseButton(3))
+        assertEquals(2, UiInputMapping.normalizeSdlMouseButton(2))
+        assertEquals(-1, UiInputMapping.normalizeSdlMouseButton(99))
     }
 
     @Test
@@ -509,6 +517,67 @@ class ResponsiveUiAndInteractivityTest {
         assertTrue(renderer.handleMouseDragged(hdrX + 60.0, hdrY + 25.0, 960, 540))
         assertEquals(startX + 60, generalCol.x)
         renderer.handleMouseReleased()
+    }
+
+    @Test
+    fun `live ingame regressions - provider popover Y anchor, profile switch state, dev overlay module, and stats bar bounds`(@TempDir tempDir: Path) {
+        val runtime = PlatformRuntime(tempDir.resolve("live-regressions"))
+        val registry = ModuleRegistryIndex()
+        runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
+        runtime.enableFeature("platform-core", "hud.stats_bar")
+
+        // Register a library LOCAL_DEV module BEFORE a feature-bearing LOCAL_DEV module
+        val libMod = object : SkyblockModule {
+            override val id = "dev-lib"
+            override val name = "Dev Lib"
+            override val version = "1.0.0"
+            override fun features(): List<SkyblockFeature> = emptyList()
+        }
+        runtime.registerInMemoryModule(libMod, ModuleChannel.LOCAL_DEV)
+        runtime.registerInMemoryModule(makeRichConfigModule(), ModuleChannel.LOCAL_DEV)
+        runtime.registerInMemoryModule(makeSecondProvider(), ModuleChannel.LOCAL_DEV)
+
+        // 1. DevOverlayController prefers non-library LOCAL_DEV module so feature health rows populate
+        val dev = DevOverlayController(runtime) { 43000 }
+        val snap = dev.snapshot()
+        assertEquals("rich-config-mod", snap.activeDevModuleId)
+        assertTrue(snap.featureHealth.isNotEmpty())
+
+        // 2. Stats Bar default bounds do not overlap vanilla hotbar at 640x360 (GUI Scale 3)
+        val hud = HudEditorController(runtime)
+        val statsReg = hud.widgets().first { it.widget.anchorKey == "hud.stats_bar.main" }
+        val statsRect = hud.widgetRect(statsReg, 640, 360)
+        assertTrue(statsRect.bottom < 310, "Stats Bar should not overlap hotbar/hearts at 640x360: $statsRect")
+        assertTrue(statsRect.right < 440, "Stats Bar should not overlap top-right Dev Overlay at 640x360: $statsRect")
+
+        // 3. Provider Swap popover anchors at the Provider row Y (not the bottom of expanded settings)
+        val gui = ClickGuiController(runtime, registry)
+        val modules = ModulesOverlayController(runtime, registry)
+        val modals = SecurityModalController("26.3")
+        val renderer = ClickGuiRenderer(gui, modules, modals, "26.3", {}, { _, _ -> })
+        val canvas = HeadlessTestCanvas()
+
+        gui.expandedFeatureKey = "rich-config-mod" to "dungeon.map"
+        renderer.render(canvas, 960, 540, 0, 0)
+        val dCol = gui.column(FeatureCategory.DUNGEONS)!!
+        val density = UiDensityProfile.forViewport(960, 540)
+        val expectedProviderRowY = dCol.y + density.headerHeight + density.rowHeight
+        val provClickX = dCol.x + 20.0
+        val provClickY = expectedProviderRowY + (density.settingRowHeight + 2) / 2.0
+        assertTrue(renderer.handleMouseClicked(provClickX, provClickY, button = 0))
+        assertNotNull(gui.providerPopover)
+        assertEquals(expectedProviderRowY, gui.providerPopover!!.anchorY, "Provider popover must anchor beside Provider row, not column bottom")
+
+        // 4. Switching profiles in HUD editor clears open context menu and preserves active enabled provider visibility
+        assertTrue(runtime.switchCanonicalProvider("dungeon.map", "alt-dungeons"))
+        assertEquals("alt-dungeons", runtime.activeProviderForSlot("dungeon.map"))
+        val mapReg = hud.widgets().first { it.widget.anchorKey == "dungeon.map.main" }
+        val mapRect = hud.widgetRect(mapReg, 640, 360)
+        assertNotNull(hud.openContextMenuAt(mapRect.centerX.toDouble(), mapRect.centerY.toDouble(), 640, 360))
+        assertNotNull(hud.contextMenu)
+        hud.cycleProfile()
+        assertNull(hud.contextMenu, "Cycling HUD profile must dismiss stale context menu")
+        assertEquals("alt-dungeons", runtime.activeProviderForSlot("dungeon.map"), "Enabled provider remains reflected after switching to profile without explicit override")
     }
 
     private class HeadlessTestCanvas(override val pixelDensity: Int = 3) : UiCanvas {

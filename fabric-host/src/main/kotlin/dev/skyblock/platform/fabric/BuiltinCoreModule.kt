@@ -41,18 +41,18 @@ class BuiltinCoreModule : SkyblockModule {
             context.registerHudWidget(object : HudWidget {
                 override val anchorKey = "hud.stats_bar.main"
                 override val displayName = "Stats Bar"
-                override val defaultX = 468.0
-                override val defaultY = 600.0
-                override val baseWidth = 344
-                override val baseHeight = 28
+                override val defaultX = 218.0
+                override val defaultY = 10.0
+                override val baseWidth = 204
+                override val baseHeight = 18
                 override val sharedCanonical = true
 
                 override fun render(ctx: HudRenderContext2D, previewMode: Boolean) {
-                    ctx.fillRoundedRect(0, 0, baseWidth, baseHeight, 4, ctx.theme.hudSurfaceTint)
+                    ctx.fillRoundedRect(0, 0, baseWidth, baseHeight, 3, ctx.theme.hudSurfaceTint)
                     ctx.drawOutlineRect(0, 0, baseWidth, baseHeight, ctx.theme.panelBorder, 1)
-                    ctx.drawText("14,200 HP", 12, 10, 0xFFF85149.toInt())
-                    ctx.drawText("2,410 DEF", 140, 10, 0xFF3FB950.toInt())
-                    ctx.drawText("6,840 MANA", 254, 10, ctx.theme.hudAccentOrNeutral)
+                    ctx.drawText("14,200 HP", 8, 5, 0xFFF85149.toInt())
+                    ctx.drawText("2,410 DEF", 72, 5, 0xFF3FB950.toInt())
+                    ctx.drawText("6,840 MANA", 136, 5, ctx.theme.hudAccentOrNeutral)
                 }
             })
         }
