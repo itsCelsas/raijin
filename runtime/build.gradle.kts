@@ -37,3 +37,18 @@ tasks.test {
         systemProperty("example.odin.jar", exampleOdinCfg.singleFile.absolutePath)
     }
 }
+
+tasks.register<JavaExec>("verifyLivePlatform") {
+    group = "verification"
+    description = "Runs the live sandboxed runtime against the real built example module JARs."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("dev.skyblock.platform.runtime.PlatformLiveDemoMain")
+    inputs.files(exampleCoreCfg, exampleAcmeCfg, exampleOdinCfg)
+    doFirst {
+        args(
+            exampleCoreCfg.singleFile.absolutePath,
+            exampleAcmeCfg.singleFile.absolutePath,
+            exampleOdinCfg.singleFile.absolutePath,
+        )
+    }
+}
