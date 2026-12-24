@@ -18,3 +18,22 @@ dependencies {
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:$junitVersion")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:$junitPlatformVersion")
 }
+
+val exampleCoreCfg = configurations.create("exampleCoreJar") { isTransitive = false }
+val exampleAcmeCfg = configurations.create("exampleAcmeJar") { isTransitive = false }
+val exampleOdinCfg = configurations.create("exampleOdinJar") { isTransitive = false }
+
+dependencies {
+    add(exampleCoreCfg.name, project(":examples:community-dungeon-core"))
+    add(exampleAcmeCfg.name, project(":examples:acme-dungeons"))
+    add(exampleOdinCfg.name, project(":examples:odin-map-port"))
+}
+
+tasks.test {
+    inputs.files(exampleCoreCfg, exampleAcmeCfg, exampleOdinCfg)
+    doFirst {
+        systemProperty("example.core.jar", exampleCoreCfg.singleFile.absolutePath)
+        systemProperty("example.acme.jar", exampleAcmeCfg.singleFile.absolutePath)
+        systemProperty("example.odin.jar", exampleOdinCfg.singleFile.absolutePath)
+    }
+}

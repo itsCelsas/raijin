@@ -1,0 +1,18 @@
+[module]
+id = "community-dungeon-core"
+name = "Community Dungeon Core"
+version = "2.1.0"
+sdk_version = "^1.0"
+repository = "https://github.com/skyblock-community/dungeon-core"
+license = "MIT"
+entrypoint = "dev.skyblock.examples.dungeoncore.CommunityDungeonCoreModule"
+
+[dependencies]
+
+[exports]
+packages = ["dev.skyblock.examples.dungeoncore"]
+
+[permissions]
+http_domains = []
+clipboard = []
+chat = []

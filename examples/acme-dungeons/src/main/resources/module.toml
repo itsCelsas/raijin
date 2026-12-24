@@ -1,0 +1,43 @@
+[module]
+id = "acme-dungeons"
+name = "Acme Dungeons"
+version = "1.2.0"
+sdk_version = "^1.0"
+repository = "https://github.com/example/acme-dungeons"
+license = "MIT"
+entrypoint = "dev.skyblock.examples.acmedungeons.AcmeDungeonsModule"
+
+[dependencies]
+"community-dungeon-core" = "^2.1"
+
+[exports]
+packages = []
+
+[permissions]
+http_domains = ["api.hypixel.net"]
+clipboard = ["write"]
+chat = ["chat.send.party", "chat.send.safe_commands"]
+
+[[features]]
+id = "dungeon.map"
+canonical = true
+name = "Acme Dungeon Map"
+description = "Smooth room map with secret and player markers."
+category = "DUNGEONS"
+hud_anchors = ["dungeon.map.main"]
+default_keybind = "M"
+
+[[features]]
+id = "dungeon.starred_mobs"
+canonical = true
+name = "Starred Mobs"
+description = "Highlights starred dungeon mobs using host entity outline hooks."
+category = "DUNGEONS"
+
+[[features]]
+id = "acme-dungeons.score_callout"
+canonical = false
+name = "300 Score Callout"
+description = "Posts a party chat message when dungeon score hits 300."
+category = "DUNGEONS"
+required_permissions = ["chat.send.party"]

@@ -14,7 +14,12 @@ data class ExportedLibraryBinding(
     fun exportsClass(className: String): Boolean {
         val pkg = className.substringBeforeLast('.', missingDelimiterValue = "")
         return exportedPackages.any { exported ->
-            pkg == exported || pkg.startsWith("$exported.")
+            if (exported.endsWith(".*")) {
+                val prefix = exported.removeSuffix(".*")
+                pkg == prefix || pkg.startsWith("$prefix.")
+            } else {
+                pkg == exported
+            }
         }
     }
 }
