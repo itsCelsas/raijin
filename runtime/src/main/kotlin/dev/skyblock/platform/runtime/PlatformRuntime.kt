@@ -138,6 +138,10 @@ class HostSkyblockDataHub : SkyblockDataProvider {
         blockChangeListeners.forEach { it(event) }
     }
 
+    fun hasBlockChangeListeners(): Boolean = blockChangeListeners.isNotEmpty()
+
+    fun hasChatListeners(): Boolean = chatListeners.isNotEmpty()
+
     override fun snapshot(): SkyblockStateSnapshot = currentSnapshot
 
     override fun blockAt(pos: BlockPos3i): String? =
@@ -712,6 +716,16 @@ class PlatformRuntime(
         skyblockDataHub.emitBlockChange(event)
         hooks.dispatchBlockChange(event)
     }
+
+    fun hasBlockChangeListeners(): Boolean =
+        skyblockDataHub.hasBlockChangeListeners() || hooks.hasBlockChangeHooks()
+
+    fun hasIncomingChatListeners(): Boolean =
+        skyblockDataHub.hasChatListeners() || hooks.hasIncomingChatHooks()
+
+    fun hasClientCommands(): Boolean = activeCommands.isNotEmpty()
+
+    fun hasWorldRenderers(): Boolean = activeWorldRenderers.isNotEmpty()
 
     fun dispatchClientCommand(rawCommandLine: String): Boolean {
         val trimmed = rawCommandLine.trim().removePrefix("/")

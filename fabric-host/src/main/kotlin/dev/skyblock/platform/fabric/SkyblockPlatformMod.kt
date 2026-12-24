@@ -53,6 +53,7 @@ import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
+import net.minecraft.world.entity.Entity
 import com.mojang.blaze3d.platform.InputConstants
 import java.nio.file.Files
 import java.nio.file.Path
@@ -68,6 +69,7 @@ object SkyblockPlatformMod : ClientModInitializer {
 
     val versionAdapter: MinecraftVersionAdapter = Fabric263VersionAdapter()
     val registry = ModuleRegistryIndex()
+    val mixinBridge = HostMixinBridge { if (::runtime.isInitialized) runtime else null }
 
     lateinit var runtime: PlatformRuntime
         private set
@@ -157,11 +159,13 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         // Incoming chat rewrite/cancel intercept hooks
         ClientReceiveMessageEvents.ALLOW_GAME.register { message, overlay ->
+            if (!runtime.hasIncomingChatListeners()) return@register true
             val plain = FabricSkyblockStateParser.stripFormatting(message.string)
             val result = runtime.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
             result !is ChatInterceptResult.Cancel
         }
         ClientReceiveMessageEvents.MODIFY_GAME.register { message, overlay ->
+            if (!runtime.hooks.hasIncomingChatHooks()) return@register message
             val plain = FabricSkyblockStateParser.stripFormatting(message.string)
             val result = runtime.hooks.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
             if (result is ChatInterceptResult.Rewrite) Component.literal(result.replacementText) else message
@@ -179,6 +183,7 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         // 3D World render bridge
         LevelRenderEvents.END_MAIN.register { _ ->
+            if (!runtime.hasWorldRenderers()) return@register
             val mc = Minecraft.getInstance()
             val player = mc.player ?: return@register
             val worldCtx = FabricWorldRenderContext3D(
@@ -268,11 +273,27 @@ object SkyblockPlatformMod : ClientModInitializer {
 
     // --- Mixin Bridge Entrypoints (Java-callable) ---
 
+    fun hasEntityRenderHooks(): Boolean = mixinBridge.hasEntityRenderHooks()
+    fun hasContainerLifecycleHooks(): Boolean = mixinBridge.hasContainerLifecycleHooks()
+    fun hasContainerTooltipRewriteHooks(): Boolean = mixinBridge.hasContainerTooltipRewriteHooks()
+    fun hasContainerTooltipAppendHooks(): Boolean = mixinBridge.hasContainerTooltipAppendHooks()
+    fun hasContainerSlotOverlayHooks(): Boolean = mixinBridge.hasContainerSlotOverlayHooks()
+    fun hasContainerClickHooks(): Boolean = mixinBridge.hasContainerClickHooks()
+    fun hasScreenRenderHooks(): Boolean = mixinBridge.hasScreenRenderHooks()
+    fun hasSoundHooks(): Boolean = mixinBridge.hasSoundHooks()
+    fun hasOutgoingChatHooks(): Boolean = mixinBridge.hasOutgoingChatHooks()
+    fun hasClientCommands(): Boolean = mixinBridge.hasClientCommands()
+    fun hasTabCompletionHooks(): Boolean = mixinBridge.hasTabCompletionHooks()
+    fun hasTabListEntryHooks(): Boolean = mixinBridge.hasTabListEntryHooks()
+    fun hasTitleHooks(): Boolean = mixinBridge.hasTitleHooks()
+    fun hasVanillaHudHooks(): Boolean = mixinBridge.hasVanillaHudHooks()
+    fun hasBlockChangeListeners(): Boolean = mixinBridge.hasBlockChangeListeners()
+
     fun dispatchVanillaHud(element: VanillaHudElement): VanillaHudOverride =
-        if (::runtime.isInitialized) runtime.hooks.dispatchVanillaHud(element) else VanillaHudOverride()
+        mixinBridge.dispatchVanillaHud(element)
 
     fun dispatchContainerTooltip(item: SkyblockItem, existing: List<String>): List<String> =
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerTooltip(item, existing) else emptyList()
+        mixinBridge.dispatchContainerTooltip(item, existing)
 
     fun dispatchContainerTooltipRewrite(
         containerTitle: String,
@@ -280,60 +301,56 @@ object SkyblockPlatformMod : ClientModInitializer {
         item: SkyblockItem,
         existing: List<String>,
     ): List<String> =
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerTooltipRewrite(containerTitle, slotIndex, item, existing) else existing
+        mixinBridge.dispatchContainerTooltipRewrite(containerTitle, slotIndex, item, existing)
 
     fun dispatchContainerSlotOverlay(container: ContainerSnapshot, slot: ContainerSlot, afterItem: Boolean = false): ContainerSlotOverlay? =
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerSlotOverlay(container, slot, afterItem) else null
+        mixinBridge.dispatchContainerSlotOverlay(container, slot, afterItem)
 
-    fun dispatchContainerOpen(container: ContainerSnapshot) {
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerOpen(container)
-    }
+    fun dispatchContainerOpen(container: ContainerSnapshot) =
+        mixinBridge.dispatchContainerOpen(container)
 
-    fun dispatchContainerClose(containerTitle: String) {
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerClose(containerTitle)
-    }
+    fun dispatchContainerClose(containerTitle: String) =
+        mixinBridge.dispatchContainerClose(containerTitle)
 
     fun dispatchContainerClick(event: ContainerClickEvent): ContainerClickDecision =
-        if (::runtime.isInitialized) runtime.hooks.dispatchContainerClick(event) else ContainerClickDecision.ALLOW
+        mixinBridge.dispatchContainerClick(event)
 
     fun dispatchScreenRender(screenTitle: String, mouseX: Int, mouseY: Int, graphics: net.minecraft.client.gui.GuiGraphicsExtractor) {
-        if (!::runtime.isInitialized) return
+        if (!mixinBridge.hasScreenRenderHooks()) return
         val ctx = versionAdapter.createHudContext(graphics, runtime.currentTokens())
         runtime.hooks.dispatchScreenRender(screenTitle, mouseX, mouseY, ctx)
     }
 
     fun dispatchGuiInput(event: GuiKeyScrollEvent): Boolean =
-        if (::runtime.isInitialized) runtime.hooks.dispatchGuiInput(event) else false
+        mixinBridge.dispatchGuiInput(event)
 
     fun dispatchSound(event: SoundEvent): SoundInterceptResult =
-        if (::runtime.isInitialized) runtime.hooks.dispatchSound(event) else SoundInterceptResult.Pass
+        mixinBridge.dispatchSound(event)
 
-    fun dispatchOutgoingChat(message: String, isCommand: Boolean): ChatInterceptResult {
-        if (!::runtime.isInitialized) return ChatInterceptResult.Pass
-        if (isCommand && runtime.dispatchClientCommand(message)) return ChatInterceptResult.Cancel
-        return runtime.hooks.dispatchOutgoingChat(OutgoingChatEvent(message, isCommand))
-    }
+    fun dispatchOutgoingChat(message: String, isCommand: Boolean): ChatInterceptResult =
+        mixinBridge.dispatchOutgoingChat(message, isCommand)
 
     fun dispatchTabPlayerNames(names: Collection<String>): Collection<String> =
-        if (::runtime.isInitialized) runtime.hooks.dispatchTabPlayerNames(names) else names
+        mixinBridge.dispatchTabPlayerNames(names)
 
     fun dispatchCommandSuggestions(context: TabCompletionContext): TabCompletionResult =
-        if (::runtime.isInitialized) runtime.hooks.dispatchCommandSuggestions(context)
-        else TabCompletionResult(context.start, context.length, context.entries)
+        mixinBridge.dispatchCommandSuggestions(context)
 
     fun dispatchTabListEntry(rawEntry: String): String =
-        if (::runtime.isInitialized) runtime.hooks.dispatchTabListEntry(rawEntry) else rawEntry
+        mixinBridge.dispatchTabListEntry(rawEntry)
+
+    fun dispatchEntityRenderFor(entity: Entity): EntityRenderOverride? =
+        mixinBridge.dispatchEntityRenderFor(entity)
 
     fun dispatchEntityRender(entity: EntitySnapshot): EntityRenderOverride? =
-        if (::runtime.isInitialized) runtime.hooks.dispatchEntityRender(entity) else null
+        mixinBridge.dispatchEntityRender(entity)
 
     fun dispatchTitle(event: TitleEvent): ChatInterceptResult =
-        if (::runtime.isInitialized) runtime.hooks.dispatchTitle(event) else ChatInterceptResult.Pass
+        mixinBridge.dispatchTitle(event)
 
-    fun dispatchBlockChange(event: BlockChangeEvent) {
-        if (::runtime.isInitialized) runtime.emitBlockChange(event)
-    }
+    fun dispatchBlockChange(event: BlockChangeEvent) =
+        mixinBridge.dispatchBlockChange(event)
 
     fun dispatchVisualEnvironment(): VisualEnvironmentOverride =
-        if (::runtime.isInitialized) runtime.hooks.dispatchVisualEnvironment() else VisualEnvironmentOverride()
+        mixinBridge.dispatchVisualEnvironment()
 }

@@ -1,5 +1,6 @@
 package dev.skyblock.platform.fabric.mixin;
 
+import dev.skyblock.platform.fabric.ReentrancyGate;
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
 import dev.skyblock.platform.sdk.ChatInterceptResult;
 import dev.skyblock.platform.sdk.CommandSuggestionEntry;
@@ -10,7 +11,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -35,49 +35,52 @@ public abstract class ClientPacketListenerMixin {
     @Shadow
     public abstract void handleCommandSuggestions(ClientboundCommandSuggestionsPacket packet);
 
-    @Unique
-    private static final ThreadLocal<Boolean> SKYBLOCK_PLATFORM_OUTGOING_GUARD = ThreadLocal.withInitial(() -> Boolean.FALSE);
-
     @Inject(method = "sendChat", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSendChat(String content, CallbackInfo ci) {
-        if (SKYBLOCK_PLATFORM_OUTGOING_GUARD.get()) return;
+        if (!SkyblockPlatformMod.INSTANCE.hasOutgoingChatHooks()) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getOutgoingChatGate();
+        if (gate.isActive()) return;
         ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchOutgoingChat(content, false);
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
             ci.cancel();
-            SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.TRUE);
+            gate.enterSuppressed();
             try {
                 this.sendChat(rewrite.getReplacementText());
             } finally {
-                SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.FALSE);
+                gate.exit();
             }
         }
     }
 
     @Inject(method = "sendCommand", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSendCommand(String command, CallbackInfo ci) {
-        if (SKYBLOCK_PLATFORM_OUTGOING_GUARD.get()) return;
+        if (!SkyblockPlatformMod.INSTANCE.hasOutgoingChatHooks() && !SkyblockPlatformMod.INSTANCE.hasClientCommands()) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getOutgoingChatGate();
+        if (gate.isActive()) return;
         ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchOutgoingChat(command, true);
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
             ci.cancel();
-            SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.TRUE);
+            gate.enterSuppressed();
             try {
                 String rewritten = rewrite.getReplacementText();
                 if (rewritten.startsWith("/")) rewritten = rewritten.substring(1);
                 this.sendCommand(rewritten);
             } finally {
-                SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.FALSE);
+                gate.exit();
             }
         }
     }
 
     @Inject(method = "handleCommandSuggestions", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onCommandSuggestions(ClientboundCommandSuggestionsPacket packet, CallbackInfo ci) {
-        if (SKYBLOCK_PLATFORM_OUTGOING_GUARD.get()) return;
-        List<CommandSuggestionEntry> entries = new ArrayList<>();
+        if (packet == null || !SkyblockPlatformMod.INSTANCE.hasTabCompletionHooks()) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getCommandSuggestionsGate();
+        if (gate.isActive()) return;
+        List<CommandSuggestionEntry> entries = new ArrayList<>(packet.suggestions().size());
         for (ClientboundCommandSuggestionsPacket.Entry e : packet.suggestions()) {
             entries.add(new CommandSuggestionEntry(e.text(), e.tooltip().map(Component::getString).orElse(null)));
         }
@@ -93,11 +96,11 @@ public abstract class ClientPacketListenerMixin {
             updated.add(new ClientboundCommandSuggestionsPacket.Entry(entry.getText(), tip));
         }
         ci.cancel();
-        SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.TRUE);
+        gate.enterSuppressed();
         try {
             this.handleCommandSuggestions(new ClientboundCommandSuggestionsPacket(packet.id(), result.getStart(), result.getLength(), updated));
         } finally {
-            SKYBLOCK_PLATFORM_OUTGOING_GUARD.set(Boolean.FALSE);
+            gate.exit();
         }
     }
 }

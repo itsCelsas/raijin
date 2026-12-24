@@ -1,5 +1,6 @@
 package dev.skyblock.platform.fabric.adapter
 
+import dev.skyblock.platform.fabric.SkyblockPlatformMod
 import dev.skyblock.platform.sdk.BlockPos3i
 import dev.skyblock.platform.sdk.BossBarSnapshot
 import dev.skyblock.platform.sdk.ContainerSlot
@@ -180,25 +181,50 @@ object FabricSkyblockStateParser {
         )
     }
 
+    fun resolveEntityDisplayName(
+        isPlayer: Boolean,
+        playerName: String?,
+        customName: String?,
+        typeDescription: String,
+    ): String = when {
+        isPlayer && !playerName.isNullOrEmpty() -> playerName
+        !customName.isNullOrEmpty() -> customName
+        else -> typeDescription
+    }
+
     fun parseEntity(e: Entity): EntitySnapshot {
-        val living = e as? LivingEntity
-        val bb = e.boundingBox
-        return EntitySnapshot(
-            entityId = e.id,
-            uuid = e.stringUUID,
-            entityType = BuiltInRegistries.ENTITY_TYPE.getKey(e.type).toString(),
-            customName = e.customName?.string,
-            position = Vec3d(e.x, e.y, e.z),
-            health = living?.health ?: 0f,
-            maxHealth = living?.maxHealth ?: 0f,
-            isPlayer = e is Player,
-            displayName = (e as? Player)?.gameProfile?.name ?: e.displayName.string,
-            boundingBoxMin = Vec3d(bb.minX, bb.minY, bb.minZ),
-            boundingBoxMax = Vec3d(bb.maxX, bb.maxY, bb.maxZ),
-            isInvisible = e.isInvisible,
-            isAlive = e.isAlive,
-            heldItem = living?.let { parseItemOrNull(it.mainHandItem) },
-        )
+        // Suppress EntityMixin hooks while reading vanilla entity flags (e.g. isInvisible)
+        // so parseEntity never re-enters EntityMixin and always sees underlying vanilla state.
+        return SkyblockPlatformMod.mixinBridge.entityRenderGate.withSuppressed {
+            val living = e as? LivingEntity
+            val bb = e.boundingBox
+            val customNameStr = e.customName?.string
+            val playerName = (e as? Player)?.gameProfile?.name
+            val displayNameStr = resolveEntityDisplayName(
+                isPlayer = e is Player,
+                playerName = playerName,
+                customName = customNameStr,
+                typeDescription = if (e is Player && !playerName.isNullOrEmpty()) playerName
+                else if (!customNameStr.isNullOrEmpty()) customNameStr
+                else e.type.description.string,
+            )
+            EntitySnapshot(
+                entityId = e.id,
+                uuid = e.stringUUID,
+                entityType = BuiltInRegistries.ENTITY_TYPE.getKey(e.type).toString(),
+                customName = customNameStr,
+                position = Vec3d(e.x, e.y, e.z),
+                health = living?.health ?: 0f,
+                maxHealth = living?.maxHealth ?: 0f,
+                isPlayer = e is Player,
+                displayName = displayNameStr,
+                boundingBoxMin = Vec3d(bb.minX, bb.minY, bb.minZ),
+                boundingBoxMax = Vec3d(bb.maxX, bb.maxY, bb.maxZ),
+                isInvisible = e.isInvisible,
+                isAlive = e.isAlive,
+                heldItem = living?.let { parseItemOrNull(it.mainHandItem) },
+            )
+        }
     }
 
     fun lookupLiveBlock(mc: Minecraft, pos: BlockPos3i): String? {

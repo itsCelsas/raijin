@@ -80,6 +80,33 @@ class HostHookDispatcher(
     private val vanillaHudHooks = CopyOnWriteArrayList<BoundHook<VanillaHudHook>>()
     private val guiInputHooks = CopyOnWriteArrayList<BoundHook<GuiInputHook>>()
 
+    companion object {
+        private val NO_OP_VANILLA_HUD_OVERRIDE = VanillaHudOverride()
+        private val NO_OP_VISUAL_ENV_OVERRIDE = VisualEnvironmentOverride()
+    }
+
+    fun hasEntityRenderHooks(): Boolean = entityHooks.isNotEmpty()
+    fun hasBlockHighlightHooks(): Boolean = blockHighlightHooks.isNotEmpty()
+    fun hasBlockChangeHooks(): Boolean = blockChangeHooks.isNotEmpty()
+    fun hasSoundHooks(): Boolean = soundHooks.isNotEmpty()
+    fun hasVisualEnvironmentHooks(): Boolean = visualEnvHooks.isNotEmpty()
+    fun hasPlayerInteractHooks(): Boolean = interactHooks.isNotEmpty()
+    fun hasContainerTooltipAppendHooks(): Boolean = tooltipHooks.isNotEmpty()
+    fun hasContainerTooltipRewriteHooks(): Boolean = tooltipRewriteHooks.isNotEmpty()
+    fun hasContainerTooltipHooks(): Boolean = tooltipHooks.isNotEmpty() || tooltipRewriteHooks.isNotEmpty()
+    fun hasContainerSlotOverlayHooks(): Boolean = slotOverlayHooks.isNotEmpty()
+    fun hasContainerLifecycleHooks(): Boolean = containerLifecycleHooks.isNotEmpty()
+    fun hasContainerClickHooks(): Boolean = containerClickHooks.isNotEmpty()
+    fun hasScreenRenderHooks(): Boolean = screenRenderHooks.isNotEmpty()
+    fun hasIncomingChatHooks(): Boolean = chatHooks.isNotEmpty()
+    fun hasOutgoingChatHooks(): Boolean = outgoingChatHooks.isNotEmpty()
+    fun hasTabCompletionHooks(): Boolean = tabCompletionHooks.isNotEmpty()
+    fun hasTabListEntryHooks(): Boolean = tabListEntryHooks.isNotEmpty()
+    fun hasBossBarHooks(): Boolean = bossBarHooks.isNotEmpty()
+    fun hasTitleHooks(): Boolean = titleHooks.isNotEmpty()
+    fun hasVanillaHudHooks(): Boolean = vanillaHudHooks.isNotEmpty()
+    fun hasGuiInputHooks(): Boolean = guiInputHooks.isNotEmpty()
+
     fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry = object : HookRegistry {
         override fun onEntityRender(hook: EntityRenderHook): ResourceHandle =
             register(entityHooks, key, tracker, "entity-hook", hook)
@@ -155,6 +182,7 @@ class HostHookDispatcher(
     }
 
     fun dispatchEntityRender(entity: EntitySnapshot): EntityRenderOverride? {
+        if (entityHooks.isEmpty()) return null
         var glow: Int? = null
         var tint: Int? = null
         var nametag: String? = null
@@ -209,6 +237,7 @@ class HostHookDispatcher(
     }
 
     fun dispatchSound(event: SoundEvent): SoundInterceptResult {
+        if (soundHooks.isEmpty()) return SoundInterceptResult.Pass
         var current: SoundInterceptResult = SoundInterceptResult.Pass
         for (entry in soundHooks) {
             val res = boundary.execute(entry.key, "sound-intercept") { entry.hook.onSound(event) } ?: continue
@@ -222,6 +251,7 @@ class HostHookDispatcher(
     }
 
     fun dispatchVisualEnvironment(): VisualEnvironmentOverride {
+        if (visualEnvHooks.isEmpty()) return NO_OP_VISUAL_ENV_OVERRIDE
         var skyTime: Long? = null
         var dimAlpha: Float? = null
         var noBlindness = false
@@ -440,6 +470,7 @@ class HostHookDispatcher(
     }
 
     fun dispatchVanillaHud(element: VanillaHudElement): VanillaHudOverride {
+        if (vanillaHudHooks.isEmpty()) return NO_OP_VANILLA_HUD_OVERRIDE
         var hide = false
         var offsetX = 0
         var offsetY = 0

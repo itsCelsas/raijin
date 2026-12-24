@@ -17,6 +17,7 @@ public abstract class ClientSuggestionProviderMixin {
 
     @Inject(method = "getOnlinePlayerNames", at = @At("RETURN"), cancellable = true)
     private void skyblockPlatform$rewriteOnlineNames(CallbackInfoReturnable<Collection<String>> cir) {
+        if (!SkyblockPlatformMod.INSTANCE.hasTabCompletionHooks()) return;
         Collection<String> original = cir.getReturnValue();
         if (original == null) return;
         Collection<String> rewritten = SkyblockPlatformMod.INSTANCE.dispatchTabPlayerNames(original);

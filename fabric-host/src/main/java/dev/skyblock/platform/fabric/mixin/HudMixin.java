@@ -1,5 +1,6 @@
 package dev.skyblock.platform.fabric.mixin;
 
+import dev.skyblock.platform.fabric.ReentrancyGate;
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
 import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser;
 import dev.skyblock.platform.sdk.ChatInterceptResult;
@@ -14,7 +15,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -35,11 +35,9 @@ public abstract class HudMixin {
     @Shadow
     public abstract void setOverlayMessage(Component message, boolean animateColor);
 
-    @Unique
-    private static final ThreadLocal<Boolean> SKYBLOCK_PLATFORM_REENTRANT = ThreadLocal.withInitial(() -> Boolean.FALSE);
-
     @Inject(method = "extractScoreboardSidebar", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onScoreboard(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.SCOREBOARD);
         if (override.getHide()) {
             ci.cancel();
@@ -48,6 +46,7 @@ public abstract class HudMixin {
 
     @Inject(method = "extractBossOverlay", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onBossOverlay(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.BOSS_BAR);
         if (override.getHide()) {
             ci.cancel();
@@ -69,6 +68,7 @@ public abstract class HudMixin {
         boolean blinking,
         CallbackInfo ci
     ) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.HEARTS);
         if (override.getHide()) {
             ci.cancel();
@@ -85,6 +85,7 @@ public abstract class HudMixin {
         int x,
         CallbackInfo ci
     ) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.ARMOR);
         if (override.getHide()) {
             ci.cancel();
@@ -93,6 +94,7 @@ public abstract class HudMixin {
 
     @Inject(method = "extractFood", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onFood(GuiGraphicsExtractor graphics, Player player, int y, int x, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.FOOD);
         if (override.getHide()) {
             ci.cancel();
@@ -101,6 +103,7 @@ public abstract class HudMixin {
 
     @Inject(method = "extractOverlayMessage", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onActionBar(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+        if (!SkyblockPlatformMod.INSTANCE.hasVanillaHudHooks()) return;
         VanillaHudOverride override = SkyblockPlatformMod.INSTANCE.dispatchVanillaHud(VanillaHudElement.ACTION_BAR);
         if (override.getHide()) {
             ci.cancel();
@@ -109,52 +112,60 @@ public abstract class HudMixin {
 
     @Inject(method = "setTitle", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetTitle(Component title, CallbackInfo ci) {
-        if (title == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
+        if (title == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getTitleGate();
+        if (gate.isActive()) return;
         ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.TITLE, title.getString()));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
             ci.cancel();
-            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            gate.enterSuppressed();
             try {
                 this.setTitle(Component.literal(rewrite.getReplacementText()));
             } finally {
-                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+                gate.exit();
             }
         }
     }
 
     @Inject(method = "setSubtitle", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetSubtitle(Component subtitle, CallbackInfo ci) {
-        if (subtitle == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
+        if (subtitle == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getTitleGate();
+        if (gate.isActive()) return;
         ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.SUBTITLE, subtitle.getString()));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
             ci.cancel();
-            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            gate.enterSuppressed();
             try {
                 this.setSubtitle(Component.literal(rewrite.getReplacementText()));
             } finally {
-                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+                gate.exit();
             }
         }
     }
 
     @Inject(method = "setOverlayMessage", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetOverlayMessage(Component message, boolean animateColor, CallbackInfo ci) {
-        if (message == null || SKYBLOCK_PLATFORM_REENTRANT.get()) return;
-        FabricSkyblockStateParser.INSTANCE.updateActionBar(message.getString());
-        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.ACTION_BAR, message.getString()));
+        if (message == null) return;
+        ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getTitleGate();
+        if (gate.isActive()) return;
+        String text = message.getString();
+        FabricSkyblockStateParser.INSTANCE.updateActionBar(text);
+        if (!SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.ACTION_BAR, text));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
             ci.cancel();
-            SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.TRUE);
+            gate.enterSuppressed();
             try {
                 this.setOverlayMessage(Component.literal(rewrite.getReplacementText()), animateColor);
             } finally {
-                SKYBLOCK_PLATFORM_REENTRANT.set(Boolean.FALSE);
+                gate.exit();
             }
         }
     }

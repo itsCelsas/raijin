@@ -19,7 +19,8 @@ public abstract class SoundEngineMixin {
 
     @Inject(method = "play", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSoundPlay(SoundInstance sound, CallbackInfoReturnable<SoundEngine.PlayResult> cir) {
-        if (sound == null) return;
+        if (sound == null || !SkyblockPlatformMod.INSTANCE.hasSoundHooks()) return;
+        if (SkyblockPlatformMod.INSTANCE.getMixinBridge().getSoundGate().isActive()) return;
         SoundEvent event = new SoundEvent(
             sound.getIdentifier().toString(),
             1.0f,

@@ -17,6 +17,8 @@ public abstract class PlayerTabOverlayMixin {
 
     @Inject(method = "getNameForDisplay", at = @At("RETURN"), cancellable = true)
     private void skyblockPlatform$rewriteTabListName(PlayerInfo info, CallbackInfoReturnable<Component> cir) {
+        if (!SkyblockPlatformMod.INSTANCE.hasTabListEntryHooks()) return;
+        if (SkyblockPlatformMod.INSTANCE.getMixinBridge().getTabListGate().isActive()) return;
         Component original = cir.getReturnValue();
         if (original == null) return;
         String raw = original.getString();
