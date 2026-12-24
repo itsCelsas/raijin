@@ -157,7 +157,7 @@ class HudEditorRenderer(
         val textScale = density.textScale
         val metaScale = density.metaTextScale
 
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, offsetY = 6f, spread = 8f, maxAlpha = 0x6A)
+        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x48)
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, 0xF813151A.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, 0xFF282D3A.toInt(), 1f)
 
@@ -232,7 +232,7 @@ class HudEditorRenderer(
         // Provider Picker Submenu (when opened from Provider row)
         layout.providerSubmenuRect?.let { sub ->
             val choices = controller.providerOptionsForContextMenu(menu)
-            UiDrawPrimitives.drawSoftShadow(canvas, sub.x.toFloat(), sub.y.toFloat(), sub.w.toFloat(), sub.h.toFloat(), 6f, offsetY = 5f, spread = 7f, maxAlpha = 0x6A)
+            UiDrawPrimitives.drawSoftShadow(canvas, sub.x.toFloat(), sub.y.toFloat(), sub.w.toFloat(), sub.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x48)
             UiDrawPrimitives.fillRoundedRect(canvas, sub.x.toFloat(), sub.y.toFloat(), sub.w.toFloat(), sub.h.toFloat(), 6f, 0xF8161922.toInt())
             UiDrawPrimitives.strokeRoundedRect(canvas, sub.x.toFloat(), sub.y.toFloat(), sub.w.toFloat(), sub.h.toFloat(), 6f, 0xFF3A4358.toInt(), 1f)
 
@@ -276,7 +276,7 @@ class HudEditorRenderer(
         val hidden = controller.hiddenWidgets()
         val metaScale = density.metaTextScale
 
-        UiDrawPrimitives.drawSoftShadow(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, offsetY = 5f, spread = 5f, maxAlpha = 0x6A)
+        UiDrawPrimitives.drawSoftShadow(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x48)
         UiDrawPrimitives.fillRoundedRect(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, 0xF8121621.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, dr.x.toFloat(), dr.y.toFloat(), dr.w.toFloat(), dr.h.toFloat(), 6f, tokens.panelBorder, 1f)
 
@@ -324,7 +324,7 @@ class HudEditorRenderer(
         val scale = density.metaTextScale
         val textY = r.y + (r.h - canvas.lineHeight(scale)) / 2f + 0.5f
 
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, offsetY = 5f, spread = 5f, maxAlpha = 0x5E)
+        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, offsetY = 2f, spread = 2f, maxAlpha = 0x48)
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, 0xF210141D.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, tokens.panelBorder, 1f)
 

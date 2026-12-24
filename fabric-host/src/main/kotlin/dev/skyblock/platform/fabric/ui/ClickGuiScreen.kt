@@ -274,8 +274,9 @@ class ClickGuiScreen(
                 controller.modulesOverlayOpen = false
                 return true
             }
-            if (renderer.searchFocused && controller.searchQuery.isNotEmpty()) {
+            if (controller.searchQuery.isNotEmpty()) {
                 controller.searchQuery = ""
+                renderer.searchFocused = false
                 return true
             }
             if (renderer.searchFocused) {

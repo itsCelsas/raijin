@@ -41,7 +41,7 @@ class BuiltinCoreModule : SkyblockModule {
             context.registerHudWidget(object : HudWidget {
                 override val anchorKey = "hud.stats_bar.main"
                 override val displayName = "Stats Bar"
-                override val defaultX = 218.0
+                override val defaultX = 186.0
                 override val defaultY = 10.0
                 override val baseWidth = 216
                 override val baseHeight = 20

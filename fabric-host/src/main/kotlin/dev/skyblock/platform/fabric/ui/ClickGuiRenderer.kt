@@ -1569,9 +1569,9 @@ class ClickGuiRenderer(
             clickRegions.add(ClickRegion(closeRect, onLeft = { controller.closeColorPicker() }))
         }
 
-        // 1. 2D Saturation/Value Canvas (batched 16x10 gradient columns for smooth HSV visual at low quad count)
+        // 1. 2D Saturation/Value Canvas (32 smooth GPU vertical gradient slices)
         val sv = layout.svBoxRect
-        val cols = 16
+        val cols = 32
         for (i in 0 until cols) {
             val sx0 = sv.x + (sv.w * i) / cols
             val sx1 = sv.x + (sv.w * (i + 1)) / cols
@@ -2047,7 +2047,8 @@ class ClickGuiRenderer(
         canvas.fillRect(x + 1, y, 2, bodyH, tokens.accentSoftColor)
 
         // Permissions & provenance audit strip
-        val auditText = "${mod.license} · ${row.record.commitSha.take(7)} · ${modulesController.formatPermissionAudit(row.record)}"
+        val commitLabel = if (row.record.commitSha == "localdev") "local" else row.record.commitSha.take(7)
+        val auditText = "${mod.license} · $commitLabel · ${modulesController.formatPermissionAudit(row.record)}"
         UiDrawPrimitives.drawTextTruncated(canvas, auditText, (x + 12).toFloat(), (y + 5).toFloat(), w - 24, 0xFF7D899E.toInt(), density.metaTextScale)
 
         val gridTop = y + auditBandH + 4
@@ -2287,7 +2288,17 @@ class ClickGuiRenderer(
 
         when (devCtrl.consoleTab) {
             DevConsoleTab.PROFILER -> {
-                val sorted = snap.featureHealth.sortedByDescending { it.avgExecutionMs + if (it.state == LifecycleState.CRASHED_PAUSED) 1000.0 else 0.0 }
+                val sorted = snap.featureHealth.sortedWith(
+                    compareByDescending<dev.skyblock.platform.runtime.FeatureHealthSnapshot> {
+                        when (it.state) {
+                            LifecycleState.CRASHED_PAUSED -> 3
+                            LifecycleState.SANDBOX_BLOCKED -> 2
+                            LifecycleState.ENABLED -> 1
+                            else -> 0
+                        }
+                    }.thenByDescending { it.avgExecutionMs }
+                        .thenByDescending { it.peakExecutionMs }
+                )
                 for (fh in sorted) {
                     val rowH = 21
                     val rRect = UiRect(x + 8, cy, contentW - 16, rowH - 2)

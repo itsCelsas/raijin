@@ -33,7 +33,7 @@ class DevOverlayRenderer(
         val cr = layout.columnRect
         val headerH = if (layout.compact) 24 else 30
 
-        UiDrawPrimitives.drawSoftShadow(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 7f, offsetY = 5f, spread = 7f, maxAlpha = 0x5A)
+        UiDrawPrimitives.drawSoftShadow(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x36)
         UiDrawPrimitives.fillRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 7f, tokens.panelBackground)
         UiDrawPrimitives.fillTopRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), headerH.toFloat(), 7f, tokens.headerBackground)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 1, cr.y + headerH, cr.w - 2, 0xFF232630.toInt())
@@ -152,7 +152,7 @@ class DevOverlayRenderer(
         val tr = layout.terminalRect ?: return
         val termHdrH = if (layout.compact) 22 else 28
 
-        UiDrawPrimitives.drawSoftShadow(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, offsetY = 5f, spread = 7f, maxAlpha = 0x5E)
+        UiDrawPrimitives.drawSoftShadow(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x3A)
         UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, 0xF0101217.toInt())
         UiDrawPrimitives.fillTopRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), termHdrH.toFloat(), 7f, 0xFF16181F.toInt())
         UiDrawPrimitives.drawHorizontalDivider(canvas, tr.x + 1, tr.y + termHdrH, tr.w - 2, 0xFF222631.toInt())
