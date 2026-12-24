@@ -38,8 +38,8 @@ class DevOverlayRenderer(
         UiDrawPrimitives.fillTopRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), headerH.toFloat(), 7f, tokens.headerBackground)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 1, cr.y + headerH, cr.w - 2, 0xFF232630.toInt())
 
-        // Header: verified green circle + module id + reload ms
-        UiDrawPrimitives.fillCircle(canvas, cr.x + 12f, cr.y + headerH / 2f, 2.8f, tokens.semanticVerifiedGreen)
+        // Header: Strata emblem + verified dot + module id + reload ms
+        UiDrawPrimitives.drawStrataEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
         val reloadLabel = "${snap.lastReloadMs}ms"
         val reloadW = canvas.measureText(reloadLabel, metaScale)
         val hdrTextY = cr.y + (headerH - canvas.lineHeight(textScale)) / 2f + 0.5f
@@ -47,9 +47,9 @@ class DevOverlayRenderer(
         UiDrawPrimitives.drawTextTruncated(
             canvas,
             snap.activeDevModuleId ?: "strata-dev",
-            (cr.x + 21).toFloat(),
+            (cr.x + 24).toFloat(),
             hdrTextY,
-            cr.w - 34 - reloadW,
+            cr.w - 38 - reloadW,
             0xFFEDF0F5.toInt(),
             textScale,
         )
@@ -100,7 +100,11 @@ class DevOverlayRenderer(
                 val statusStr = when (fh.state) {
                     LifecycleState.CRASHED_PAUSED -> "paused"
                     LifecycleState.SANDBOX_BLOCKED -> "blocked"
-                    else -> String.format("%.1fms", fh.lastExecutionMs)
+                    else -> if (fh.peakExecutionMs >= 0.05) {
+                        String.format("%.2fms", fh.avgExecutionMs)
+                    } else {
+                        String.format("%.1fms", fh.lastExecutionMs)
+                    }
                 }
                 val statusColor = when (fh.state) {
                     LifecycleState.CRASHED_PAUSED -> tokens.semanticCrashRed

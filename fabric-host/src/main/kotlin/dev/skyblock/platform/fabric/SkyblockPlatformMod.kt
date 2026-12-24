@@ -314,25 +314,75 @@ object SkyblockPlatformMod : ClientModInitializer {
             worldCtx.flushTo(context.submitNodeCollector(), cameraState)
         }
 
-        // Client commands: /strata [gui|hud|modules|dev|reload] (with /sbplatform alias)
+        // Client commands: /strata [gui|hud|modules|dev|reload|status|profile|save|help] (with /sbplatform alias)
         ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
             StrataBrand.registerClientCommands(
                 dispatcher = dispatcher,
                 literal = { name -> ClientCommands.literal(name) },
+                argument = { name, type -> ClientCommands.argument(name, type) },
                 actions = StrataCommandActions(
                     openClickGui = { openClickGui() },
                     openHudEditor = { openHudEditor() },
                     openModules = {
+                        clickGuiController.devConsoleOpen = false
                         clickGuiController.modulesOverlayOpen = true
                         openClickGui()
                     },
                     toggleDevOverlay = {
                         devOverlayController.visible = !devOverlayController.visible
                         clickGuiController.devOverlayVisible = devOverlayController.visible
+                        versionAdapter.displayLocalChat(
+                            "${StrataBrand.CHAT_PREFIX} Dev HUD monitor ${if (devOverlayController.visible) "enabled" else "hidden"}."
+                        )
                     },
                     reloadActiveDevModule = {
-                        devOverlayController.reloadActiveDevModule()
+                        val ok = devOverlayController.reloadActiveDevModule()
+                        val msg = devOverlayController.lastConsoleStatus
+                            ?: if (ok) "Reloaded active dev module." else "No reloadable dev module found."
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} $msg")
                     },
+                    showHelp = {
+                        versionAdapter.displayLocalChat(
+                            "${StrataBrand.CHAT_PREFIX} Commands: /strata [gui | hud | modules | dev | status | profile <name> | reload [moduleId] | save | help]"
+                        )
+                    },
+                    showStatus = {
+                        val mods = runtime.loadedModules()
+                        val totalFeatures = mods.sumOf { it.featuresById.size }
+                        val enabledFeatures = mods.sumOf { m ->
+                            m.featuresById.keys.count { fid ->
+                                runtime.featureState(m.manifest.id, fid) == dev.skyblock.platform.sdk.LifecycleState.ENABLED
+                            }
+                        }
+                        val crashed = mods.sumOf { m ->
+                            m.featuresById.keys.count { fid ->
+                                runtime.featureState(m.manifest.id, fid) == dev.skyblock.platform.sdk.LifecycleState.CRASHED_PAUSED
+                            }
+                        }
+                        val port = hotReloadServer?.port?.toString() ?: "off"
+                        versionAdapter.displayLocalChat(
+                            "${StrataBrand.CHAT_PREFIX} Profile '${runtime.activeProfileName}' · ${mods.size} modules · $enabledFeatures/$totalFeatures features on · $crashed crashed · hot-reload :$port"
+                        )
+                    },
+                    saveConfig = {
+                        val ok = runtime.saveConfig()
+                        versionAdapter.displayLocalChat(
+                            if (ok) "${StrataBrand.CHAT_PREFIX} Saved strata-config.json." else "${StrataBrand.CHAT_PREFIX} Failed to save config."
+                        )
+                    },
+                    switchProfile = { name ->
+                        runtime.switchProfile(name)
+                        runtime.saveConfig()
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched active profile to '${runtime.activeProfileName}'.")
+                    },
+                    reloadModuleById = { moduleId ->
+                        val ok = devOverlayController.reloadModule(moduleId)
+                        val msg = devOverlayController.lastConsoleStatus
+                            ?: if (ok) "Reloaded $moduleId." else "Could not reload $moduleId."
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} $msg")
+                    },
+                    profileSuggestions = { runtime.availableProfiles() },
+                    moduleIdSuggestions = { runtime.loadedModules().filter { it.archivePath != null }.map { it.manifest.id } },
                 ),
             )
         }

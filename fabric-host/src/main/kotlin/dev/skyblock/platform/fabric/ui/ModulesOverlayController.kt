@@ -149,6 +149,44 @@ class ModulesOverlayController(
     fun uninstallModule(moduleId: String) {
         runtime.unloadModule(moduleId)
         if (expandedModuleId == moduleId) expandedModuleId = null
+        lastStatusMessage = "Unloaded module $moduleId."
+    }
+
+    fun reloadModule(moduleId: String): Boolean {
+        val mod = runtime.getModule(moduleId) ?: return false
+        val path = mod.archivePath ?: return false
+        val res = runtime.loadModuleFromArchive(path, mod.channel)
+        lastStatusMessage = if (res.success) {
+            "Reloaded ${mod.manifest.name} in ${res.durationMs}ms."
+        } else {
+            "Reload failed: ${res.message}"
+        }
+        return res.success
+    }
+
+    fun crashedCount(record: LoadedModuleRecord): Int =
+        record.featuresById.keys.count { fid ->
+            runtime.featureState(record.manifest.id, fid) == LifecycleState.CRASHED_PAUSED
+        }
+
+    fun dependentCount(libraryId: String): Int =
+        runtime.loadedModules().count { libraryId in it.manifest.dependencies.keys }
+
+    fun formatPermissionAudit(record: LoadedModuleRecord): String {
+        val p = record.manifest.permissions
+        if (p.isEmpty()) return "Sandboxed · Zero elevated permissions"
+        val parts = mutableListOf<String>()
+        if (p.httpDomains.isNotEmpty()) parts.add("HTTP: ${p.httpDomains.joinToString(", ")}")
+        if (p.websocketDomains.isNotEmpty()) parts.add("WS: ${p.websocketDomains.joinToString(", ")}")
+        if (p.chat.isNotEmpty()) {
+            val chatShort = p.chat.map { it.removePrefix("chat.send.") }.joinToString(", ")
+            parts.add("Chat: $chatShort")
+        }
+        if (p.clipboard.isNotEmpty()) {
+            val clipShort = p.clipboard.joinToString("+") { it.name.lowercase() }
+            parts.add("Clipboard: $clipShort")
+        }
+        return parts.joinToString(" · ")
     }
 
     /**

@@ -1,7 +1,10 @@
 package dev.skyblock.platform.fabric
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.arguments.ArgumentType
+import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import com.mojang.brigadier.builder.RequiredArgumentBuilder
 
 /**
  * Actions dispatched by the `/strata` primary client command and its `/sbplatform` alias.
@@ -12,6 +15,13 @@ data class StrataCommandActions(
     val openModules: () -> Unit,
     val toggleDevOverlay: () -> Unit,
     val reloadActiveDevModule: () -> Unit,
+    val showHelp: () -> Unit = {},
+    val showStatus: () -> Unit = {},
+    val saveConfig: () -> Unit = {},
+    val switchProfile: (String) -> Unit = {},
+    val reloadModuleById: (String) -> Unit = { reloadActiveDevModule() },
+    val profileSuggestions: () -> List<String> = { emptyList() },
+    val moduleIdSuggestions: () -> List<String> = { emptyList() },
 )
 
 /**
@@ -47,17 +57,53 @@ object StrataBrand {
         dispatcher: CommandDispatcher<S>,
         literal: (String) -> LiteralArgumentBuilder<S>,
         actions: StrataCommandActions,
+        argument: ((String, ArgumentType<String>) -> RequiredArgumentBuilder<S, String>)? = null,
     ) {
         for (root in CLIENT_COMMAND_ROOTS) {
-            dispatcher.register(
-                literal(root)
-                    .executes { actions.openClickGui(); 1 }
-                    .then(literal("gui").executes { actions.openClickGui(); 1 })
-                    .then(literal("hud").executes { actions.openHudEditor(); 1 })
-                    .then(literal("modules").executes { actions.openModules(); 1 })
-                    .then(literal("dev").executes { actions.toggleDevOverlay(); 1 })
-                    .then(literal("reload").executes { actions.reloadActiveDevModule(); 1 })
-            )
+            val reloadNode = literal("reload")
+                .executes { actions.reloadActiveDevModule(); 1 }
+            if (argument != null) {
+                reloadNode.then(
+                    argument("moduleId", StringArgumentType.word())
+                        .suggests { _, builder ->
+                            for (id in actions.moduleIdSuggestions()) builder.suggest(id)
+                            builder.buildFuture()
+                        }
+                        .executes { ctx ->
+                            actions.reloadModuleById(StringArgumentType.getString(ctx, "moduleId"))
+                            1
+                        }
+                )
+            }
+
+            val rootBuilder = literal(root)
+                .executes { actions.openClickGui(); 1 }
+                .then(literal("gui").executes { actions.openClickGui(); 1 })
+                .then(literal("hud").executes { actions.openHudEditor(); 1 })
+                .then(literal("modules").executes { actions.openModules(); 1 })
+                .then(literal("dev").executes { actions.toggleDevOverlay(); 1 })
+                .then(literal("help").executes { actions.showHelp(); 1 })
+                .then(literal("status").executes { actions.showStatus(); 1 })
+                .then(literal("save").executes { actions.saveConfig(); 1 })
+                .then(reloadNode)
+
+            if (argument != null) {
+                rootBuilder.then(
+                    literal("profile").then(
+                        argument("name", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                for (p in actions.profileSuggestions()) builder.suggest(p)
+                                builder.buildFuture()
+                            }
+                            .executes { ctx ->
+                                actions.switchProfile(StringArgumentType.getString(ctx, "name"))
+                                1
+                            }
+                    )
+                )
+            }
+
+            dispatcher.register(rootBuilder)
         }
     }
 }

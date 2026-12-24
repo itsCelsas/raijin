@@ -1,11 +1,13 @@
 package dev.skyblock.platform.fabric.ui
 
 import dev.skyblock.platform.registry.RegistryRelease
+import dev.skyblock.platform.runtime.DiagnosticKind
 import dev.skyblock.platform.sdk.ColorField
 import dev.skyblock.platform.sdk.DropdownField
 import dev.skyblock.platform.sdk.FeatureCategory
 import dev.skyblock.platform.sdk.GeneralUiTintConfig
 import dev.skyblock.platform.sdk.KeybindField
+import dev.skyblock.platform.sdk.LifecycleState
 import dev.skyblock.platform.sdk.MultiCheckboxField
 import dev.skyblock.platform.sdk.PreviewField
 import dev.skyblock.platform.sdk.RangeSliderField
@@ -37,6 +39,7 @@ class ClickGuiRenderer(
     private val onPlaySound: (String) -> Unit = {},
     private val onToggleDevOverlay: (Boolean) -> Unit = {},
     private val onCopyText: (String) -> Unit = {},
+    private val devController: DevOverlayController? = null,
 ) {
     data class ClickRegion(
         val rect: UiRect,
@@ -114,7 +117,7 @@ class ClickGuiRenderer(
             )
         }
 
-        if (activeLayer == UiClickLayer.MODULES_OVERLAY || activeLayer == UiClickLayer.SECURITY_MODAL) {
+        if (activeLayer == UiClickLayer.MODULES_OVERLAY || activeLayer == UiClickLayer.DEV_CONSOLE || activeLayer == UiClickLayer.SECURITY_MODAL) {
             canvas.fillRect(0, 0, viewportWidth, viewportHeight, 0x88080A10.toInt())
         }
 
@@ -225,8 +228,34 @@ class ClickGuiRenderer(
             )
         }
 
+        // 3b. Interactive Dev Console & Profiler Drawer
+        if (controller.devConsoleOpen && devController != null) {
+            val devInteractive = activeLayer == UiClickLayer.DEV_CONSOLE
+            if (devInteractive) {
+                clickRegions.add(
+                    ClickRegion(
+                        rect = UiRect(0, 0, viewportWidth, dockRect.y),
+                        onLeft = { controller.devConsoleOpen = false },
+                        onRight = { controller.devConsoleOpen = false },
+                    )
+                )
+            }
+            renderDevConsoleOverlay(
+                canvas = canvas,
+                devCtrl = devController,
+                tokens = tokens,
+                density = density,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                dockRect = dockRect,
+                mouseX = if (devInteractive) mouseX else -9999,
+                mouseY = if (devInteractive) mouseY else -9999,
+                interactive = devInteractive,
+            )
+        }
+
         // 4. Strata-Branded Bottom Command Dock
-        val dockInteractive = activeLayer == UiClickLayer.COLUMNS || activeLayer == UiClickLayer.MODULES_OVERLAY
+        val dockInteractive = activeLayer == UiClickLayer.COLUMNS || activeLayer == UiClickLayer.MODULES_OVERLAY || activeLayer == UiClickLayer.DEV_CONSOLE
         renderBottomDock(
             canvas = canvas,
             dockRect = dockRect,
@@ -1756,18 +1785,22 @@ class ClickGuiRenderer(
         val y = bounds.y
         val w = bounds.w
         val h = bounds.h
-        val topBarH = if (density.compact) 26 else 32
-        val footerH = if (density.compact) 20 else 24
+        val topBarH = if (density.compact) 28 else 34
+        val footerH = if (density.compact) 22 else 26
 
-        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, offsetY = 4f, spread = 4f, maxAlpha = 0x55)
-        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, tokens.panelBackground)
-        canvas.fillRect(x, y, w, topBarH, 0xFF16181F.toInt())
-        canvas.fillRect(x, y, w, 2, tokens.accentColor)
-        UiDrawPrimitives.drawHorizontalDivider(canvas, x, y + topBarH, w, 0xFF232732.toInt())
+        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, offsetY = 5f, spread = 5f, maxAlpha = 0x62)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, tokens.panelBackground)
+        UiDrawPrimitives.fillTopRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), topBarH.toFloat(), 6f, 0xFF151924.toInt())
+        canvas.fillRect(x + 5, y, (w - 10).coerceAtLeast(4), 2, tokens.accentColor)
+        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, y + topBarH, w - 2, 0xFF232838.toInt())
 
         if (interactive) {
             clickRegions.add(ClickRegion(bounds))
         }
+
+        // Strata emblem on left of Modules Browser top bar
+        val embSize = (topBarH - 12).coerceIn(12, 18).toFloat()
+        UiDrawPrimitives.drawStrataEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
 
         val tabs = listOf(
             ModulesOverlayTab.INSTALLED to "Installed (${modulesController.installedRows().size})",
@@ -1775,7 +1808,7 @@ class ClickGuiRenderer(
             ModulesOverlayTab.LIBRARIES to "Libraries (${modulesController.libraryModules().size})",
             ModulesOverlayTab.ALPHA to if (controller.runtime.unsafeAlphaEnabled) "Alpha (On)" else "Alpha",
         )
-        var tx = x + 12
+        var tx = x + 16 + embSize.roundToInt()
         val tabTextY = y + 2 + (topBarH - 2 - canvas.lineHeight(density.textScale)) / 2f
         for ((tab, label) in tabs) {
             val active = modulesController.activeTab == tab
@@ -1846,31 +1879,49 @@ class ClickGuiRenderer(
             ModulesOverlayTab.INSTALLED -> {
                 for (row in modulesController.installedRows()) {
                     val mod = row.record.manifest
-                    val rowH = if (density.compact) 24 else 28
+                    val crashed = modulesController.crashedCount(row.record)
+                    val rowH = if (density.compact) 28 else 32
                     val rowRect = UiRect(x + 1, ry, contentW - 2, rowH)
                     val rowClip = intersectRect(rowRect, bodyRect)
                     val rowHov = interactive && rowClip != null && rowClip.contains(mouseX.toDouble(), mouseY.toDouble())
                     val rowBg = when {
-                        row.expanded -> 0xFF181C26.toInt()
+                        row.expanded -> 0xFF181E2C.toInt()
                         rowHov -> UiDrawPrimitives.blendOver(tokens.panelBackground, 0xFFFFFF, 0.05)
                         else -> tokens.panelBackground
                     }
                     canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, rowBg)
                     if (row.expanded) canvas.fillRect(x + 1, ry, 2, rowH, tokens.accentColor)
 
-                    val countText = "${row.enabledCount}/${row.totalCount}"
+                    // Status dot (red if crashed, green if verified, accent blue if local dev)
+                    val dotColor = when {
+                        crashed > 0 -> tokens.semanticCrashRed
+                        row.record.channel == dev.skyblock.platform.registry.ModuleChannel.LOCAL_DEV -> tokens.accentColor
+                        else -> tokens.semanticVerifiedGreen
+                    }
+                    UiDrawPrimitives.fillCircle(canvas, (x + 13).toFloat(), ry + rowH / 2f, 2.6f, dotColor)
+
+                    val chevX = x + contentW - 12f
+                    UiDrawPrimitives.drawChevron(canvas, chevX, ry + rowH / 2f, expanded = row.expanded, argb = if (row.expanded) tokens.accentColor else 0xFF6B7489.toInt())
+
+                    val countText = if (crashed > 0) "${row.enabledCount}/${row.totalCount} · $crashed err" else "${row.enabledCount}/${row.totalCount} on"
                     val cntW = canvas.measureText(countText, density.metaTextScale)
-                    val cntX = x + contentW - 12 - cntW
+                    val cntPillW = cntW + 10
+                    val cntX = x + contentW - 22 - cntPillW
+                    val cntY = ry + (rowH - 13) / 2
+                    UiDrawPrimitives.fillRoundedRect(canvas, cntX.toFloat(), cntY.toFloat(), cntPillW.toFloat(), 13f, 3f, if (crashed > 0) 0x2AF85149 else if (row.enabledCount > 0) UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.20) else 0x16FFFFFF)
+                    canvas.drawText(countText, (cntX + 5).toFloat(), cntY + (13 - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, if (crashed > 0) tokens.semanticCrashRed else if (row.enabledCount > 0) tokens.accentColor else 0xFF8B95AA.toInt(), density.metaTextScale)
+
                     val titleY = ry + (rowH - canvas.lineHeight(density.textScale)) / 2f + 0.5f
                     val metaY = ry + (rowH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
 
-                    val drawnName = UiDrawPrimitives.drawTextTruncated(canvas, mod.name, (x + 12).toFloat(), titleY, (cntX - (x + 20)).coerceAtLeast(48), 0xFFF2F5FA.toInt(), density.textScale)
-                    val repoX = x + 12 + canvas.measureText(drawnName, density.textScale) + 8
+                    val drawnName = UiDrawPrimitives.drawTextTruncated(canvas, mod.name, (x + 22).toFloat(), titleY, (cntX - (x + 30)).coerceAtLeast(52), 0xFFF4F7FC.toInt(), density.textScale, shadow = row.expanded)
+                    val repoX = x + 22 + canvas.measureText(drawnName, density.textScale) + 8
                     val repoMaxW = cntX - repoX - 10
                     if (repoMaxW > 48) {
-                        UiDrawPrimitives.drawTextTruncated(canvas, "v${mod.version}", repoX.toFloat(), metaY, repoMaxW, 0xFF676F80.toInt(), density.metaTextScale)
+                        val repoSlug = mod.repository.removePrefix("https://").removePrefix("http://")
+                        val chanTag = if (row.record.channel == dev.skyblock.platform.registry.ModuleChannel.LOCAL_DEV) "Local" else "Verified"
+                        UiDrawPrimitives.drawTextTruncated(canvas, "v${mod.version} · $chanTag · $repoSlug", repoX.toFloat(), metaY, repoMaxW, 0xFF6B758A.toInt(), density.metaTextScale)
                     }
-                    canvas.drawText(countText, cntX.toFloat(), metaY, 0xFF9AA2B1.toInt(), density.metaTextScale)
 
                     if (interactive && rowClip != null) {
                         val capturedId = mod.id
@@ -1887,14 +1938,26 @@ class ClickGuiRenderer(
                     if (row.expanded) {
                         ry = renderExpandedModuleBody(canvas, row, x, ry, contentW, bodyRect, tokens, density, mouseX, mouseY, interactive)
                     } else {
-                        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 10, ry - 1, contentW - 20, 0xFF1B1E27.toInt())
+                        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 10, ry - 1, contentW - 20, 0xFF1B202C.toInt())
                     }
                 }
             }
             ModulesOverlayTab.LIBRARIES -> {
-                for (lib in modulesController.libraryModules()) {
-                    val rowH = 22
-                    UiDrawPrimitives.drawTextTruncated(canvas, "${lib.manifest.name} v${lib.manifest.version} · ${lib.manifest.exportedPackages.joinToString()}", (x + 12).toFloat(), (ry + 6).toFloat(), contentW - 24, 0xFFDCE1EA.toInt(), density.metaTextScale)
+                val libs = modulesController.libraryModules()
+                if (libs.isEmpty()) {
+                    canvas.drawText("No shared library modules loaded.", (x + 14).toFloat(), (ry + 12).toFloat(), 0xFF7D8596.toInt(), density.metaTextScale)
+                }
+                for (lib in libs) {
+                    val rowH = 34
+                    val cardRect = UiRect(x + 10, ry + 3, contentW - 20, rowH - 4)
+                    UiDrawPrimitives.fillRoundedRect(canvas, cardRect.x.toFloat(), cardRect.y.toFloat(), cardRect.w.toFloat(), cardRect.h.toFloat(), 4f, 0xFF141824.toInt())
+                    UiDrawPrimitives.strokeRoundedRect(canvas, cardRect.x.toFloat(), cardRect.y.toFloat(), cardRect.w.toFloat(), cardRect.h.toFloat(), 4f, 0xFF23293A.toInt())
+                    val deps = modulesController.dependentCount(lib.manifest.id)
+                    val depText = "$deps dependent${if (deps == 1) "" else "s"}"
+                    val dw = canvas.measureText(depText, density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, "${lib.manifest.name} v${lib.manifest.version}", (cardRect.x + 8).toFloat(), (cardRect.y + 5).toFloat(), cardRect.w - dw - 20, 0xFFF4F7FC.toInt(), density.textScale)
+                    canvas.drawText(depText, (cardRect.right - 8 - dw).toFloat(), (cardRect.y + 6).toFloat(), tokens.accentColor, density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, "Exports: ${lib.manifest.exportedPackages.joinToString(", ")}", (cardRect.x + 8).toFloat(), (cardRect.y + 18).toFloat(), cardRect.w - 16, 0xFF7D879B.toInt(), density.metaTextScale)
                     ry += rowH
                 }
             }
@@ -1974,24 +2037,30 @@ class ClickGuiRenderer(
     ): Int {
         val mod = row.record.manifest
         val cols = modulesController.featureTileColumnsForWidth(w)
-        val tileH = if (density.compact) 18 else 21
+        val tileH = if (density.compact) 19 else 22
         val gridRows = if (row.tiles.isEmpty()) 0 else (row.tiles.size + cols - 1) / cols
-        val actionBarH = 22
-        val bodyH = 8 + gridRows * (tileH + 3) + 6 + actionBarH
+        val auditBandH = 18
+        val actionBarH = 24
+        val bodyH = auditBandH + 6 + gridRows * (tileH + 3) + 6 + actionBarH
 
         canvas.fillRect(x + 1, y, w - 2, bodyH, tokens.expandedBodyBackground)
         canvas.fillRect(x + 1, y, 2, bodyH, tokens.accentSoftColor)
 
+        // Permissions & provenance audit strip
+        val auditText = "${mod.license} · ${row.record.commitSha.take(7)} · ${modulesController.formatPermissionAudit(row.record)}"
+        UiDrawPrimitives.drawTextTruncated(canvas, auditText, (x + 12).toFloat(), (y + 5).toFloat(), w - 24, 0xFF7D899E.toInt(), density.metaTextScale)
+
+        val gridTop = y + auditBandH + 4
         val colW = if (cols == 2) (w - 30) / 2 else (w - 24)
         row.tiles.forEachIndexed { idx, tile ->
             val cx = x + 12 + (idx % cols) * (colW + 6)
-            val cy = y + 6 + (idx / cols) * (tileH + 3)
+            val cy = gridTop + (idx / cols) * (tileH + 3)
             val tileRect = UiRect(cx, cy, colW, tileH)
             val tileClip = intersectRect(tileRect, bodyClip)
             val hov = interactive && tileClip != null && tileClip.contains(mouseX.toDouble(), mouseY.toDouble())
-            val fill = if (tile.enabled) tokens.activeRowBackground else 0xFF14171F.toInt()
-            canvas.fillRect(cx, cy, colW, tileH, if (hov) UiDrawPrimitives.blendOver(fill, 0xFFFFFF, 0.06) else fill)
-            if (tile.enabled) canvas.fillRect(cx, cy, 2, tileH, tokens.accentColor)
+            val fill = if (tile.enabled) tokens.activeRowBackground else 0xFF141822.toInt()
+            UiDrawPrimitives.fillRoundedRect(canvas, cx.toFloat(), cy.toFloat(), colW.toFloat(), tileH.toFloat(), 3f, if (hov) UiDrawPrimitives.blendOver(fill, 0xFFFFFF, 0.06) else fill)
+            if (tile.enabled) canvas.fillRect(cx, cy + 2, 2, (tileH - 4).coerceAtLeast(2), tokens.accentColor)
 
             val badge = when {
                 tile.enabled -> "on"
@@ -2000,8 +2069,8 @@ class ClickGuiRenderer(
             }
             val bw = canvas.measureText(badge, density.metaTextScale)
             val ty = cy + (tileH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
-            UiDrawPrimitives.drawTextTruncated(canvas, tile.displayName, (cx + 6).toFloat(), ty, colW - bw - 16, if (tile.enabled) 0xFFFFFFFF.toInt() else 0xFF828A9C.toInt(), density.metaTextScale)
-            canvas.drawText(badge, (cx + colW - 6 - bw).toFloat(), ty, if (tile.enabled) tokens.accentColor else if (tile.conflictProviderName != null) tokens.semanticSandboxWarningAmber else 0xFF4F5666.toInt(), density.metaTextScale)
+            UiDrawPrimitives.drawTextTruncated(canvas, tile.displayName, (cx + 7).toFloat(), ty, colW - bw - 18, if (tile.enabled) 0xFFFFFFFF.toInt() else 0xFF8A94A8.toInt(), density.metaTextScale)
+            canvas.drawText(badge, (cx + colW - 6 - bw).toFloat(), ty, if (tile.enabled) tokens.accentColor else if (tile.conflictProviderName != null) tokens.semanticSandboxWarningAmber else 0xFF525B6E.toInt(), density.metaTextScale)
             if (interactive && tileClip != null) {
                 val capturedModId = mod.id
                 val capturedFeatId = tile.featureId
@@ -2010,19 +2079,42 @@ class ClickGuiRenderer(
         }
 
         val actY = y + bodyH - actionBarH
-        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 12, actY, w - 24, 0xFF1B1E27.toInt())
+        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 12, actY, w - 24, 0xFF1E2330.toInt())
         val actTy = actY + (actionBarH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
 
+        var ax = x + 12
         val enW = canvas.measureText("Enable All", density.metaTextScale)
-        val enClip = intersectRect(UiRect(x + 10, actY + 2, enW + 8, actionBarH - 4), bodyClip)
-        canvas.drawText("Enable All", (x + 12).toFloat(), actTy, tokens.accentColor, density.metaTextScale)
+        val enClip = intersectRect(UiRect(ax - 2, actY + 2, enW + 8, actionBarH - 4), bodyClip)
+        canvas.drawText("Enable All", ax.toFloat(), actTy, tokens.accentColor, density.metaTextScale)
         if (interactive && enClip != null) clickRegions.add(ClickRegion(enClip, onLeft = { modulesController.enableWholePack(mod.id) }))
+        ax += enW + 14
 
-        val disX = x + 12 + enW + 14
         val disW = canvas.measureText("Disable All", density.metaTextScale)
-        val disClip = intersectRect(UiRect(disX - 2, actY + 2, disW + 6, actionBarH - 4), bodyClip)
-        canvas.drawText("Disable All", disX.toFloat(), actTy, 0xFF828A9C.toInt(), density.metaTextScale)
+        val disClip = intersectRect(UiRect(ax - 2, actY + 2, disW + 6, actionBarH - 4), bodyClip)
+        canvas.drawText("Disable All", ax.toFloat(), actTy, 0xFF8A94A8.toInt(), density.metaTextScale)
         if (interactive && disClip != null) clickRegions.add(ClickRegion(disClip, onLeft = { modulesController.disableAll(mod.id) }))
+        ax += disW + 14
+
+        val cfgW = canvas.measureText("Configure", density.metaTextScale)
+        val cfgClip = intersectRect(UiRect(ax - 2, actY + 2, cfgW + 6, actionBarH - 4), bodyClip)
+        canvas.drawText("Configure", ax.toFloat(), actTy, 0xFFC5CEE0.toInt(), density.metaTextScale)
+        if (interactive && cfgClip != null) {
+            clickRegions.add(
+                ClickRegion(cfgClip, onLeft = {
+                    controller.searchQuery = mod.name.substringBefore(' ')
+                    modulesController.searchFocused = false
+                    controller.modulesOverlayOpen = false
+                })
+            )
+        }
+        ax += cfgW + 14
+
+        if (row.record.archivePath != null) {
+            val relW = canvas.measureText("Reload", density.metaTextScale)
+            val relClip = intersectRect(UiRect(ax - 2, actY + 2, relW + 6, actionBarH - 4), bodyClip)
+            canvas.drawText("Reload", ax.toFloat(), actTy, tokens.semanticVerifiedGreen, density.metaTextScale)
+            if (interactive && relClip != null) clickRegions.add(ClickRegion(relClip, onLeft = { modulesController.reloadModule(mod.id) }))
+        }
 
         val unW = canvas.measureText("Uninstall", density.metaTextScale)
         val unX = x + w - 12 - unW
@@ -2037,21 +2129,285 @@ class ClickGuiRenderer(
         return when (modulesController.activeTab) {
             ModulesOverlayTab.INSTALLED -> {
                 val cols = modulesController.featureTileColumnsForWidth(overlayWidth)
-                val rowH = if (density.compact) 24 else 28
-                val tileH = if (density.compact) 18 else 21
+                val rowH = if (density.compact) 28 else 32
+                val tileH = if (density.compact) 19 else 22
                 modulesController.installedRows().sumOf { row ->
                     var h = rowH
                     if (row.expanded) {
                         val gridRows = if (row.tiles.isEmpty()) 0 else (row.tiles.size + cols - 1) / cols
-                        h += 8 + gridRows * (tileH + 3) + 6 + 22
+                        h += 18 + 6 + gridRows * (tileH + 3) + 6 + 24
                     }
                     h
                 }.coerceAtLeast(32)
             }
-            ModulesOverlayTab.LIBRARIES -> (modulesController.libraryModules().size * 22).coerceAtLeast(32)
+            ModulesOverlayTab.LIBRARIES -> (modulesController.libraryModules().size * 34).coerceAtLeast(32)
             ModulesOverlayTab.REGISTRY -> (modulesController.registryResults().size * 24).coerceAtLeast(32)
             ModulesOverlayTab.ALPHA -> (modulesController.alphaResults().size * 24).coerceAtLeast(46)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Interactive Dev Console & Live Feature Profiler Drawer
+    // -------------------------------------------------------------------------
+
+    private fun renderDevConsoleOverlay(
+        canvas: UiCanvas,
+        devCtrl: DevOverlayController,
+        tokens: UiThemeTokens,
+        density: UiDensityProfile,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        dockRect: UiRect,
+        mouseX: Int,
+        mouseY: Int,
+        interactive: Boolean,
+    ) {
+        val bounds = devCtrl.computeConsoleBounds(viewportWidth, viewportHeight, dockRect.y)
+        val x = bounds.x
+        val y = bounds.y
+        val w = bounds.w
+        val h = bounds.h
+        val topBarH = if (density.compact) 28 else 34
+        val modStripH = 22
+        val footerH = if (density.compact) 22 else 26
+        val snap = devCtrl.snapshot()
+
+        UiDrawPrimitives.drawSoftShadow(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, offsetY = 5f, spread = 5f, maxAlpha = 0x62)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, tokens.panelBackground)
+        UiDrawPrimitives.fillTopRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), topBarH.toFloat(), 6f, 0xFF151924.toInt())
+        canvas.fillRect(x + 5, y, (w - 10).coerceAtLeast(4), 2, tokens.semanticVerifiedGreen)
+        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, y + topBarH, w - 2, 0xFF232838.toInt())
+
+        if (interactive) {
+            clickRegions.add(ClickRegion(bounds))
+        }
+
+        val embSize = (topBarH - 12).coerceIn(12, 18).toFloat()
+        UiDrawPrimitives.drawStrataEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
+
+        var tx = x + 16 + embSize.roundToInt()
+        val tabY = y + 2 + (topBarH - 2 - canvas.lineHeight(density.textScale)) / 2f
+        val tabs = listOf(
+            DevConsoleTab.PROFILER to "Profiler (${snap.featureHealth.size})",
+            DevConsoleTab.DIAGNOSTICS to "Diagnostics (${snap.diagnostics.size})",
+        )
+        for ((tab, label) in tabs) {
+            val active = devCtrl.consoleTab == tab
+            val tw = canvas.measureText(label, density.textScale)
+            val tRect = UiRect(tx - 4, y + 2, tw + 8, topBarH - 4)
+            canvas.drawText(label, tx.toFloat(), tabY, if (active) 0xFFF4F7FC.toInt() else 0xFF7D879B.toInt(), density.textScale)
+            if (active) canvas.fillRect(tx, y + topBarH - 2, tw, 2, tokens.accentColor)
+            if (interactive) {
+                val cap = tab
+                clickRegions.add(ClickRegion(tRect, onLeft = { devCtrl.selectConsoleTab(cap) }))
+            }
+            tx += tw + 14
+        }
+
+        // Right controls: HUD Monitor toggle + Reload + Close
+        val closeRect = UiRect(x + w - 22, y + 4, 18, topBarH - 8)
+        UiDrawPrimitives.drawCloseIcon(canvas, closeRect.centerX.toFloat(), closeRect.centerY.toFloat(), 3f, 0xFF8A94A8.toInt())
+        if (interactive) {
+            clickRegions.add(ClickRegion(closeRect, onLeft = { controller.devConsoleOpen = false }))
+        }
+
+        val relBtnW = 46
+        val relRect = UiRect(closeRect.x - relBtnW - 6, y + 5, relBtnW, topBarH - 10)
+        val relHov = interactive && relRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        UiDrawPrimitives.fillRoundedRect(canvas, relRect.x.toFloat(), relRect.y.toFloat(), relRect.w.toFloat(), relRect.h.toFloat(), 3f, if (relHov) 0xFF21304A.toInt() else 0xFF192438.toInt())
+        val rtw = canvas.measureText("Reload", density.metaTextScale)
+        canvas.drawText("Reload", (relRect.centerX - rtw / 2).toFloat(), relRect.y + (relRect.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, tokens.accentColor, density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(ClickRegion(relRect, onLeft = { devCtrl.reloadActiveDevModule() }))
+        }
+
+        val hudLbl = if (controller.devOverlayVisible) "HUD: On" else "HUD: Off"
+        val hudW = canvas.measureText(hudLbl, density.metaTextScale) + 12
+        val hudRect = UiRect(relRect.x - hudW - 6, y + 5, hudW, topBarH - 10)
+        UiDrawPrimitives.fillRoundedRect(canvas, hudRect.x.toFloat(), hudRect.y.toFloat(), hudRect.w.toFloat(), hudRect.h.toFloat(), 3f, if (controller.devOverlayVisible) 0x263FB950 else 0x16FFFFFF)
+        val htw = canvas.measureText(hudLbl, density.metaTextScale)
+        canvas.drawText(hudLbl, (hudRect.centerX - htw / 2).toFloat(), hudRect.y + (hudRect.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, if (controller.devOverlayVisible) tokens.semanticVerifiedGreen else 0xFF8A94A8.toInt(), density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(
+                ClickRegion(hudRect, onLeft = {
+                    controller.devOverlayVisible = !controller.devOverlayVisible
+                    onToggleDevOverlay(controller.devOverlayVisible)
+                })
+            )
+        }
+
+        // Module selector strip
+        val stripY = y + topBarH + 1
+        canvas.fillRect(x + 1, stripY, w - 2, modStripH, 0xFF10131C.toInt())
+        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, stripY + modStripH, w - 2, 0xFF1E2330.toInt())
+        var mx = x + 10
+        val modPillY = stripY + 3
+        val modPillH = modStripH - 6
+        for (modId in devCtrl.availableFeatureModules()) {
+            val selected = snap.activeDevModuleId == modId
+            val mw = canvas.measureText(modId, density.metaTextScale) + 12
+            if (mx + mw > x + w - 70) break
+            val mRect = UiRect(mx, modPillY, mw, modPillH)
+            UiDrawPrimitives.fillRoundedRect(canvas, mRect.x.toFloat(), mRect.y.toFloat(), mRect.w.toFloat(), mRect.h.toFloat(), 3f, if (selected) tokens.activeRowBackground else 0x14FFFFFF)
+            canvas.drawText(modId, (mRect.x + 6).toFloat(), modPillY + (modPillH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, if (selected) tokens.accentColor else 0xFF8A94A8.toInt(), density.metaTextScale)
+            if (interactive) {
+                val capId = modId
+                clickRegions.add(ClickRegion(mRect, onLeft = { devCtrl.selectModule(capId) }))
+            }
+            mx += mw + 5
+        }
+        val actLbl = if (devCtrl.consoleTab == DevConsoleTab.PROFILER) "Reset Stats" else "Clear All"
+        val actW = canvas.measureText(actLbl, density.metaTextScale)
+        val actRect = UiRect(x + w - 14 - actW, modPillY, actW + 6, modPillH)
+        canvas.drawText(actLbl, (actRect.x + 2).toFloat(), modPillY + (modPillH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, 0xFF8A94A8.toInt(), density.metaTextScale)
+        if (interactive) {
+            clickRegions.add(
+                ClickRegion(actRect, onLeft = {
+                    if (devCtrl.consoleTab == DevConsoleTab.PROFILER) devCtrl.resetProfiler() else devCtrl.clearDiagnostics()
+                })
+            )
+        }
+
+        // Scrollable console body
+        val bodyY = stripY + modStripH + 1
+        val bodyH = (h - topBarH - modStripH - footerH - 3).coerceAtLeast(40)
+        val bodyRect = UiRect(x + 1, bodyY, w - 2, bodyH)
+        val contentH = when (devCtrl.consoleTab) {
+            DevConsoleTab.PROFILER -> (snap.featureHealth.size * 22 + 8).coerceAtLeast(32)
+            DevConsoleTab.DIAGNOSTICS -> (snap.diagnostics.size * 68 + 8).coerceAtLeast(32)
+        }
+        devCtrl.updateConsoleScrollBounds(contentH, bodyH)
+        if (interactive) {
+            scrollZones.add(ScrollZone(bodyRect) { delta -> devCtrl.scrollConsole(delta) })
+        }
+
+        canvas.pushScissor(bodyRect.x, bodyRect.y, bodyRect.w, bodyRect.h)
+        val contentW = if (devCtrl.consoleMaxScroll > 0) w - 6 else w - 2
+        var cy = bodyY + 4 - devCtrl.consoleScrollOffset
+
+        when (devCtrl.consoleTab) {
+            DevConsoleTab.PROFILER -> {
+                val sorted = snap.featureHealth.sortedByDescending { it.avgExecutionMs + if (it.state == LifecycleState.CRASHED_PAUSED) 1000.0 else 0.0 }
+                for (fh in sorted) {
+                    val rowH = 21
+                    val rRect = UiRect(x + 8, cy, contentW - 16, rowH - 2)
+                    val crashed = fh.state == LifecycleState.CRASHED_PAUSED
+                    UiDrawPrimitives.fillRoundedRect(canvas, rRect.x.toFloat(), rRect.y.toFloat(), rRect.w.toFloat(), rRect.h.toFloat(), 3f, if (crashed) 0xFF221418.toInt() else 0xFF131722.toInt())
+                    val dotCol = when (fh.state) {
+                        LifecycleState.ENABLED -> tokens.semanticVerifiedGreen
+                        LifecycleState.CRASHED_PAUSED -> tokens.semanticCrashRed
+                        LifecycleState.SANDBOX_BLOCKED -> tokens.semanticSandboxWarningAmber
+                        else -> 0xFF5A6378.toInt()
+                    }
+                    UiDrawPrimitives.fillCircle(canvas, (rRect.x + 8).toFloat(), rRect.centerY.toFloat(), 2.3f, dotCol)
+
+                    val ty = rRect.y + (rRect.h - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f
+                    if (crashed) {
+                        val retryW = 36
+                        val retryRect = UiRect(rRect.right - retryW - 4, rRect.y + 2, retryW, rRect.h - 4)
+                        val retryClip = intersectRect(retryRect, bodyRect)
+                        UiDrawPrimitives.fillRoundedRect(canvas, retryRect.x.toFloat(), retryRect.y.toFloat(), retryRect.w.toFloat(), retryRect.h.toFloat(), 2.5f, 0xFF3A1A20.toInt())
+                        val rtw2 = canvas.measureText("Retry", density.metaTextScale)
+                        canvas.drawText("Retry", (retryRect.centerX - rtw2 / 2).toFloat(), ty, 0xFFFFFFFF.toInt(), density.metaTextScale)
+                        if (interactive && retryClip != null) {
+                            val capKey = fh.key
+                            clickRegions.add(ClickRegion(retryClip, onLeft = { devCtrl.retryFeature(capKey.moduleId, capKey.featureId) }))
+                        }
+                        UiDrawPrimitives.drawTextTruncated(canvas, "${fh.key.featureId} · ${fh.lastErrorSummary ?: "crashed"}", (rRect.x + 16).toFloat(), ty, rRect.w - retryW - 26, tokens.semanticCrashRed, density.metaTextScale)
+                    } else {
+                        val metricsStr = String.format("avg %.2fms · peak %.2fms · %d res", fh.avgExecutionMs, fh.peakExecutionMs, fh.trackedResources)
+                        val mw = canvas.measureText(metricsStr, density.metaTextScale)
+                        val barW = 42
+                        val barX = rRect.right - mw - barW - 14
+                        if (barX > rRect.x + 90) {
+                            UiDrawPrimitives.fillRoundedRect(canvas, barX.toFloat(), (rRect.centerY - 2).toFloat(), barW.toFloat(), 4f, 2f, 0xFF1F2433.toInt())
+                            val loadNorm = (fh.avgExecutionMs / 2.0).coerceIn(0.0, 1.0)
+                            val fillW = (barW * loadNorm).toInt().coerceAtLeast(if (fh.totalCalls > 0) 2 else 0)
+                            val barCol = if (fh.avgExecutionMs > 1.0) tokens.semanticSandboxWarningAmber else tokens.accentColor
+                            if (fillW > 0) UiDrawPrimitives.fillRoundedRect(canvas, barX.toFloat(), (rRect.centerY - 2).toFloat(), fillW.toFloat(), 4f, 2f, barCol)
+                        }
+                        val nameMaxW = (barX - (rRect.x + 22)).coerceAtLeast(48)
+                        UiDrawPrimitives.drawTextTruncated(canvas, fh.key.featureId.substringAfterLast('.'), (rRect.x + 16).toFloat(), ty, nameMaxW, if (fh.state == LifecycleState.ENABLED) 0xFFF4F7FC.toInt() else 0xFF7D879B.toInt(), density.metaTextScale)
+                        canvas.drawText(metricsStr, (rRect.right - 6 - mw).toFloat(), ty, 0xFF8A94A8.toInt(), density.metaTextScale)
+                    }
+                    cy += rowH
+                }
+            }
+
+            DevConsoleTab.DIAGNOSTICS -> {
+                if (snap.diagnostics.isEmpty()) {
+                    canvas.drawText("No diagnostics or crashes recorded. All features healthy.", (x + 14).toFloat(), (cy + 8).toFloat(), tokens.semanticVerifiedGreen, density.metaTextScale)
+                }
+                for (diag in snap.diagnostics) {
+                    val cardH = 64
+                    val cRect = UiRect(x + 8, cy, contentW - 16, cardH - 4)
+                    val barCol = when (diag.kind) {
+                        DiagnosticKind.FEATURE_CRASH -> tokens.semanticCrashRed
+                        DiagnosticKind.SANDBOX_VIOLATION -> tokens.semanticSandboxWarningAmber
+                        else -> tokens.accentColor
+                    }
+                    UiDrawPrimitives.fillRoundedRect(canvas, cRect.x.toFloat(), cRect.y.toFloat(), cRect.w.toFloat(), cRect.h.toFloat(), 4f, 0xFF121621.toInt())
+                    canvas.fillRect(cRect.x, cRect.y + 3, 2, cRect.h - 6, barCol)
+
+                    // Copy Trace button
+                    val cpW = 52
+                    val cpRect = UiRect(cRect.right - cpW - 6, cRect.y + 5, cpW, 15)
+                    val cpClip = intersectRect(cpRect, bodyRect)
+                    UiDrawPrimitives.fillRoundedRect(canvas, cpRect.x.toFloat(), cpRect.y.toFloat(), cpRect.w.toFloat(), cpRect.h.toFloat(), 3f, 0xFF1B2335.toInt())
+                    val cpTw = canvas.measureText("Copy", density.metaTextScale)
+                    canvas.drawText("Copy", (cpRect.centerX - cpTw / 2).toFloat(), (cpRect.y + 3).toFloat(), tokens.accentColor, density.metaTextScale)
+                    if (interactive && cpClip != null) {
+                        val capDiag = diag
+                        clickRegions.add(
+                            ClickRegion(cpClip, onLeft = {
+                                onCopyText(devCtrl.formatCrashReport(capDiag))
+                                devCtrl.lastConsoleStatus = "Copied stack trace for ${capDiag.moduleId} to clipboard."
+                            })
+                        )
+                    }
+
+                    // Retry button if feature crash
+                    var rightBtnEdge = cpRect.x - 4
+                    if (diag.featureId != null && diag.kind == DiagnosticKind.FEATURE_CRASH) {
+                        val rtW = 40
+                        val rtRect = UiRect(rightBtnEdge - rtW, cRect.y + 5, rtW, 15)
+                        val rtClip = intersectRect(rtRect, bodyRect)
+                        UiDrawPrimitives.fillRoundedRect(canvas, rtRect.x.toFloat(), rtRect.y.toFloat(), rtRect.w.toFloat(), rtRect.h.toFloat(), 3f, 0xFF33181E.toInt())
+                        val rtw3 = canvas.measureText("Retry", density.metaTextScale)
+                        canvas.drawText("Retry", (rtRect.centerX - rtw3 / 2).toFloat(), (rtRect.y + 3).toFloat(), 0xFFFFFFFF.toInt(), density.metaTextScale)
+                        if (interactive && rtClip != null) {
+                            val mId = diag.moduleId
+                            val fId = diag.featureId!!
+                            clickRegions.add(ClickRegion(rtClip, onLeft = { devCtrl.retryFeature(mId, fId) }))
+                        }
+                        rightBtnEdge = rtRect.x - 4
+                    }
+
+                    UiDrawPrimitives.drawTextTruncated(canvas, diag.title, (cRect.x + 10).toFloat(), (cRect.y + 6).toFloat(), (rightBtnEdge - (cRect.x + 12)).coerceAtLeast(48), 0xFFF4F7FC.toInt(), density.metaTextScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, diag.detail, (cRect.x + 10).toFloat(), (cRect.y + 20).toFloat(), cRect.w - 18, barCol, density.metaTextScale)
+                    val frameLine = diag.suggestedFix ?: diag.stackFrames.firstOrNull().orEmpty()
+                    if (frameLine.isNotEmpty()) {
+                        UiDrawPrimitives.drawTextTruncated(canvas, frameLine, (cRect.x + 10).toFloat(), (cRect.y + 34).toFloat(), cRect.w - 18, 0xFF8A94A8.toInt(), density.metaTextScale)
+                    }
+                    if (diag.sweptResources > 0) {
+                        UiDrawPrimitives.drawTextTruncated(canvas, "Swept ${diag.sweptResources} resources cleanly · host unaffected", (cRect.x + 10).toFloat(), (cRect.y + 46).toFloat(), cRect.w - 18, tokens.semanticVerifiedGreen, density.metaTextScale)
+                    }
+                    cy += cardH
+                }
+            }
+        }
+        canvas.popScissor()
+
+        if (devCtrl.consoleMaxScroll > 0) {
+            UiDrawPrimitives.drawScrollbar(canvas, x + w - 4, bodyRect.y + 2, bodyRect.h - 4, devCtrl.consoleScrollOffset, devCtrl.consoleMaxScroll, contentH, tokens.accentColor)
+        }
+
+        val footerY = y + h - footerH
+        UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, footerY, w - 2, 0xFF232838.toInt())
+        val portStr = snap.hotReloadPort?.let { "127.0.0.1:$it" } ?: "offline"
+        val footText = devCtrl.lastConsoleStatus ?: "Strata Dev · Hot-reload $portStr · Sandbox enforced · Ctrl+R reloads"
+        UiDrawPrimitives.drawTextTruncated(canvas, footText, (x + 12).toFloat(), footerY + (footerH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, w - 24, 0xFF7B879E.toInt(), density.metaTextScale)
+        UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, tokens.panelBorder, 1f)
     }
 
     // -------------------------------------------------------------------------
@@ -2188,18 +2544,33 @@ class ClickGuiRenderer(
             clickRegions.add(ClickRegion(profRect, onLeft = { controller.cycleProfile() }))
         }
 
-        // Dev
-        val devRect = UiRect(devX + 2, dy + 2, devW - 4, dockH - 4)
+        // Dev (L-Click opens Dev Console when wired, R-Click toggles live HUD monitor)
+        val devRect = UiRect(devX + 2, dy + 3, devW - 4, dockH - 6)
         val devHov = interactive && devRect.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (devHov) canvas.fillRect(devRect.x, devRect.y, devRect.w, devRect.h, 0x16FFFFFF)
+        if (controller.devConsoleOpen || devHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, devRect.x.toFloat(), devRect.y.toFloat(), devRect.w.toFloat(), devRect.h.toFloat(), 3.5f, if (controller.devConsoleOpen) tokens.activeRowBackground else 0x18FFFFFF)
+        }
         val dTw = canvas.measureText("Dev", scale)
-        canvas.drawText("Dev", (devRect.centerX - dTw / 2).toFloat(), textY, if (controller.devOverlayVisible) tokens.semanticVerifiedGreen else 0xFF5A6273.toInt(), scale)
-        if (interactive && !controller.modulesOverlayOpen) {
+        canvas.drawText("Dev", (devRect.centerX - dTw / 2).toFloat(), textY, if (controller.devConsoleOpen) tokens.accentColor else if (controller.devOverlayVisible) tokens.semanticVerifiedGreen else 0xFF6B7489.toInt(), scale)
+        if (interactive) {
             clickRegions.add(
-                ClickRegion(devRect, onLeft = {
-                    controller.devOverlayVisible = !controller.devOverlayVisible
-                    onToggleDevOverlay(controller.devOverlayVisible)
-                })
+                ClickRegion(
+                    rect = devRect,
+                    onLeft = {
+                        if (devController != null) {
+                            controller.closePopovers()
+                            controller.modulesOverlayOpen = false
+                            controller.devConsoleOpen = !controller.devConsoleOpen
+                        } else {
+                            controller.devOverlayVisible = !controller.devOverlayVisible
+                            onToggleDevOverlay(controller.devOverlayVisible)
+                        }
+                    },
+                    onRight = {
+                        controller.devOverlayVisible = !controller.devOverlayVisible
+                        onToggleDevOverlay(controller.devOverlayVisible)
+                    },
+                )
             )
         }
     }
@@ -2232,34 +2603,42 @@ class ClickGuiRenderer(
 
         when (modal) {
             is ActiveSecurityModal.StandardPermissionPrompt -> {
-                UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, 0xFF121317.toInt())
-                UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, 0xFF272B36.toInt())
+                UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, 0xFF12151E.toInt())
+                canvas.fillRect(x + 5, y, (w - 10).coerceAtLeast(4), 2, tokens.accentColor)
+                UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, 0xFF2B3244.toInt())
 
+                UiDrawPrimitives.drawStrataEmblem(canvas, (x + pad).toFloat(), (y + pad - 1).toFloat(), 15f)
                 val oidcW = canvas.measureText("OIDC OK", metaScale)
                 canvas.drawText("OIDC OK", (x + w - pad - oidcW).toFloat(), (y + pad + 1).toFloat(), tokens.semanticVerifiedGreen, metaScale)
-                UiDrawPrimitives.drawTextTruncated(canvas, "Install ${modal.release.manifest.name}", (x + pad).toFloat(), (y + pad).toFloat(), w - pad * 2 - oidcW - 10, 0xFFF2F5FA.toInt(), titleScale)
-                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · Strata sandbox", (x + pad).toFloat(), (y + pad + 15).toFloat(), w - pad * 2, 0xFF676F80.toInt(), metaScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "Install ${modal.release.manifest.name}", (x + pad + 20).toFloat(), (y + pad).toFloat(), w - pad * 2 - oidcW - 30, 0xFFF4F7FC.toInt(), titleScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · Strata sandbox", (x + pad + 20).toFloat(), (y + pad + 15).toFloat(), w - pad * 2 - 20, 0xFF7B879E.toInt(), metaScale)
 
                 val div1Y = y + pad + 29
-                UiDrawPrimitives.drawHorizontalDivider(canvas, x + pad, div1Y, w - pad * 2, 0xFF1F222C.toInt())
+                UiDrawPrimitives.drawHorizontalDivider(canvas, x + pad, div1Y, w - pad * 2, 0xFF222838.toInt())
 
-                val labelColW = 64
+                val labelColW = 68
                 val valX = x + pad + labelColW
                 val valMaxW = w - pad * 2 - labelColW
-                var py = div1Y + 11
+                var py = div1Y + 10
 
-                canvas.drawText("Network", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)
+                canvas.drawText("HTTP", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, modal.networkSummary, valX.toFloat(), py.toFloat(), valMaxW, 0xFFEDF0F5.toInt(), bodyScale)
-                py += 20
+                py += 17
+
+                if (modal.websocketSummary != "None") {
+                    canvas.drawText("WebSocket", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)
+                    UiDrawPrimitives.drawTextTruncated(canvas, modal.websocketSummary, valX.toFloat(), py.toFloat(), valMaxW, tokens.accentColor, bodyScale)
+                    py += 17
+                }
 
                 canvas.drawText("Chat", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, modal.chatSummary, valX.toFloat(), py.toFloat(), valMaxW, 0xFFEDF0F5.toInt(), bodyScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, "Destructive commands hard-blocked", valX.toFloat(), (py + 11).toFloat(), valMaxW, 0xFF5A6273.toInt(), metaScale)
-                py += 28
+                py += 25
 
                 canvas.drawText("Clipboard", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, modal.clipboardSummary, valX.toFloat(), py.toFloat(), valMaxW, 0xFFEDF0F5.toInt(), bodyScale)
-                py += 18
+                py += 16
 
                 UiDrawPrimitives.drawHorizontalDivider(canvas, x + pad, py, w - pad * 2, 0xFF1F222C.toInt())
                 val summary = if (modal.requestedFeatureName != null) {

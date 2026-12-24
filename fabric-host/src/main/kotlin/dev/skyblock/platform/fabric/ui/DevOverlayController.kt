@@ -24,8 +24,13 @@ data class DevOverlayLayout(
     val diagnosticEntryHeight: Int,
 )
 
+enum class DevConsoleTab {
+    PROFILER,
+    DIAGNOSTICS,
+}
+
 /**
- * Pure-logic controller for `05-dev-console-crash-isolation.svg`.
+ * Pure-logic controller for the live Dev HUD overlay and the Interactive Dev Console & Profiler.
  */
 class DevOverlayController(
     private val runtime: PlatformRuntime,
@@ -33,6 +38,55 @@ class DevOverlayController(
 ) {
     var visible: Boolean = true
     var diagnosticsTabStdout: Boolean = false
+    var consoleTab: DevConsoleTab = DevConsoleTab.PROFILER
+    var selectedModuleId: String? = null
+    var consoleScrollOffset: Int = 0
+    var consoleMaxScroll: Int = 0
+    var lastConsoleStatus: String? = null
+
+    fun selectConsoleTab(tab: DevConsoleTab) {
+        if (consoleTab != tab) {
+            consoleTab = tab
+            consoleScrollOffset = 0
+        }
+    }
+
+    fun selectModule(moduleId: String) {
+        selectedModuleId = moduleId
+        consoleScrollOffset = 0
+    }
+
+    fun availableFeatureModules(): List<String> =
+        runtime.loadedModules()
+            .filter { it.featuresById.isNotEmpty() }
+            .map { it.manifest.id }
+
+    fun computeConsoleBounds(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): UiRect {
+        val compact = viewportWidth <= 720 || viewportHeight <= 400
+        val marginX = if (compact) 10 else 20
+        val topMargin = if (compact) 8 else 20
+        val bottomGap = if (compact) 6 else 12
+        val maxW = (viewportWidth - marginX * 2).coerceAtLeast(280)
+        val w = 680.coerceAtMost(maxW)
+        val availH = (dockTopY - topMargin - bottomGap).coerceAtLeast(140)
+        val h = 440.coerceAtMost(availH)
+        val x = ((viewportWidth - w) / 2).coerceAtLeast(marginX)
+        val y = (topMargin + (availH - h) / 2).coerceAtLeast(topMargin)
+        return UiRect(x, y, w, h)
+    }
+
+    fun updateConsoleScrollBounds(contentHeight: Int, viewportBodyHeight: Int) {
+        consoleMaxScroll = (contentHeight - viewportBodyHeight).coerceAtLeast(0)
+        consoleScrollOffset = consoleScrollOffset.coerceIn(0, consoleMaxScroll)
+    }
+
+    fun scrollConsole(deltaSteps: Double): Boolean {
+        if (consoleMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 22.0).toInt()
+        val before = consoleScrollOffset
+        consoleScrollOffset = (consoleScrollOffset + stepPx).coerceIn(0, consoleMaxScroll)
+        return consoleScrollOffset != before
+    }
 
     fun computeLayout(
         viewportWidth: Int,
@@ -46,9 +100,9 @@ class DevOverlayController(
 
         // Top-right floating ClickGUI Dev Column
         val colW = if (compact) {
-            192.coerceAtMost((viewportWidth * 32) / 100).coerceAtLeast(150)
+            196.coerceAtMost((viewportWidth * 32) / 100).coerceAtLeast(154)
         } else {
-            242
+            248
         }
         val maxRows = when {
             viewportHeight <= 380 -> 4
@@ -56,8 +110,8 @@ class DevOverlayController(
             else -> 6
         }
         val shownRows = featureCount.coerceAtMost(maxRows)
-        val rowH = if (compact) 20 else 26
-        val headerAndMetaH = if (compact) 56 else 72
+        val rowH = if (compact) 20 else 25
+        val headerAndMetaH = if (compact) 56 else 70
         val footerH = if (compact) 20 else 24
         val colH = (headerAndMetaH + shownRows * rowH + footerH)
             .coerceAtMost((viewportHeight - margin * 2).coerceAtLeast(80))
@@ -110,11 +164,13 @@ class DevOverlayController(
     }
 
     fun snapshot(): DevOverlaySnapshot {
-        val devModule = runtime.loadedModules().firstOrNull {
-            it.channel == ModuleChannel.LOCAL_DEV && it.featuresById.isNotEmpty()
-        } ?: runtime.loadedModules().firstOrNull {
-            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule
-        } ?: runtime.loadedModules().firstOrNull { it.channel == ModuleChannel.LOCAL_DEV }
+        val explicit = selectedModuleId?.let { runtime.getModule(it) }
+        val devModule = explicit
+            ?: runtime.loadedModules().firstOrNull {
+                it.channel == ModuleChannel.LOCAL_DEV && it.featuresById.isNotEmpty()
+            } ?: runtime.loadedModules().firstOrNull {
+                it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule
+            } ?: runtime.loadedModules().firstOrNull { it.channel == ModuleChannel.LOCAL_DEV }
             ?: runtime.loadedModules().firstOrNull { it.featuresById.isNotEmpty() }
             ?: runtime.loadedModules().firstOrNull { !it.manifest.isLibraryModule }
         return DevOverlaySnapshot(
@@ -123,22 +179,68 @@ class DevOverlayController(
             sandboxEnforced = true,
             hotReloadPort = hotReloadPortProvider(),
             featureHealth = devModule?.let { runtime.featureHealthForModule(it.manifest.id) }.orEmpty(),
-            diagnostics = runtime.diagnostics().takeLast(6).reversed(),
+            diagnostics = runtime.diagnostics().takeLast(24).reversed(),
         )
     }
 
-    fun retryFeature(moduleId: String, featureId: String): Boolean =
-        runtime.retryCrashedFeature(moduleId, featureId)
-
-    fun reloadActiveDevModule(): Boolean {
-        val devMod = runtime.loadedModules().firstOrNull {
-            it.channel == ModuleChannel.LOCAL_DEV && it.featuresById.isNotEmpty() && it.archivePath != null
-        } ?: runtime.loadedModules().firstOrNull {
-            it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule && it.archivePath != null
-        } ?: runtime.loadedModules().firstOrNull { it.archivePath != null } ?: return false
-        val path = devMod.archivePath ?: return false
-        return runtime.loadModuleFromArchive(path, ModuleChannel.LOCAL_DEV).success
+    fun retryFeature(moduleId: String, featureId: String): Boolean {
+        val ok = runtime.retryCrashedFeature(moduleId, featureId)
+        lastConsoleStatus = if (ok) "Retried $featureId successfully." else "Retry failed for $featureId."
+        return ok
     }
 
-    fun clearDiagnostics() = runtime.clearDiagnostics()
+    fun resetProfiler() {
+        runtime.boundary.resetProfiler()
+        lastConsoleStatus = "Profiler counters cleared."
+    }
+
+    fun reloadModule(moduleId: String): Boolean {
+        val mod = runtime.getModule(moduleId) ?: return false
+        val path = mod.archivePath ?: run {
+            lastConsoleStatus = "$moduleId is a built-in module (no archive to reload)."
+            return false
+        }
+        val res = runtime.loadModuleFromArchive(path, mod.channel)
+        lastConsoleStatus = if (res.success) {
+            "Hot reloaded $moduleId in ${res.durationMs}ms."
+        } else {
+            "Reload failed: ${res.message}"
+        }
+        return res.success
+    }
+
+    fun reloadActiveDevModule(): Boolean {
+        val explicit = selectedModuleId?.let { runtime.getModule(it) }?.takeIf { it.archivePath != null }
+        val devMod = explicit
+            ?: runtime.loadedModules().firstOrNull {
+                it.channel == ModuleChannel.LOCAL_DEV && it.featuresById.isNotEmpty() && it.archivePath != null
+            } ?: runtime.loadedModules().firstOrNull {
+                it.channel == ModuleChannel.LOCAL_DEV && !it.manifest.isLibraryModule && it.archivePath != null
+            } ?: runtime.loadedModules().firstOrNull { it.archivePath != null } ?: return false
+        return reloadModule(devMod.manifest.id)
+    }
+
+    fun formatCrashReport(entry: DiagnosticEntry): String = buildString {
+        appendLine("=== Strata Diagnostic Report ===")
+        appendLine("Module: ${entry.moduleId}")
+        entry.featureId?.let { appendLine("Feature: $it") }
+        appendLine("Kind: ${entry.kind}")
+        appendLine("Title: ${entry.title}")
+        appendLine("Detail: ${entry.detail}")
+        if (entry.sweptResources > 0) {
+            appendLine("Swept Resources: ${entry.sweptResources}")
+        }
+        entry.suggestedFix?.let { appendLine("Suggested Fix: $it") }
+        if (entry.stackFrames.isNotEmpty()) {
+            appendLine("Stack Trace:")
+            for (frame in entry.stackFrames) {
+                appendLine(frame)
+            }
+        }
+    }.trimEnd()
+
+    fun clearDiagnostics() {
+        runtime.clearDiagnostics()
+        lastConsoleStatus = "Diagnostics cleared."
+    }
 }

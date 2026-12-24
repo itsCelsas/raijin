@@ -14,6 +14,7 @@ sealed interface ActiveSecurityModal {
         val networkSummary: String,
         val chatSummary: String,
         val clipboardSummary: String,
+        val websocketSummary: String = "None",
     ) : ActiveSecurityModal
 
     data class AlphaMixinWarning(
@@ -55,6 +56,7 @@ class SecurityModalController(
 
         val perms = release.manifest.permissions
         val networkSummary = if (perms.httpDomains.isEmpty()) "None" else perms.httpDomains.joinToString(", ")
+        val websocketSummary = if (perms.websocketDomains.isEmpty()) "None" else perms.websocketDomains.joinToString(", ")
         val chatParts = mutableListOf<String>()
         if ("chat.send.party" in perms.chat) chatParts.add("Party chat")
         if ("chat.send.guild" in perms.chat) chatParts.add("Guild chat")
@@ -80,6 +82,7 @@ class SecurityModalController(
             networkSummary = networkSummary,
             chatSummary = chatSummary,
             clipboardSummary = clipSummary,
+            websocketSummary = websocketSummary,
         )
     }
 

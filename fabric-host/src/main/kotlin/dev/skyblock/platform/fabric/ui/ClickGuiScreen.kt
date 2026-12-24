@@ -28,6 +28,7 @@ class ClickGuiScreen(
     private val onReadClipboard: () -> String? = { SkyblockPlatformMod.versionAdapter.readClipboard() },
     private val onWriteClipboard: (String) -> Unit = { text -> SkyblockPlatformMod.versionAdapter.writeClipboard(text) },
     private val onToggleDevOverlay: (Boolean) -> Unit = { visible -> SkyblockPlatformMod.devOverlayController.visible = visible },
+    private val devController: DevOverlayController? = SkyblockPlatformMod.devOverlayController,
 ) : Screen(Component.literal(StrataBrand.CLICKGUI_TITLE)) {
 
     private val renderer = ClickGuiRenderer(
@@ -40,6 +41,7 @@ class ClickGuiScreen(
         onPlaySound = onPlaySound,
         onToggleDevOverlay = onToggleDevOverlay,
         onCopyText = onWriteClipboard,
+        devController = devController,
     )
 
     private var textInputRegistered: Boolean = false
