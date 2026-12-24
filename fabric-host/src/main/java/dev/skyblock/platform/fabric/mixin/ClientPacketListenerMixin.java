@@ -27,9 +27,11 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
@@ -62,6 +64,9 @@ public abstract class ClientPacketListenerMixin {
 
     @Shadow
     public abstract void handleCommandSuggestions(ClientboundCommandSuggestionsPacket packet);
+
+    @Shadow
+    public abstract void handleSetEntityData(ClientboundSetEntityDataPacket packet);
 
     @Inject(method = "sendChat", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSendChat(String content, CallbackInfo ci) {
@@ -226,6 +231,31 @@ public abstract class ClientPacketListenerMixin {
         SoundInterceptResult result = SkyblockPlatformMod.INSTANCE.dispatchSound(event);
         if (result instanceof SoundInterceptResult.Cancel) {
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "handleSetEntityData", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onSetEntityData(ClientboundSetEntityDataPacket packet, CallbackInfo ci) {
+        if (packet == null || !SkyblockPlatformMod.INSTANCE.hasVisualEnvironmentHooks()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread() || mc.player == null || packet.id() != mc.player.getId()) return;
+        if (!SkyblockPlatformMod.INSTANCE.dispatchVisualEnvironment().getFixDoubleSneak()) return;
+        List<SynchedEntityData.DataValue<?>> items = packet.packedItems();
+        boolean hasPose = false;
+        for (SynchedEntityData.DataValue<?> v : items) {
+            if (v.id() == 6) {
+                hasPose = true;
+                break;
+            }
+        }
+        if (!hasPose) return;
+        List<SynchedEntityData.DataValue<?>> filtered = new ArrayList<>(items.size() - 1);
+        for (SynchedEntityData.DataValue<?> v : items) {
+            if (v.id() != 6) filtered.add(v);
+        }
+        ci.cancel();
+        if (!filtered.isEmpty()) {
+            this.handleSetEntityData(new ClientboundSetEntityDataPacket(packet.id(), filtered));
         }
     }
 }

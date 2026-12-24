@@ -335,6 +335,9 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
                         default -> 0;
                     };
                     mc.gameMode.handleContainerInput(this.menu.containerId, fwd.getSlotIndex(), button, input, mc.player);
+                    if (fwd.getCloseAfter()) {
+                        mc.player.closeContainer();
+                    }
                 }
                 return true;
             }

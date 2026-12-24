@@ -54,6 +54,7 @@ import dev.skyblock.platform.sdk.VanillaHudOverride
 import dev.skyblock.platform.sdk.VisualEnvironmentHook
 import dev.skyblock.platform.sdk.VisualEnvironmentOverride
 import dev.skyblock.platform.sdk.WorldSnapshot
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -89,10 +90,15 @@ class HostHookDispatcher(
     private val containerPreRenderHooks = CopyOnWriteArrayList<BoundHook<ContainerScreenRenderHook>>()
     private val containerInputHooks = CopyOnWriteArrayList<BoundHook<ContainerInputHook>>()
 
+    private data class StoredImage(val moduleId: String, val bytes: ByteArray)
+    private val customImages = ConcurrentHashMap<String, StoredImage>()
+
     companion object {
         private val NO_OP_VANILLA_HUD_OVERRIDE = VanillaHudOverride()
         private val NO_OP_VISUAL_ENV_OVERRIDE = VisualEnvironmentOverride()
         private val NO_OP_CONTAINER_PRE_RENDER = ContainerScreenRenderResult()
+        const val MAX_CUSTOM_IMAGE_BYTES = 16 * 1024 * 1024
+        const val MAX_CUSTOM_IMAGES_PER_MODULE = 8
     }
 
     fun hasEntityRenderHooks(): Boolean = entityHooks.isNotEmpty()
@@ -119,8 +125,12 @@ class HostHookDispatcher(
     fun hasParticleHooks(): Boolean = particleHooks.isNotEmpty()
     fun hasContainerPreRenderHooks(): Boolean = containerPreRenderHooks.isNotEmpty()
     fun hasContainerInputHooks(): Boolean = containerInputHooks.isNotEmpty()
+    fun hasCustomImages(): Boolean = customImages.isNotEmpty()
+    fun getCustomImageBytes(key: String): ByteArray? = customImages[key]?.bytes
 
-    fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry = object : HookRegistry {
+    fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry {
+        val thisKey = key
+        return object : HookRegistry {
         override fun onEntityRender(hook: EntityRenderHook): ResourceHandle =
             register(entityHooks, key, tracker, "entity-hook", hook)
 
@@ -189,6 +199,32 @@ class HostHookDispatcher(
 
         override fun onContainerInput(hook: ContainerInputHook): ResourceHandle =
             register(containerInputHooks, key, tracker, "container-input-hook", hook)
+
+        override fun registerCustomImage(key: String, bytes: ByteArray): ResourceHandle {
+            val cleanedKey = key.trim()
+            if (cleanedKey.isEmpty()) {
+                throw IllegalArgumentException("Custom image key must not be blank")
+            }
+            if (bytes.size > MAX_CUSTOM_IMAGE_BYTES) {
+                throw IllegalArgumentException(
+                    "Custom image '$cleanedKey' exceeds max size (${bytes.size} > $MAX_CUSTOM_IMAGE_BYTES bytes)"
+                )
+            }
+            val moduleId = thisKey.moduleId
+            val existing = customImages[cleanedKey]
+            val activeForModule = customImages.values.count { it.moduleId == moduleId }
+            if (existing == null && activeForModule >= MAX_CUSTOM_IMAGES_PER_MODULE) {
+                throw IllegalArgumentException(
+                    "Module '$moduleId' exceeded max active custom images ($MAX_CUSTOM_IMAGES_PER_MODULE)"
+                )
+            }
+            val stored = StoredImage(moduleId, bytes.copyOf())
+            customImages[cleanedKey] = stored
+            return tracker.track("custom-image:$cleanedKey") {
+                customImages.remove(cleanedKey, stored)
+            }
+        }
+        }
     }
 
     private fun <T> register(
@@ -217,6 +253,11 @@ class HostHookDispatcher(
         var hideNametagBackground = false
         var shadowedNametag = false
         var showOwnNametag = false
+        var scaleX = 1f
+        var scaleY = 1f
+        var scaleZ = 1f
+        var nametagOffsetY = 0f
+        var clickThrough = false
         var any = false
 
         for (entry in entityHooks) {
@@ -234,6 +275,11 @@ class HostHookDispatcher(
             if (res.hideNametagBackground) hideNametagBackground = true
             if (res.shadowedNametag) shadowedNametag = true
             if (res.showOwnNametag) showOwnNametag = true
+            if (scaleX == 1f && res.scaleX != 1f) scaleX = res.scaleX
+            if (scaleY == 1f && res.scaleY != 1f) scaleY = res.scaleY
+            if (scaleZ == 1f && res.scaleZ != 1f) scaleZ = res.scaleZ
+            if (nametagOffsetY == 0f && res.nametagOffsetY != 0f) nametagOffsetY = res.nametagOffsetY
+            if (res.clickThrough) clickThrough = true
         }
         return if (any) {
             EntityRenderOverride(
@@ -249,6 +295,11 @@ class HostHookDispatcher(
                 hideNametagBackground = hideNametagBackground,
                 shadowedNametag = shadowedNametag,
                 showOwnNametag = showOwnNametag,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                scaleZ = scaleZ,
+                nametagOffsetY = nametagOffsetY,
+                clickThrough = clickThrough,
             )
         } else {
             null
@@ -305,6 +356,18 @@ class HostHookDispatcher(
         var swingSpeedMultiplier = 1f
         var disableSwingAnimation = false
         var disableEquipAnimation = false
+        var disableShortbowPullback = false
+        var monoAudio = false
+        var fixF7S3Doors = false
+        var fixDoubleSneak = false
+        var fixRidingInputDelay = false
+        var noCameraClip = false
+        var customCameraDistance: Float? = null
+        var disableNausea = false
+        var customFov: Float? = null
+        var hideModTranslationKeys = false
+        var hubMapImageKey: String? = null
+        var hubMapCropMode = true
         for (entry in visualEnvHooks) {
             val res = boundary.execute(entry.key, "visual-environment") { entry.hook.evaluate() } ?: continue
             if (res.overrideSkyTime != null) skyTime = res.overrideSkyTime
@@ -326,6 +389,24 @@ class HostHookDispatcher(
             if (res.swingSpeedMultiplier != 1f) swingSpeedMultiplier = res.swingSpeedMultiplier
             if (res.disableSwingAnimation) disableSwingAnimation = true
             if (res.disableEquipAnimation) disableEquipAnimation = true
+            if (res.disableShortbowPullback) disableShortbowPullback = true
+            if (res.monoAudio) monoAudio = true
+            if (res.fixF7S3Doors) fixF7S3Doors = true
+            if (res.fixDoubleSneak) fixDoubleSneak = true
+            if (res.fixRidingInputDelay) fixRidingInputDelay = true
+            if (res.noCameraClip) noCameraClip = true
+            if (customCameraDistance == null && res.customCameraDistance != null) {
+                customCameraDistance = res.customCameraDistance
+            }
+            if (res.disableNausea) disableNausea = true
+            if (customFov == null && res.customFov != null) {
+                customFov = res.customFov
+            }
+            if (res.hideModTranslationKeys) hideModTranslationKeys = true
+            if (hubMapImageKey == null && res.hubMapImageKey != null) {
+                hubMapImageKey = res.hubMapImageKey
+                hubMapCropMode = res.hubMapCropMode
+            }
         }
         return VisualEnvironmentOverride(
             overrideSkyTime = skyTime,
@@ -347,6 +428,18 @@ class HostHookDispatcher(
             swingSpeedMultiplier = swingSpeedMultiplier,
             disableSwingAnimation = disableSwingAnimation,
             disableEquipAnimation = disableEquipAnimation,
+            disableShortbowPullback = disableShortbowPullback,
+            monoAudio = monoAudio,
+            fixF7S3Doors = fixF7S3Doors,
+            fixDoubleSneak = fixDoubleSneak,
+            fixRidingInputDelay = fixRidingInputDelay,
+            noCameraClip = noCameraClip,
+            customCameraDistance = customCameraDistance,
+            disableNausea = disableNausea,
+            customFov = customFov,
+            hideModTranslationKeys = hideModTranslationKeys,
+            hubMapImageKey = hubMapImageKey,
+            hubMapCropMode = hubMapCropMode,
         )
     }
 

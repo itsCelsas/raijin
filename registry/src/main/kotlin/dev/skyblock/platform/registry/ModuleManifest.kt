@@ -10,13 +10,15 @@ enum class ClipboardPermission {
 
 data class PermissionManifest(
     val httpDomains: List<String> = emptyList(),
+    val websocketDomains: List<String> = emptyList(),
     val clipboard: Set<ClipboardPermission> = emptySet(),
     val chat: Set<String> = emptySet(),
 ) {
     val requiresHighRiskChat: Boolean
         get() = "chat.send.high_risk" in chat
 
-    fun isEmpty(): Boolean = httpDomains.isEmpty() && clipboard.isEmpty() && chat.isEmpty()
+    fun isEmpty(): Boolean =
+        httpDomains.isEmpty() && websocketDomains.isEmpty() && clipboard.isEmpty() && chat.isEmpty()
 }
 
 /**
@@ -125,6 +127,9 @@ object ModuleTomlParser {
         val httpDomains = optionalStringList(permsTable, "http_domains")
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
+        val websocketDomains = optionalStringList(permsTable, "websocket_domains")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
         val clipboard = optionalStringList(permsTable, "clipboard")
             .map { raw ->
                 when (raw.trim().lowercase()) {
@@ -175,7 +180,12 @@ object ModuleTomlParser {
             supportedMcVersions = supportedMcVersions,
             dependencies = dependencies,
             exportedPackages = exportedPackages,
-            permissions = PermissionManifest(httpDomains = httpDomains, clipboard = clipboard, chat = chat),
+            permissions = PermissionManifest(
+                httpDomains = httpDomains,
+                websocketDomains = websocketDomains,
+                clipboard = clipboard,
+                chat = chat,
+            ),
             features = features,
             alphaMixins = alphaMixins,
         )

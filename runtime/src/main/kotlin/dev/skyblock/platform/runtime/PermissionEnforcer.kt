@@ -15,13 +15,18 @@ import dev.skyblock.platform.sdk.SchedulerApi
 import dev.skyblock.platform.sdk.ScopedStorageApi
 import dev.skyblock.platform.sdk.SoundApi
 import dev.skyblock.platform.sdk.TaskHandle
+import dev.skyblock.platform.sdk.WebSocketApi
+import dev.skyblock.platform.sdk.WebSocketConnection
+import dev.skyblock.platform.sdk.WebSocketListener
 import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.WebSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.util.ArrayDeque
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -114,9 +119,190 @@ class JvmHttpTransport : HttpTransport {
             java.net.http.HttpRequest.BodyPublishers.noBody()
         }
         builder.method(request.method.uppercase(), bodyPub)
-        val resp = client.send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
+        val resp = client.send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray())
+        val bytes = resp.body()
         val headers = resp.headers().map().mapValues { it.value.joinToString(",") }
-        return HttpResponse(statusCode = resp.statusCode(), body = resp.body(), headers = headers)
+        return HttpResponse(
+            statusCode = resp.statusCode(),
+            body = String(bytes, StandardCharsets.UTF_8),
+            headers = headers,
+            bodyBytes = bytes,
+        )
+    }
+}
+
+fun interface WebSocketTransport {
+    fun connect(
+        url: String,
+        headers: Map<String, String>,
+        listener: WebSocketListener,
+    ): WebSocketConnection
+}
+
+class JdkWebSocketTransport : WebSocketTransport {
+    private val client: HttpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .build()
+
+    override fun connect(
+        url: String,
+        headers: Map<String, String>,
+        listener: WebSocketListener,
+    ): WebSocketConnection {
+        val disposed = AtomicBoolean(false)
+        val open = AtomicBoolean(false)
+        val builder = client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5))
+        for ((k, v) in headers) {
+            builder.header(k, v)
+        }
+        val textBuffer = StringBuilder()
+        val wsListener = object : WebSocket.Listener {
+            override fun onOpen(webSocket: WebSocket) {
+                open.set(true)
+                listener.onOpen()
+                webSocket.request(1)
+            }
+
+            override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+                textBuffer.append(data)
+                if (last) {
+                    val complete = textBuffer.toString()
+                    textBuffer.setLength(0)
+                    listener.onMessage(complete)
+                }
+                webSocket.request(1)
+                return null
+            }
+
+            override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+                open.set(false)
+                disposed.set(true)
+                listener.onClosed(statusCode, reason)
+                return null
+            }
+
+            override fun onError(webSocket: WebSocket, error: Throwable) {
+                open.set(false)
+                listener.onError(error.message ?: error::class.simpleName.orEmpty())
+            }
+        }
+        val wsFuture = builder.buildAsync(URI.create(url), wsListener)
+        val id = "ws-${System.nanoTime()}"
+        return object : WebSocketConnection {
+            override val resourceId: String = id
+            override val kind: String = "websocket"
+            override val isDisposed: Boolean get() = disposed.get()
+            override val isOpen: Boolean get() = open.get() && !disposed.get()
+
+            override fun sendText(message: String): Boolean {
+                val ws = wsFuture.getNow(null) ?: return false
+                if (!isOpen) return false
+                ws.sendText(message, true)
+                return true
+            }
+
+            override fun close(code: Int, reason: String) {
+                if (disposed.compareAndSet(false, true)) {
+                    open.set(false)
+                    val ws = wsFuture.getNow(null)
+                    if (ws != null) {
+                        runCatching { ws.sendClose(code, reason) }
+                    } else {
+                        wsFuture.cancel(true)
+                    }
+                }
+            }
+
+            override fun dispose() = close()
+        }
+    }
+}
+
+/**
+ * Domain-pinned WebSocket client enforcing manifest `websocket_domains`, TLS scheme rules,
+ * max outbound payload size, send rate limits, and automatic close on feature disable/crash.
+ */
+class DomainPinnedWebSocketClient(
+    private val moduleId: String,
+    private val permissions: PermissionManifest,
+    private val tracker: FeatureResourceTracker,
+    private val transport: WebSocketTransport = JdkWebSocketTransport(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BYTES,
+    private val burstLimit: Int = DEFAULT_BURST_LIMIT,
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+) : WebSocketApi {
+
+    private val allowedDomains: Set<String> = permissions.websocketDomains.map { it.lowercase() }.toSet()
+
+    override fun connect(
+        url: String,
+        headers: Map<String, String>,
+        listener: WebSocketListener,
+    ): WebSocketConnection {
+        val uri = runCatching { URI.create(url) }.getOrElse {
+            throw CapabilityDeniedException(moduleId, "websocket", "Invalid WebSocket URL '$url'")
+        }
+        val scheme = uri.scheme?.lowercase() ?: ""
+        val host = uri.host?.lowercase()
+            ?: throw CapabilityDeniedException(moduleId, "websocket", "Missing host in WebSocket URL '$url'")
+        val isLocalhost = host == "localhost" || host == "127.0.0.1"
+        if (scheme != "wss" && !(scheme == "ws" && isLocalhost)) {
+            throw CapabilityDeniedException(
+                moduleId = moduleId,
+                requiredPermission = "websocket:$host",
+                message = "WebSocket scheme '$scheme' is not allowed for host '$host' (use wss://).",
+            )
+        }
+        if (host !in allowedDomains) {
+            throw CapabilityDeniedException(
+                moduleId = moduleId,
+                requiredPermission = "websocket:$host",
+                message = "Module '$moduleId' is not permitted to open WebSocket to '$host'. Allowed domains: $allowedDomains",
+            )
+        }
+
+        val rawConn = transport.connect(url, headers, listener)
+        val sendTimestamps = ArrayDeque<Long>()
+        val handle = tracker.track("websocket:$host") { rawConn.close() }
+        return object : WebSocketConnection {
+            override val resourceId: String = handle.resourceId
+            override val kind: String = handle.kind
+            override val isDisposed: Boolean get() = handle.isDisposed || rawConn.isDisposed
+            override val isOpen: Boolean get() = rawConn.isOpen && !handle.isDisposed
+
+            override fun sendText(message: String): Boolean {
+                val byteLen = message.toByteArray(StandardCharsets.UTF_8).size
+                if (byteLen > maxMessageBytes) {
+                    throw IllegalArgumentException(
+                        "WebSocket message exceeds max size ($byteLen > $maxMessageBytes bytes)"
+                    )
+                }
+                if (!isOpen) return false
+                synchronized(sendTimestamps) {
+                    val now = clockMs()
+                    while (sendTimestamps.isNotEmpty() && now - sendTimestamps.first() >= windowMs) {
+                        sendTimestamps.removeFirst()
+                    }
+                    if (sendTimestamps.size >= burstLimit) return false
+                    sendTimestamps.addLast(now)
+                }
+                return rawConn.sendText(message)
+            }
+
+            override fun close(code: Int, reason: String) {
+                rawConn.close(code, reason)
+                handle.dispose()
+            }
+
+            override fun dispose() = close()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_MESSAGE_BYTES = 65_536
+        const val DEFAULT_BURST_LIMIT = 20
+        const val DEFAULT_WINDOW_MS = 10_000L
     }
 }
 

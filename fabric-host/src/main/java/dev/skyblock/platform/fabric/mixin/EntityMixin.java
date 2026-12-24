@@ -58,4 +58,15 @@ public abstract class EntityMixin {
             cir.setReturnValue(false);
         }
     }
+
+    @Inject(method = "isPickable", at = @At("RETURN"), cancellable = true)
+    private void skyblockPlatform$onIsPickable(CallbackInfoReturnable<Boolean> cir) {
+        if (!cir.getReturnValue() || !SkyblockPlatformMod.INSTANCE.hasEntityRenderHooks()) return;
+        Entity self = (Entity) (Object) this;
+        if (self.level() == null || !self.level().isClientSide()) return;
+        EntityRenderOverride override = SkyblockPlatformMod.INSTANCE.dispatchEntityRenderFor(self);
+        if (override != null && override.getClickThrough()) {
+            cir.setReturnValue(false);
+        }
+    }
 }

@@ -20,6 +20,11 @@ data class EntityRenderOverride(
     val hideNametagBackground: Boolean = false,
     val shadowedNametag: Boolean = false,
     val showOwnNametag: Boolean = false,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val scaleZ: Float = 1f,
+    val nametagOffsetY: Float = 0f,
+    val clickThrough: Boolean = false,
 )
 
 fun interface EntityRenderHook {
@@ -91,6 +96,18 @@ data class VisualEnvironmentOverride(
     val swingSpeedMultiplier: Float = 1f,
     val disableSwingAnimation: Boolean = false,
     val disableEquipAnimation: Boolean = false,
+    val disableShortbowPullback: Boolean = false,
+    val monoAudio: Boolean = false,
+    val fixF7S3Doors: Boolean = false,
+    val fixDoubleSneak: Boolean = false,
+    val fixRidingInputDelay: Boolean = false,
+    val noCameraClip: Boolean = false,
+    val customCameraDistance: Float? = null,
+    val disableNausea: Boolean = false,
+    val customFov: Float? = null,
+    val hideModTranslationKeys: Boolean = false,
+    val hubMapImageKey: String? = null,
+    val hubMapCropMode: Boolean = true,
 )
 
 fun interface VisualEnvironmentHook {
@@ -154,6 +171,7 @@ sealed interface ContainerInputResult {
         val slotIndex: Int,
         val action: ClickAction = ClickAction.LEFT,
         val hotbarButton: Int = 0,
+        val closeAfter: Boolean = false,
     ) : ContainerInputResult
 }
 
@@ -353,4 +371,14 @@ interface HookRegistry {
     fun onParticle(hook: ParticleHook): ResourceHandle
     fun onContainerPreRender(hook: ContainerScreenRenderHook): ResourceHandle
     fun onContainerInput(hook: ContainerInputHook): ResourceHandle
+    fun registerCustomImage(key: String, bytes: ByteArray): ResourceHandle =
+        NoOpHookResourceHandle("custom-image:$key")
+}
+
+private class NoOpHookResourceHandle(override val kind: String) : ResourceHandle {
+    override val resourceId: String = "$kind-noop"
+    override var isDisposed: Boolean = false
+    override fun dispose() {
+        isDisposed = true
+    }
 }

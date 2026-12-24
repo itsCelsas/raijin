@@ -86,6 +86,8 @@ interface FeatureContext {
     val config: ConfigValues
     val storage: ScopedStorageApi
     val http: HttpApi
+    val webSocket: WebSocketApi
+        get() = DisabledWebSocketApi
     val chat: ChatApi
     val sound: SoundApi
     val clipboard: ClipboardApi
@@ -139,4 +141,14 @@ interface SkyblockFeature {
     fun onLoad(context: FeatureContext) {}
     fun onEnable(context: FeatureContext) {}
     fun onDisable(context: FeatureContext) {}
+}
+
+private object DisabledWebSocketApi : WebSocketApi {
+    override fun connect(
+        url: String,
+        headers: Map<String, String>,
+        listener: WebSocketListener,
+    ): WebSocketConnection {
+        throw CapabilityDeniedException("unknown", "websocket", "WebSocket API is unavailable")
+    }
 }

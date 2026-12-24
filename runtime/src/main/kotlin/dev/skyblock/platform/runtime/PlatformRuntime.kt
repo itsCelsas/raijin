@@ -52,6 +52,7 @@ import dev.skyblock.platform.sdk.ThemeTintProvider
 import dev.skyblock.platform.sdk.TickListener
 import dev.skyblock.platform.sdk.UiThemeTokens
 import dev.skyblock.platform.sdk.Vec3d
+import dev.skyblock.platform.sdk.WebSocketApi
 import dev.skyblock.platform.sdk.WorldRenderContext3D
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -286,6 +287,7 @@ class PlatformRuntime(
     private val clipboardReader: () -> String? = { null },
     private val clipboardWriter: (String) -> Unit = {},
     private val httpTransport: HttpTransport = JvmHttpTransport(),
+    private val webSocketTransport: WebSocketTransport = JdkWebSocketTransport(),
     private val soundSink: (String, Float, Float) -> Unit = { _, _, _ -> },
     private val titleSink: (String, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     private val actionBarSink: (String) -> Unit = {},
@@ -927,6 +929,7 @@ class PlatformRuntime(
         val tracker = boundary.trackerFor(key)
         val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
+        val webSocket = DomainPinnedWebSocketClient(manifest.id, manifest.permissions, tracker, webSocketTransport)
         val chat = TieredChatGateway(
             moduleId = manifest.id,
             permissions = manifest.permissions,
@@ -957,6 +960,7 @@ class PlatformRuntime(
             config = configValues,
             storage = storage,
             http = http,
+            webSocket = webSocket,
             chat = chat,
             sound = sound,
             clipboard = clipboard,
@@ -975,6 +979,7 @@ class PlatformRuntime(
         override val config: ProfileBackedConfigValues,
         override val storage: ScopedStorageImpl,
         override val http: DomainPinnedHttpClient,
+        override val webSocket: WebSocketApi,
         override val chat: TieredChatGateway,
         override val sound: SoundApi,
         override val clipboard: ScopedClipboardImpl,

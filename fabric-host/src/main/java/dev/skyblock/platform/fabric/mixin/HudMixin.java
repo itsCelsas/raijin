@@ -137,6 +137,14 @@ public abstract class HudMixin {
         }
     }
 
+    @Inject(method = "extractConfusionOverlay", at = @At("HEAD"), cancellable = true)
+    private void skyblockPlatform$onConfusionOverlay(GuiGraphicsExtractor graphics, float alpha, CallbackInfo ci) {
+        if (SkyblockPlatformMod.INSTANCE.hasVisualEnvironmentHooks() &&
+            SkyblockPlatformMod.INSTANCE.dispatchVisualEnvironment().getDisableNausea()) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = "setTitle", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetTitle(Component title, CallbackInfo ci) {
         if (title == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;

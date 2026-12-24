@@ -105,6 +105,8 @@ class HostMixinBridge(
     fun hasTitleHooks(): Boolean = runtimeProvider()?.hooks?.hasTitleHooks() == true
     fun hasVanillaHudHooks(): Boolean = runtimeProvider()?.hooks?.hasVanillaHudHooks() == true
     fun hasVisualEnvironmentHooks(): Boolean = runtimeProvider()?.hooks?.hasVisualEnvironmentHooks() == true
+    fun hasCustomImages(): Boolean = runtimeProvider()?.hooks?.hasCustomImages() == true
+    fun getCustomImageBytes(key: String): ByteArray? = runtimeProvider()?.hooks?.getCustomImageBytes(key)
     fun hasBlockChangeListeners(): Boolean = runtimeProvider()?.hasBlockChangeListeners() == true
     fun hasMapDataListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasMapDataListeners() == true
     fun hasEntityDeathListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityDeathListeners() == true

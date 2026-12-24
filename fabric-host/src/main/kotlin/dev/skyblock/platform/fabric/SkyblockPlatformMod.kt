@@ -3,6 +3,7 @@ package dev.skyblock.platform.fabric
 import dev.skyblock.platform.fabric.adapter.Fabric263VersionAdapter
 import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser
 import dev.skyblock.platform.fabric.adapter.FabricWorldRenderContext3D
+import dev.skyblock.platform.fabric.adapter.HubMapTextureCache
 import dev.skyblock.platform.fabric.adapter.MinecraftVersionAdapter
 import dev.skyblock.platform.fabric.ui.ClickGuiController
 import dev.skyblock.platform.fabric.ui.ClickGuiScreen
@@ -61,9 +62,18 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
+import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
+import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.DoorBlock
+import net.minecraft.world.level.block.state.properties.DoorHingeSide
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import com.mojang.blaze3d.platform.InputConstants
 import java.nio.file.Files
 import java.nio.file.Path
@@ -76,6 +86,18 @@ import java.nio.file.Path
 object SkyblockPlatformMod : ClientModInitializer {
 
     const val MOD_ID = "skyblock-platform"
+
+    val F7_S3_IRON_DOORS: List<Triple<Int, Int, Int>> = buildList {
+        for (i in 0..6) {
+            if (i != 1) add(Triple(1, 112 + i * 4, 104))
+        }
+        for (i in 0..5) {
+            add(Triple(1, 113 + i * 4, 86))
+        }
+        for (i in 0..6) {
+            add(Triple(1, 112 + i * 4, 68))
+        }
+    }
 
     val versionAdapter: MinecraftVersionAdapter = Fabric263VersionAdapter()
     val registry = ModuleRegistryIndex()
@@ -192,6 +214,12 @@ object SkyblockPlatformMod : ClientModInitializer {
                     val env = runtime.hooks.dispatchVisualEnvironment()
                     if (env.autoSprint && mc.options.keyUp.isDown && !player.isShiftKeyDown && !player.horizontalCollision) {
                         player.isSprinting = true
+                    }
+                    if (env.fixF7S3Doors && runtime.skyblockDataHub.snapshot().location.inDungeon) {
+                        applyF7S3DoorFix(mc)
+                    }
+                    if (env.hubMapImageKey == null) {
+                        HubMapTextureCache.release()
                     }
                 }
             }
@@ -311,9 +339,35 @@ object SkyblockPlatformMod : ClientModInitializer {
         }
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
+            HubMapTextureCache.release()
             hotReloadServer?.stop()
             runtime.shutdown()
         }
+    }
+
+    private fun applyF7S3DoorFix(mc: Minecraft) {
+        val level = mc.level ?: return
+        val doorState = Blocks.IRON_DOOR.defaultBlockState()
+            .setValue(DoorBlock.FACING, Direction.EAST)
+            .setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER)
+            .setValue(DoorBlock.HINGE, DoorHingeSide.LEFT)
+            .setValue(DoorBlock.OPEN, false)
+        val mp = BlockPos.MutableBlockPos()
+        mixinBridge.blockChangeGate.withSuppressed {
+            for ((x, y, z) in F7_S3_IRON_DOORS) {
+                mp.set(x, y, z)
+                val current = level.getBlockState(mp)
+                if (!current.isAir && current != doorState) {
+                    level.setBlock(mp, doorState, 2)
+                }
+            }
+        }
+    }
+
+    fun isShortbowItem(stack: ItemStack?): Boolean {
+        if (stack == null || stack.isEmpty || !stack.`is`(Items.BOW)) return false
+        val lines = stack.get(DataComponents.LORE)?.lines() ?: return false
+        return lines.any { it.string.contains("Shortbow: Instantly shoots!") }
     }
 
     private fun loadDiscoveredModuleJars(modulesDir: Path) {
@@ -385,6 +439,8 @@ object SkyblockPlatformMod : ClientModInitializer {
     fun hasTitleHooks(): Boolean = mixinBridge.hasTitleHooks()
     fun hasVanillaHudHooks(): Boolean = mixinBridge.hasVanillaHudHooks()
     fun hasVisualEnvironmentHooks(): Boolean = mixinBridge.hasVisualEnvironmentHooks()
+    fun hasCustomImages(): Boolean = mixinBridge.hasCustomImages()
+    fun getCustomImageBytes(key: String): ByteArray? = mixinBridge.getCustomImageBytes(key)
     fun hasBlockChangeListeners(): Boolean = mixinBridge.hasBlockChangeListeners()
     fun hasMapDataListeners(): Boolean = mixinBridge.hasMapDataListeners()
     fun hasEntityDeathListeners(): Boolean = mixinBridge.hasEntityDeathListeners()

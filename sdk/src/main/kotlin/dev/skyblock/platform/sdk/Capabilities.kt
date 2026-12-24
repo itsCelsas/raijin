@@ -55,7 +55,26 @@ data class HttpResponse(
     val statusCode: Int,
     val body: String,
     val headers: Map<String, String> = emptyMap(),
-)
+    val bodyBytes: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is HttpResponse) return false
+        return statusCode == other.statusCode &&
+            body == other.body &&
+            headers == other.headers &&
+            ((bodyBytes == null && other.bodyBytes == null) ||
+                (bodyBytes != null && other.bodyBytes != null && bodyBytes.contentEquals(other.bodyBytes)))
+    }
+
+    override fun hashCode(): Int {
+        var result = statusCode
+        result = 31 * result + body.hashCode()
+        result = 31 * result + headers.hashCode()
+        result = 31 * result + (bodyBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 /**
  * Domain-pinned HTTP client. Requests to any host not approved in the module manifest fail at runtime.
@@ -64,6 +83,30 @@ interface HttpApi {
     fun send(request: HttpRequest): HttpResponse
     fun get(url: String, headers: Map<String, String> = emptyMap()): HttpResponse =
         send(HttpRequest(url = url, method = "GET", headers = headers))
+}
+
+interface WebSocketConnection : ResourceHandle {
+    val isOpen: Boolean
+    fun sendText(message: String): Boolean
+    fun close(code: Int = 1000, reason: String = "")
+}
+
+interface WebSocketListener {
+    fun onOpen() {}
+    fun onMessage(text: String) {}
+    fun onClosed(code: Int, reason: String) {}
+    fun onError(message: String) {}
+}
+
+/**
+ * Domain-pinned WebSocket client. Connections to hosts not approved in the module manifest fail at runtime.
+ */
+interface WebSocketApi {
+    fun connect(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        listener: WebSocketListener,
+    ): WebSocketConnection
 }
 
 enum class ChatSendStatus {
