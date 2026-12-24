@@ -1,0 +1,108 @@
+package dev.skyblock.platform.sdk
+
+/**
+ * Shared HUD widget position and scale persisted by the host.
+ * Canonical slots share the same [anchorKey] so switching providers preserves layout.
+ */
+data class HudAnchor(
+    val anchorKey: String,
+    val x: Double,
+    val y: Double,
+    val scale: Double = 1.0,
+    val visible: Boolean = true,
+    val sharedCanonical: Boolean = false,
+) {
+    fun clamped(viewportWidth: Int, viewportHeight: Int, widgetWidth: Double, widgetHeight: Double): HudAnchor {
+        val clampedScale = scale.coerceIn(0.5, 3.0)
+        val scaledW = widgetWidth * clampedScale
+        val scaledH = widgetHeight * clampedScale
+        val maxX = (viewportWidth - scaledW).coerceAtLeast(0.0)
+        val maxY = (viewportHeight - scaledH).coerceAtLeast(0.0)
+        return copy(
+            x = x.coerceIn(0.0, maxX),
+            y = y.coerceIn(0.0, maxY),
+            scale = clampedScale,
+        )
+    }
+}
+
+/**
+ * Managed GPU resource handle (texture, vertex buffer, shader pipeline) bound to a feature.
+ */
+interface GpuResourceHandle : ResourceHandle {
+    val estimatedBytes: Long
+}
+
+/**
+ * Version-independent 2D HUD rendering context.
+ * All coordinates are local to the widget unless drawing full-screen overlays.
+ */
+interface HudRenderContext2D {
+    val viewportWidth: Int
+    val viewportHeight: Int
+    val theme: UiThemeTokens
+
+    fun fillRect(x: Int, y: Int, width: Int, height: Int, argb: Int)
+    fun fillRoundedRect(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int)
+    fun fillGradientRect(x: Int, y: Int, width: Int, height: Int, topArgb: Int, bottomArgb: Int)
+    fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int = 1)
+    fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean = true)
+    fun textWidth(text: String): Int
+    fun drawItemIcon(item: SkyblockItem, x: Int, y: Int)
+    fun drawTexture(textureId: String, x: Int, y: Int, width: Int, height: Int, u0: Float = 0f, v0: Float = 0f, u1: Float = 1f, v1: Float = 1f)
+    fun pushScissor(x: Int, y: Int, width: Int, height: Int)
+    fun popScissor()
+    fun pushMatrix()
+    fun popMatrix()
+    fun translate(dx: Float, dy: Float)
+    fun scale(sx: Float, sy: Float)
+}
+
+/**
+ * Named HUD widget registered by a feature.
+ */
+interface HudWidget {
+    val anchorKey: String
+    val displayName: String
+    val defaultX: Double
+    val defaultY: Double
+    val baseWidth: Int
+    val baseHeight: Int
+    val sharedCanonical: Boolean get() = false
+
+    fun render(ctx: HudRenderContext2D, previewMode: Boolean)
+}
+
+enum class ShaderKind {
+    SOLID_COLOR,
+    LINES,
+    BEACON_BEAM,
+    TEXT_BILLBOARD,
+}
+
+data class Vertex3D(
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val argb: Int,
+)
+
+/**
+ * Version-independent 3D world rendering context bound to managed platform shaders.
+ */
+interface WorldRenderContext3D {
+    val cameraPosition: Vec3d
+    val partialTicks: Float
+
+    fun drawBox(min: Vec3d, max: Vec3d, argb: Int, throughWall: Boolean = false)
+    fun drawOutlineBox(min: Vec3d, max: Vec3d, argb: Int, lineWidth: Float = 2f, throughWall: Boolean = false)
+    fun drawLine(start: Vec3d, end: Vec3d, argb: Int, lineWidth: Float = 2f, throughWall: Boolean = false)
+    fun drawBeaconBeam(pos: BlockPos3i, argb: Int, height: Double = 64.0, throughWall: Boolean = true)
+    fun drawFloatingText(pos: Vec3d, text: String, argb: Int, scale: Float = 1f, throughWall: Boolean = true)
+    fun drawVertexMesh(shader: ShaderKind, vertices: List<Vertex3D>, throughWall: Boolean = false)
+    fun allocateGpuResource(label: String, estimatedBytes: Long, onRelease: () -> Unit): GpuResourceHandle
+}
+
+fun interface RenderCallback3D {
+    fun renderWorld(ctx: WorldRenderContext3D)
+}
