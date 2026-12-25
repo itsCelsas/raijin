@@ -115,12 +115,26 @@ class FeatureBoundary(
         @Volatile var calls: Long = 0L
         @Volatile var crashes: Int = 0
 
+        @Synchronized
         fun record(elapsedMs: Double) {
             lastMs = elapsedMs
             val c = calls + 1L
             calls = c
             emaMs = if (c == 1L) elapsedMs else (emaMs * 0.90 + elapsedMs * 0.10)
             if (elapsedMs > peakMs) peakMs = elapsedMs
+        }
+
+        @Synchronized
+        fun recordCrash() {
+            crashes += 1
+        }
+
+        @Synchronized
+        fun reset() {
+            lastMs = 0.0
+            emaMs = 0.0
+            peakMs = 0.0
+            calls = 0L
         }
     }
 
@@ -175,7 +189,7 @@ class FeatureBoundary(
         states[key] = LifecycleState.CRASHED_PAUSED
         val swept = trackerFor(key).sweepAll()
         val m = metrics.computeIfAbsent(key) { FeatureMetrics() }
-        m.crashes += 1
+        m.recordCrash()
         val summary = "${error::class.simpleName}: ${error.message ?: operation}"
         lastError[key] = summary
 
@@ -215,10 +229,7 @@ class FeatureBoundary(
 
     fun resetProfiler() {
         for (m in metrics.values) {
-            m.lastMs = 0.0
-            m.emaMs = 0.0
-            m.peakMs = 0.0
-            m.calls = 0L
+            m.reset()
         }
     }
 

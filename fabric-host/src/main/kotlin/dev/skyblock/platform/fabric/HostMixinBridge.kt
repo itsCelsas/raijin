@@ -83,6 +83,33 @@ class HostMixinBridge(
     val blockChangeGate = ReentrancyGate()
     val particleGate = ReentrancyGate()
     val playerInteractGate = ReentrancyGate()
+    val entityDataGate = ReentrancyGate()
+
+    @Volatile
+    private var cachedVisualEnv: VisualEnvironmentOverride? = null
+
+    private var entityCacheFrameId: Long = 0L
+    private val entityOverrideFrameCache = HashMap<Int, EntityRenderOverride?>(128)
+    private var entityCacheThread: Thread? = null
+
+    fun refreshVisualEnvironmentCache() {
+        val rt = runtimeProvider()
+        cachedVisualEnv = if (rt != null && rt.hooks.hasVisualEnvironmentHooks()) {
+            rt.hooks.dispatchVisualEnvironment()
+        } else {
+            NO_OP_VISUAL_ENV
+        }
+    }
+
+    fun invalidateVisualEnvironmentCache() {
+        cachedVisualEnv = null
+    }
+
+    fun beginRenderFrame() {
+        entityCacheFrameId++
+        entityOverrideFrameCache.clear()
+        entityCacheThread = Thread.currentThread()
+    }
 
     fun hasEntityRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasEntityRenderHooks() == true
     fun hasPlayerInteractHooks(): Boolean = runtimeProvider()?.hooks?.hasPlayerInteractHooks() == true
@@ -106,6 +133,7 @@ class HostMixinBridge(
     fun hasVanillaHudHooks(): Boolean = runtimeProvider()?.hooks?.hasVanillaHudHooks() == true
     fun hasVisualEnvironmentHooks(): Boolean = runtimeProvider()?.hooks?.hasVisualEnvironmentHooks() == true
     fun hasCustomImages(): Boolean = runtimeProvider()?.hooks?.hasCustomImages() == true
+    fun getCustomImageAsset(key: String) = runtimeProvider()?.hooks?.getCustomImageAsset(key)
     fun getCustomImageBytes(key: String): ByteArray? = runtimeProvider()?.hooks?.getCustomImageBytes(key)
     fun hasBlockChangeListeners(): Boolean = runtimeProvider()?.hasBlockChangeListeners() == true
     fun hasMapDataListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasMapDataListeners() == true
@@ -127,9 +155,18 @@ class HostMixinBridge(
     fun dispatchEntityRenderFor(entity: Entity): EntityRenderOverride? {
         val rt = runtimeProvider() ?: return null
         if (!rt.hooks.hasEntityRenderHooks()) return null
+        val onRenderThread = entityCacheThread === Thread.currentThread() && entityCacheFrameId > 0L
+        if (onRenderThread && entityOverrideFrameCache.containsKey(entity.id)) {
+            return entityOverrideFrameCache[entity.id]
+        }
         if (!entityRenderGate.tryEnter()) return null
         return try {
-            rt.hooks.dispatchEntityRender(FabricSkyblockStateParser.parseEntity(entity))
+            val result = rt.hooks.dispatchEntityRender(FabricSkyblockStateParser.parseEntity(entity))
+            if (onRenderThread) {
+                if (entityOverrideFrameCache.size > 1024) entityOverrideFrameCache.clear()
+                entityOverrideFrameCache[entity.id] = result
+            }
+            result
         } finally {
             entityRenderGate.exit()
         }
@@ -286,7 +323,10 @@ class HostMixinBridge(
     fun dispatchVisualEnvironment(): VisualEnvironmentOverride {
         val rt = runtimeProvider() ?: return NO_OP_VISUAL_ENV
         if (!rt.hooks.hasVisualEnvironmentHooks()) return NO_OP_VISUAL_ENV
-        return rt.hooks.dispatchVisualEnvironment()
+        cachedVisualEnv?.let { return it }
+        val fresh = rt.hooks.dispatchVisualEnvironment()
+        cachedVisualEnv = fresh
+        return fresh
     }
 
     fun dispatchParticle(event: ParticleEvent): ContainerClickDecision {

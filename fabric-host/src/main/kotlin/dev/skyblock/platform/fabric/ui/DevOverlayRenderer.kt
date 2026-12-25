@@ -26,24 +26,24 @@ class DevOverlayRenderer(
             diagnosticCount = snap.diagnostics.size,
         )
 
-        val textScale = if (layout.compact) 0.82f else 0.94f
-        val metaScale = if (layout.compact) 0.72f else 0.82f
+        val textScale = if (layout.compact) 0.90f else 1.0f
+        val metaScale = if (layout.compact) 0.80f else 0.88f
 
-        // 1. Top-Right floating ClickGUI Dev Column
+        // 1. Top-Right compact opt-in Dev HUD Monitor (read-only status, zero fake buttons)
         val cr = layout.columnRect
-        val headerH = if (layout.compact) 24 else 30
+        val headerH = if (layout.compact) 24 else 28
 
-        UiDrawPrimitives.drawSoftShadow(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x36)
+        UiDrawPrimitives.drawSoftShadow(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 7f, offsetY = 4f, spread = 8f, maxAlpha = 0x52)
         UiDrawPrimitives.fillRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 7f, tokens.panelBackground)
         UiDrawPrimitives.fillTopRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), headerH.toFloat(), 7f, tokens.headerBackground)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 1, cr.y + headerH, cr.w - 2, 0xFF232630.toInt())
 
-        // Header: Strata emblem + verified dot + module id + reload ms
+        // Header: Strata emblem + module id + reload ms
         UiDrawPrimitives.drawStrataEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
         val reloadLabel = "${snap.lastReloadMs}ms"
         val reloadW = canvas.measureText(reloadLabel, metaScale)
-        val hdrTextY = cr.y + (headerH - canvas.lineHeight(textScale)) / 2f + 0.5f
-        val hdrMetaY = cr.y + (headerH - canvas.lineHeight(metaScale)) / 2f + 0.5f
+        val hdrTextY = cr.y + (headerH - canvas.lineHeight(textScale)) / 2f
+        val hdrMetaY = cr.y + (headerH - canvas.lineHeight(metaScale)) / 2f
         UiDrawPrimitives.drawTextTruncated(
             canvas,
             snap.activeDevModuleId ?: "strata-dev",
@@ -52,40 +52,39 @@ class DevOverlayRenderer(
             cr.w - 38 - reloadW,
             0xFFEDF0F5.toInt(),
             textScale,
+            bold = true,
         )
         canvas.drawText(reloadLabel, (cr.right - 10 - reloadW).toFloat(), hdrMetaY, tokens.accentColor, metaScale)
 
-        // Sandbox status + Reload badge pill (matches SVG 05)
-        val metaBandY = cr.y + headerH + (if (layout.compact) 4 else 6)
-        val pillW = if (layout.compact) 42 else 54
-        val pillH = if (layout.compact) 16 else 19
-        val pillX = cr.right - 10 - pillW
-        UiDrawPrimitives.fillRoundedRect(canvas, pillX.toFloat(), metaBandY.toFloat(), pillW.toFloat(), pillH.toFloat(), 4f, 0xFF1B2638.toInt())
-        UiDrawPrimitives.strokeRoundedRect(canvas, pillX.toFloat(), metaBandY.toFloat(), pillW.toFloat(), pillH.toFloat(), 4f, 0xFF2C4469.toInt(), 1f)
-        val relTw = canvas.measureText("Reload", metaScale)
-        canvas.drawText("Reload", (pillX + (pillW - relTw) / 2).toFloat(), metaBandY + (pillH - canvas.lineHeight(metaScale)) / 2f + 0.5f, 0xFF79B8FF.toInt(), metaScale)
-
-        val sandboxText = if (snap.hotReloadPort != null) "sandbox on · :${snap.hotReloadPort}" else "sandbox on · localhost"
+        // Sandbox status band (clean read-only metadata, no fake Reload button)
+        val metaBandY = cr.y + headerH + (if (layout.compact) 5 else 7)
+        val metaH = if (layout.compact) 14 else 16
+        val sandboxText = if (snap.hotReloadPort != null) "Sandbox · :${snap.hotReloadPort}" else "Sandbox · active"
         UiDrawPrimitives.drawTextTruncated(
             canvas,
             sandboxText,
             (cr.x + 10).toFloat(),
-            metaBandY + (pillH - canvas.lineHeight(metaScale)) / 2f + 0.5f,
-            pillX - (cr.x + 14),
-            0xFF676F80.toInt(),
+            metaBandY.toFloat(),
+            cr.w - 20,
+            0xFF8C97AD.toInt(),
             metaScale,
         )
 
-        val rowsTop = metaBandY + pillH + (if (layout.compact) 5 else 8)
+        val rowsTop = metaBandY + metaH + (if (layout.compact) 4 else 6)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 8, rowsTop - 2, cr.w - 16, 0xFF1D2029.toInt())
 
-        // Scissor-clipped feature health rows
+        // Scissor-clipped active feature health rows (human-readable names)
         val footerH = if (layout.compact) 18 else 22
         val rowsAreaH = (cr.bottom - footerH - rowsTop).coerceAtLeast(0)
         if (rowsAreaH > 0) {
             canvas.pushScissor(cr.x + 1, rowsTop, cr.w - 2, rowsAreaH)
             var ry = rowsTop + 2
-            for (fh in snap.featureHealth.take(layout.maxFeatureRows)) {
+            val prioritized = snap.featureHealth.sortedWith(
+                compareByDescending<dev.skyblock.platform.runtime.FeatureHealthSnapshot> { it.state == LifecycleState.CRASHED_PAUSED }
+                    .thenByDescending { it.state == LifecycleState.ENABLED }
+                    .thenByDescending { it.peakExecutionMs }
+            )
+            for (fh in prioritized.take(layout.maxFeatureRows)) {
                 val rh = layout.featureRowHeight
                 val dotColor = when (fh.state) {
                     LifecycleState.ENABLED -> tokens.semanticVerifiedGreen
@@ -100,28 +99,24 @@ class DevOverlayRenderer(
                 val statusStr = when (fh.state) {
                     LifecycleState.CRASHED_PAUSED -> "paused"
                     LifecycleState.SANDBOX_BLOCKED -> "blocked"
-                    else -> if (fh.peakExecutionMs >= 0.05) {
-                        String.format("%.2fms", fh.avgExecutionMs)
-                    } else {
-                        String.format("%.1fms", fh.lastExecutionMs)
-                    }
+                    else -> formatMsCompact(if (fh.peakExecutionMs >= 0.05) fh.avgExecutionMs else fh.lastExecutionMs)
                 }
                 val statusColor = when (fh.state) {
                     LifecycleState.CRASHED_PAUSED -> tokens.semanticCrashRed
                     LifecycleState.SANDBOX_BLOCKED -> tokens.semanticSandboxWarningAmber
-                    else -> 0xFF5A6273.toInt()
+                    else -> 0xFF7D879B.toInt()
                 }
                 val stW = canvas.measureText(statusStr, metaScale)
-                val rowTextY = ry + ((rh - 2) - canvas.lineHeight(textScale)) / 2f + 0.5f
-                val rowMetaY = ry + ((rh - 2) - canvas.lineHeight(metaScale)) / 2f + 0.5f
-                val shortName = fh.key.featureId.substringAfterLast('.')
+                val rowTextY = ry + ((rh - 2) - canvas.lineHeight(textScale)) / 2f
+                val rowMetaY = ry + ((rh - 2) - canvas.lineHeight(metaScale)) / 2f
+                val displayName = controller.featureDisplayName(fh.key.moduleId, fh.key.featureId)
                 UiDrawPrimitives.drawTextTruncated(
                     canvas,
-                    shortName,
+                    displayName,
                     (cr.x + 21).toFloat(),
                     rowTextY,
                     cr.w - 34 - stW,
-                    if (fh.state == LifecycleState.CRASHED_PAUSED) 0xFFF2F5FA.toInt() else 0xFFC7CEDB.toInt(),
+                    if (fh.state == LifecycleState.CRASHED_PAUSED) 0xFFF2F5FA.toInt() else 0xFFD5DCE8.toInt(),
                     textScale,
                 )
                 canvas.drawText(statusStr, (cr.right - 10 - stW).toFloat(), rowMetaY, statusColor, metaScale)
@@ -133,41 +128,37 @@ class DevOverlayRenderer(
         // Footer hint
         val fDivY = cr.bottom - footerH
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 8, fDivY, cr.w - 16, 0xFF1D2029.toInt())
-        val hint = if (layout.compact) "Ctrl+R hot-reloads module" else "Ctrl+R reloads without restarting MC"
+        val hint = "/strata dev to hide"
         val hintW = canvas.measureText(hint, metaScale)
         val hintX = (cr.centerX - hintW / 2).coerceAtLeast(cr.x + 8)
         UiDrawPrimitives.drawTextTruncated(
             canvas,
             hint,
             hintX.toFloat(),
-            fDivY + (footerH - canvas.lineHeight(metaScale)) / 2f + 0.5f,
+            fDivY + (footerH - canvas.lineHeight(metaScale)) / 2f,
             cr.w - 16,
-            0xFF5A6273.toInt(),
+            0xFF6B758A.toInt(),
             metaScale,
         )
 
         UiDrawPrimitives.strokeRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 7f, tokens.panelBorder, 1f)
 
-        // 2. Bottom-Left compact Dev Diagnostics terminal (matches SVG 05)
+        // 2. Bottom-Left compact Dev Diagnostics terminal (read-only HUD feed, no fake Clear button)
         val tr = layout.terminalRect ?: return
-        val termHdrH = if (layout.compact) 22 else 28
+        val termHdrH = if (layout.compact) 22 else 26
 
-        UiDrawPrimitives.drawSoftShadow(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 6f, offsetY = 2f, spread = 2f, maxAlpha = 0x3A)
-        UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, 0xF0101217.toInt())
-        UiDrawPrimitives.fillTopRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), termHdrH.toFloat(), 7f, 0xFF16181F.toInt())
+        UiDrawPrimitives.drawSoftShadow(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, offsetY = 4f, spread = 8f, maxAlpha = 0x52)
+        UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, 0xF210131B.toInt())
+        UiDrawPrimitives.fillTopRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), termHdrH.toFloat(), 7f, 0xFF161A24.toInt())
         UiDrawPrimitives.drawHorizontalDivider(canvas, tr.x + 1, tr.y + termHdrH, tr.w - 2, 0xFF222631.toInt())
 
-        val thTextY = tr.y + (termHdrH - canvas.lineHeight(textScale)) / 2f + 0.5f
-        val thMetaY = tr.y + (termHdrH - canvas.lineHeight(metaScale)) / 2f + 0.5f
+        val thTextY = tr.y + (termHdrH - canvas.lineHeight(textScale)) / 2f
+        val thMetaY = tr.y + (termHdrH - canvas.lineHeight(metaScale)) / 2f
         val diagTitle = "Strata Dev (${snap.diagnostics.size})"
-        canvas.drawText(diagTitle, (tr.x + 11).toFloat(), thTextY, 0xFFEDF0F5.toInt(), textScale)
-        val titleW = canvas.measureText(diagTitle, textScale)
-        if (tr.w > titleW + 110) {
-            canvas.drawText("Stdout", (tr.x + 22 + titleW).toFloat(), thMetaY, 0xFF676F80.toInt(), metaScale)
-        }
-        val clearText = "Clear · ×"
-        val clearW = canvas.measureText(clearText, metaScale)
-        canvas.drawText(clearText, (tr.right - 10 - clearW).toFloat(), thMetaY, 0xFF676F80.toInt(), metaScale)
+        canvas.drawStyledText(diagTitle, (tr.x + 11).toFloat(), thTextY, 0xFFEDF0F5.toInt(), textScale, bold = true)
+        val consoleHint = "/strata dev console"
+        val hintCW = canvas.measureText(consoleHint, metaScale)
+        canvas.drawText(consoleHint, (tr.right - 10 - hintCW).toFloat(), thMetaY, 0xFF6B758A.toInt(), metaScale)
 
         val entries = snap.diagnostics.take(layout.maxDiagnostics)
         val termBodyH = (tr.h - termHdrH - 4).coerceAtLeast(0)
@@ -213,5 +204,12 @@ class DevOverlayRenderer(
         }
 
         UiDrawPrimitives.strokeRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 7f, 0xFF252934.toInt(), 1f)
+    }
+
+    private fun formatMsCompact(ms: Double): String {
+        val tenths = (ms * 100.0).toInt()
+        val whole = tenths / 100
+        val frac = kotlin.math.abs(tenths % 100)
+        return if (frac < 10) "$whole.0${frac}ms" else "$whole.${frac}ms"
     }
 }

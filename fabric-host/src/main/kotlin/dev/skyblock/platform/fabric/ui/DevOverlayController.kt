@@ -36,13 +36,18 @@ class DevOverlayController(
     private val runtime: PlatformRuntime,
     private val hotReloadPortProvider: () -> Int?,
 ) {
-    var visible: Boolean = true
+    var visible: Boolean = false
     var diagnosticsTabStdout: Boolean = false
     var consoleTab: DevConsoleTab = DevConsoleTab.PROFILER
     var selectedModuleId: String? = null
     var consoleScrollOffset: Int = 0
     var consoleMaxScroll: Int = 0
     var lastConsoleStatus: String? = null
+    var idleProfilerExpanded: Boolean = false
+
+    fun featureDisplayName(moduleId: String, featureId: String): String =
+        runtime.getModule(moduleId)?.featuresById?.get(featureId)?.descriptor?.name
+            ?: featureId.substringAfterLast('.').replace('_', ' ').replaceFirstChar { it.uppercase() }
 
     fun selectConsoleTab(tab: DevConsoleTab) {
         if (consoleTab != tab) {

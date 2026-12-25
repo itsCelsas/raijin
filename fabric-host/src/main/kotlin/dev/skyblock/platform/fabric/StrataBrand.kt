@@ -19,6 +19,12 @@ data class StrataCommandActions(
     val showStatus: () -> Unit = {},
     val saveConfig: () -> Unit = {},
     val switchProfile: (String) -> Unit = {},
+    val listProfiles: () -> Unit = {},
+    val createProfile: (String) -> Unit = { switchProfile(it) },
+    val deleteProfile: (String) -> Unit = {},
+    val openDevConsole: () -> Unit = {},
+    val resetLayout: () -> Unit = {},
+    val resetHud: () -> Unit = {},
     val reloadModuleById: (String) -> Unit = { reloadActiveDevModule() },
     val profileSuggestions: () -> List<String> = { emptyList() },
     val moduleIdSuggestions: () -> List<String> = { emptyList() },
@@ -76,20 +82,69 @@ object StrataBrand {
                 )
             }
 
+            val devNode = literal("dev")
+                .executes { actions.toggleDevOverlay(); 1 }
+                .then(literal("hud").executes { actions.toggleDevOverlay(); 1 })
+                .then(literal("console").executes { actions.openDevConsole(); 1 })
+
+            val resetNode = literal("reset")
+                .executes { actions.resetLayout(); 1 }
+                .then(literal("layout").executes { actions.resetLayout(); 1 })
+                .then(literal("hud").executes { actions.resetHud(); 1 })
+
             val rootBuilder = literal(root)
                 .executes { actions.openClickGui(); 1 }
                 .then(literal("gui").executes { actions.openClickGui(); 1 })
                 .then(literal("hud").executes { actions.openHudEditor(); 1 })
                 .then(literal("modules").executes { actions.openModules(); 1 })
-                .then(literal("dev").executes { actions.toggleDevOverlay(); 1 })
+                .then(devNode)
+                .then(resetNode)
                 .then(literal("help").executes { actions.showHelp(); 1 })
                 .then(literal("status").executes { actions.showStatus(); 1 })
                 .then(literal("save").executes { actions.saveConfig(); 1 })
                 .then(reloadNode)
 
+            val profileNode = literal("profile")
+                .executes { actions.listProfiles(); 1 }
+                .then(literal("list").executes { actions.listProfiles(); 1 })
             if (argument != null) {
-                rootBuilder.then(
-                    literal("profile").then(
+                profileNode
+                    .then(
+                        literal("use").then(
+                            argument("name", StringArgumentType.word())
+                                .suggests { _, builder ->
+                                    for (p in actions.profileSuggestions()) builder.suggest(p)
+                                    builder.buildFuture()
+                                }
+                                .executes { ctx ->
+                                    actions.switchProfile(StringArgumentType.getString(ctx, "name"))
+                                    1
+                                }
+                        )
+                    )
+                    .then(
+                        literal("create").then(
+                            argument("name", StringArgumentType.word())
+                                .executes { ctx ->
+                                    actions.createProfile(StringArgumentType.getString(ctx, "name"))
+                                    1
+                                }
+                        )
+                    )
+                    .then(
+                        literal("delete").then(
+                            argument("name", StringArgumentType.word())
+                                .suggests { _, builder ->
+                                    for (p in actions.profileSuggestions()) builder.suggest(p)
+                                    builder.buildFuture()
+                                }
+                                .executes { ctx ->
+                                    actions.deleteProfile(StringArgumentType.getString(ctx, "name"))
+                                    1
+                                }
+                        )
+                    )
+                    .then(
                         argument("name", StringArgumentType.word())
                             .suggests { _, builder ->
                                 for (p in actions.profileSuggestions()) builder.suggest(p)
@@ -100,8 +155,8 @@ object StrataBrand {
                                 1
                             }
                     )
-                )
             }
+            rootBuilder.then(profileNode)
 
             dispatcher.register(rootBuilder)
         }

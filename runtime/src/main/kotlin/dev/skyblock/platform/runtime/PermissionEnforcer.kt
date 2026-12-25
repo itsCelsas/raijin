@@ -43,20 +43,36 @@ class ScopedStorageImpl(
 
     private val canonicalRoot: Path = run {
         Files.createDirectories(rootDir)
-        rootDir.toAbsolutePath().normalize()
+        rootDir.toRealPath()
     }
 
     private fun resolveContained(relativePath: String): Path {
         val cleaned = relativePath.trim()
-        if (cleaned.startsWith("/") || cleaned.startsWith("\\") || cleaned.contains("..")) {
+        if (cleaned.startsWith("/") || cleaned.startsWith("\\") || cleaned.contains('\u0000')) {
+            throw SecurityException("Path traversal blocked for module '$moduleId': '$relativePath'")
+        }
+        val segments = cleaned.replace('\\', '/').split('/')
+        if (segments.any { it == ".." }) {
             throw SecurityException("Path traversal blocked for module '$moduleId': '$relativePath'")
         }
         val resolved = canonicalRoot.resolve(cleaned).normalize()
         if (!resolved.startsWith(canonicalRoot)) {
             throw SecurityException("Storage escape blocked for module '$moduleId': '$relativePath'")
         }
-        if (Files.exists(resolved) && Files.isSymbolicLink(resolved)) {
-            throw SecurityException("Symlink access blocked in module storage '$moduleId': '$relativePath'")
+        // Walk every component from root down to target and reject any symlink or real-path escape
+        var cursor: Path = canonicalRoot
+        val rel = canonicalRoot.relativize(resolved)
+        for (part in rel) {
+            cursor = cursor.resolve(part)
+            if (Files.isSymbolicLink(cursor)) {
+                throw SecurityException("Symlink access blocked in module storage '$moduleId': '$relativePath'")
+            }
+            if (Files.exists(cursor)) {
+                val real = cursor.toRealPath()
+                if (!real.startsWith(canonicalRoot)) {
+                    throw SecurityException("Symlink escape blocked in module storage '$moduleId': '$relativePath'")
+                }
+            }
         }
         return resolved
     }
@@ -119,8 +135,8 @@ class JvmHttpTransport : HttpTransport {
             java.net.http.HttpRequest.BodyPublishers.noBody()
         }
         builder.method(request.method.uppercase(), bodyPub)
-        val resp = client.send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray())
-        val bytes = resp.body()
+        val resp = client.send(builder.build(), java.net.http.HttpResponse.BodyHandlers.ofInputStream())
+        val bytes = resp.body().use { input -> readBoundedBytes(input, MAX_RESPONSE_BYTES) }
         val headers = resp.headers().map().mapValues { it.value.joinToString(",") }
         return HttpResponse(
             statusCode = resp.statusCode(),
@@ -128,6 +144,26 @@ class JvmHttpTransport : HttpTransport {
             headers = headers,
             bodyBytes = bytes,
         )
+    }
+
+    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IllegalStateException("HTTP response exceeded max allowed size ($maxBytes bytes)")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    companion object {
+        const val MAX_RESPONSE_BYTES: Int = 8 * 1024 * 1024
     }
 }
 
@@ -322,11 +358,16 @@ class DomainPinnedHttpClient(
             throw CapabilityDeniedException(moduleId, "http", "Invalid URL '${request.url}'")
         }
         val scheme = uri.scheme?.lowercase() ?: ""
-        if (scheme != "https" && scheme != "http") {
-            throw CapabilityDeniedException(moduleId, "http", "Unsupported HTTP scheme '$scheme'")
-        }
         val host = uri.host?.lowercase()
             ?: throw CapabilityDeniedException(moduleId, "http", "Missing host in URL '${request.url}'")
+        val isLocalhost = host == "localhost" || host == "127.0.0.1"
+        if (scheme != "https" && !(scheme == "http" && isLocalhost)) {
+            throw CapabilityDeniedException(
+                moduleId = moduleId,
+                requiredPermission = "http:$host",
+                message = "HTTP scheme '$scheme' is not allowed for host '$host' (use https://).",
+            )
+        }
 
         if (host !in allowedDomains) {
             throw CapabilityDeniedException(

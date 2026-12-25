@@ -31,6 +31,12 @@ data class ColumnLayoutState(
     var userPositioned: Boolean = false,
 )
 
+enum class FeatureListFilter {
+    ALL,
+    ENABLED,
+    HUD,
+}
+
 data class CatalogFeatureRow(
     val featureId: String,
     val displayName: String,
@@ -44,6 +50,8 @@ data class CatalogFeatureRow(
     val description: String = "",
     val hasSettings: Boolean = false,
     val matchedByNestedField: Boolean = false,
+    val matchedFieldLabels: List<String> = emptyList(),
+    val category: FeatureCategory = FeatureCategory.GENERAL,
 )
 
 data class DropdownPopoverState(
@@ -53,6 +61,9 @@ data class DropdownPopoverState(
     val anchorX: Int,
     val anchorY: Int,
     val width: Int,
+    var scrollOffset: Int = 0,
+    var maxScroll: Int = 0,
+    var anchorFlipLeftX: Int? = null,
 )
 
 data class ProviderOption(
@@ -149,7 +160,18 @@ class ClickGuiController(
 
     var modulesOverlayOpen: Boolean = false
     var devConsoleOpen: Boolean = false
-    var devOverlayVisible: Boolean = true
+    var themeViewOpen: Boolean = false
+    var profilePopoverOpen: Boolean = false
+    var devOverlayVisible: Boolean = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
+
+    // Flagship Command Window navigation state
+    var selectedCategory: FeatureCategory? = null
+    var featureFilter: FeatureListFilter = FeatureListFilter.ALL
+    var moduleFilterId: String? = null
+    var mainScrollOffset: Int = 0
+    var mainMaxScroll: Int = 0
+    var inspectorScrollOffset: Int = 0
+    var inspectorMaxScroll: Int = 0
 
     var autoScale: Boolean = runtime.getUiPreference("clickgui.autoScale")?.toBooleanStrictOrNull() ?: true
         private set
@@ -160,13 +182,130 @@ class ClickGuiController(
     private var lastLayoutHeight: Int = -1
     private var lastVisibleCategoryMask: Int = -1
 
+    init {
+        restoreColumnPreferences()
+    }
+
+    private fun restoreColumnPreferences() {
+        for (col in columns) {
+            val key = "clickgui.col.${col.category.name}"
+            val raw = runtime.getUiPreference(key) ?: continue
+            val parts = raw.split(',')
+            if (parts.size >= 4) {
+                val x = parts[0].toIntOrNull() ?: continue
+                val y = parts[1].toIntOrNull() ?: continue
+                val collapsed = parts[2].toBooleanStrictOrNull() ?: false
+                val userPos = parts[3].toBooleanStrictOrNull() ?: false
+                col.x = x
+                col.y = y
+                col.collapsed = collapsed
+                col.userPositioned = userPos
+            }
+        }
+    }
+
+    fun persistColumnPreferences() {
+        for (col in columns) {
+            runtime.setUiPreference(
+                "clickgui.col.${col.category.name}",
+                "${col.x},${col.y},${col.collapsed},${col.userPositioned}",
+            )
+        }
+    }
+
     fun column(category: FeatureCategory): ColumnLayoutState? =
         columns.firstOrNull { it.category == category }
 
     fun resolvedScale(mcGuiScale: Int = 2): Double = if (autoScale) {
-        (2.0 / mcGuiScale.coerceAtLeast(1).toDouble()).coerceIn(0.45, 1.0)
+        when (mcGuiScale.coerceAtLeast(1)) {
+            1 -> 1.0
+            2 -> 1.0
+            3 -> 0.78
+            else -> (2.2 / mcGuiScale.toDouble()).coerceIn(0.45, 0.72)
+        }
     } else {
         clickGuiScale.coerceIn(0.55, 1.25)
+    }
+
+    fun openFeatureInspector(moduleId: String, featureId: String) {
+        closePopovers()
+        cancelTransientEditors()
+        modulesOverlayOpen = false
+        devConsoleOpen = false
+        themeViewOpen = false
+        profilePopoverOpen = false
+        expandedFeatureKey = moduleId to featureId
+        inspectorScrollOffset = 0
+    }
+
+    fun focusModuleFeatures(moduleId: String) {
+        closePopovers()
+        cancelTransientEditors()
+        modulesOverlayOpen = false
+        devConsoleOpen = false
+        themeViewOpen = false
+        profilePopoverOpen = false
+        searchQuery = ""
+        selectedCategory = null
+        featureFilter = FeatureListFilter.ALL
+        moduleFilterId = moduleId
+        expandedFeatureKey = null
+        mainScrollOffset = 0
+        // If the module only has 1 feature (like OdinMap Port), open its inspector directly
+        val mod = runtime.getModule(moduleId)
+        if (mod != null && mod.featuresById.size == 1) {
+            val fid = mod.featuresById.keys.first()
+            expandedFeatureKey = moduleId to fid
+            inspectorScrollOffset = 0
+            moduleFilterId = null
+        }
+    }
+
+    fun activeCatalogRows(): List<CatalogFeatureRow> {
+        val categories = if (selectedCategory != null && searchQuery.isBlank() && moduleFilterId == null) {
+            listOf(selectedCategory!!)
+        } else {
+            FeatureCategory.entries
+        }
+        val all = buildList {
+            for (cat in categories) {
+                addAll(rowsForCategory(cat))
+            }
+        }
+        return all.filter { row ->
+            val modOk = moduleFilterId == null || row.installedModuleId == moduleFilterId
+            val filterOk = when (featureFilter) {
+                FeatureListFilter.ALL -> true
+                FeatureListFilter.ENABLED -> row.enabled
+                FeatureListFilter.HUD -> row.hasHudAnchor
+            }
+            modOk && filterOk
+        }
+    }
+
+    fun scrollMain(deltaSteps: Double): Boolean {
+        if (mainMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 24.0).roundToInt()
+        val before = mainScrollOffset
+        mainScrollOffset = (mainScrollOffset + stepPx).coerceIn(0, mainMaxScroll)
+        return mainScrollOffset != before
+    }
+
+    fun scrollInspector(deltaSteps: Double): Boolean {
+        if (inspectorMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 24.0).roundToInt()
+        val before = inspectorScrollOffset
+        inspectorScrollOffset = (inspectorScrollOffset + stepPx).coerceIn(0, inspectorMaxScroll)
+        return inspectorScrollOffset != before
+    }
+
+    fun scrollDropdown(deltaSteps: Double): Boolean {
+        val drop = dropdownPopover ?: return false
+        if (drop.maxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 18.0).roundToInt()
+        val before = drop.scrollOffset
+        drop.scrollOffset = (drop.scrollOffset + stepPx).coerceIn(0, drop.maxScroll)
+        return drop.scrollOffset != before
     }
 
     fun scaleDisplayLabel(): String = if (autoScale) "Auto" else String.format("%.2fx", clickGuiScale)
@@ -210,11 +349,12 @@ class ClickGuiController(
 
     fun activeInputLayer(modalActive: Boolean): UiClickLayer = when {
         modalActive -> UiClickLayer.SECURITY_MODAL
-        modulesOverlayOpen -> UiClickLayer.MODULES_OVERLAY
-        devConsoleOpen -> UiClickLayer.DEV_CONSOLE
+        profilePopoverOpen -> UiClickLayer.PROFILE_POPOVER
         providerPopover != null -> UiClickLayer.PROVIDER_POPOVER
         colorPickerPopover != null -> UiClickLayer.COLOR_PICKER
         dropdownPopover != null -> UiClickLayer.DROPDOWN_POPOVER
+        modulesOverlayOpen -> UiClickLayer.MODULES_OVERLAY
+        devConsoleOpen -> UiClickLayer.DEV_CONSOLE
         else -> UiClickLayer.COLUMNS
     }
 
@@ -385,6 +525,36 @@ class ClickGuiController(
         return col.scrollOffset != before
     }
 
+    private fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String?): String? {
+        if (moduleId != null) {
+            val schema = runtime.getFeatureSchema(moduleId, featureId)
+            val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
+            if (kbField != null) {
+                val cfg = runtime.getFeatureConfig(moduleId, featureId)
+                val code = cfg?.getKeybind(kbField.key, kbField.defaultValue) ?: kbField.defaultValue
+                val formatted = UiTextUtils.formatKeyCode(code)
+                return if (formatted == "None") null else formatted
+            }
+        }
+        return defaultBind?.takeIf { it.isNotBlank() }
+    }
+
+    private fun matchingFieldLabels(moduleId: String, featureId: String): List<String> {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) return emptyList()
+        val schema = runtime.getFeatureSchema(moduleId, featureId)
+        val out = mutableListOf<String>()
+        for (field in schema.fields) {
+            if (field.label.lowercase().contains(q) ||
+                field.key.lowercase().contains(q) ||
+                field.description.lowercase().contains(q)
+            ) {
+                out.add(field.label)
+            }
+        }
+        return out
+    }
+
     fun rowsForCategory(category: FeatureCategory): List<CatalogFeatureRow> {
         val rows = linkedMapOf<String, CatalogFeatureRow>()
         val query = searchQuery.trim().lowercase()
@@ -401,14 +571,14 @@ class ClickGuiController(
             } else {
                 false
             }
-            val keybind = modRecord?.featuresById?.get(slot.id)?.descriptor?.defaultKeybind
+            val keybind = liveKeybindLabel(activeModId, slot.id, modRecord?.featuresById?.get(slot.id)?.descriptor?.defaultKeybind)
             val featureDesc = modRecord?.featuresById?.get(slot.id)?.descriptor?.description.orEmpty().ifBlank { slot.description }
             val hasSettings = activeModId != null && (
                 runtime.getFeatureSchema(activeModId, slot.id).fields.isNotEmpty() ||
                     availableProviderCount(slot.id) > 1 ||
                     slot.sharedHudAnchors.isNotEmpty()
                 )
-            val matchedFields = if (activeModId != null && query.isNotEmpty()) matchingFieldKeys(activeModId, slot.id) else emptySet()
+            val matchedLabels = if (activeModId != null && query.isNotEmpty()) matchingFieldLabels(activeModId, slot.id) else emptyList()
             val row = CatalogFeatureRow(
                 featureId = slot.id,
                 displayName = slot.displayName,
@@ -421,9 +591,11 @@ class ClickGuiController(
                 hasHudAnchor = slot.sharedHudAnchors.isNotEmpty(),
                 description = featureDesc,
                 hasSettings = hasSettings,
-                matchedByNestedField = matchedFields.isNotEmpty(),
+                matchedByNestedField = matchedLabels.isNotEmpty(),
+                matchedFieldLabels = matchedLabels,
+                category = category,
             )
-            if (matchesSearch(row, query) || matchedFields.isNotEmpty()) {
+            if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
                 rows[slot.id] = row
             }
         }
@@ -436,7 +608,7 @@ class ClickGuiController(
                 val enabled = runtime.featureState(mod.manifest.id, feature.descriptor.id) == LifecycleState.ENABLED
                 val hasSettings = runtime.getFeatureSchema(mod.manifest.id, feature.descriptor.id).fields.isNotEmpty() ||
                     feature.descriptor.hudAnchors.isNotEmpty()
-                val matchedFields = if (query.isNotEmpty()) matchingFieldKeys(mod.manifest.id, feature.descriptor.id) else emptySet()
+                val matchedLabels = if (query.isNotEmpty()) matchingFieldLabels(mod.manifest.id, feature.descriptor.id) else emptyList()
                 val row = CatalogFeatureRow(
                     featureId = feature.descriptor.id,
                     displayName = feature.descriptor.name,
@@ -444,14 +616,16 @@ class ClickGuiController(
                     installedModuleId = mod.manifest.id,
                     providerLabel = mod.manifest.name.substringBefore(' '),
                     enabled = enabled,
-                    keybindLabel = feature.descriptor.defaultKeybind,
+                    keybindLabel = liveKeybindLabel(mod.manifest.id, feature.descriptor.id, feature.descriptor.defaultKeybind),
                     commitSha = mod.commitSha,
                     hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty(),
                     description = feature.descriptor.description,
                     hasSettings = hasSettings,
-                    matchedByNestedField = matchedFields.isNotEmpty(),
+                    matchedByNestedField = matchedLabels.isNotEmpty(),
+                    matchedFieldLabels = matchedLabels,
+                    category = category,
                 )
-                if (matchesSearch(row, query) || matchedFields.isNotEmpty()) {
+                if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
                     rows["${mod.manifest.id}:${feature.descriptor.id}"] = row
                 }
             }
@@ -487,7 +661,9 @@ class ClickGuiController(
             val match = rowsForCategory(col.category).firstOrNull { it.installedModuleId != null }
             if (match != null) {
                 col.collapsed = false
+                col.scrollOffset = 0
                 expandedFeatureKey = match.installedModuleId!! to match.featureId
+                inspectorScrollOffset = 0
                 return true
             }
         }
@@ -525,13 +701,22 @@ class ClickGuiController(
         providerPopover = null
         colorPickerPopover = null
         dropdownPopover = null
+        profilePopoverOpen = false
     }
 
     // --- Interactive Color Picker Popover ---
 
-    fun openColorPicker(moduleId: String, featureId: String, field: ColorField, anchorX: Int, anchorY: Int) {
+    fun openColorPicker(
+        moduleId: String,
+        featureId: String,
+        field: ColorField,
+        anchorX: Int,
+        anchorY: Int,
+        anchorFlipLeftX: Int? = null,
+    ) {
         providerPopover = null
         dropdownPopover = null
+        profilePopoverOpen = false
         cancelTransientEditors()
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
         val current = config.getColor(field.key, field.defaultValue)
@@ -543,7 +728,7 @@ class ClickGuiController(
             anchorX = anchorX,
             anchorY = anchorY,
             defaultArgb = field.defaultValue,
-        )
+        ).also { it.anchorFlipLeftX = anchorFlipLeftX }
     }
 
     fun openThemeAccentPicker(anchorX: Int, anchorY: Int) {
@@ -611,6 +796,20 @@ class ClickGuiController(
         return true
     }
 
+    fun commitColorPickerHex(): Boolean {
+        val picker = colorPickerPopover ?: return false
+        val parsed = picker.commitOrSyncHex()
+        if (parsed != null) applyColorPickerArgb(parsed)
+        return true
+    }
+
+    fun pasteColorPickerHex(clip: String): Boolean {
+        val picker = colorPickerPopover ?: return false
+        val parsed = picker.tryPasteHex(clip) ?: return false
+        applyColorPickerArgb(parsed)
+        return true
+    }
+
     fun resetColorPickerToDefault() {
         val picker = colorPickerPopover ?: return
         picker.setFromArgb(picker.defaultArgb)
@@ -619,11 +818,20 @@ class ClickGuiController(
 
     // --- Interactive Dropdown Popover ---
 
-    fun openDropdownPopover(moduleId: String, featureId: String, field: DropdownField, anchorX: Int, anchorY: Int, width: Int) {
+    fun openDropdownPopover(
+        moduleId: String,
+        featureId: String,
+        field: DropdownField,
+        anchorX: Int,
+        anchorY: Int,
+        width: Int,
+        anchorFlipLeftX: Int? = null,
+    ) {
         providerPopover = null
         colorPickerPopover = null
+        profilePopoverOpen = false
         cancelTransientEditors()
-        dropdownPopover = DropdownPopoverState(moduleId, featureId, field, anchorX, anchorY, width)
+        dropdownPopover = DropdownPopoverState(moduleId, featureId, field, anchorX, anchorY, width, anchorFlipLeftX = anchorFlipLeftX)
     }
 
     fun selectDropdownOption(option: String) {
@@ -731,10 +939,12 @@ class ClickGuiController(
     }
 
     fun stopDraggingColumn() {
+        val wasDragging = draggingColumn != null
         draggingColumn = null
         if (activeDrag is ActiveDragTarget.ColumnDrag) {
             activeDrag = null
         }
+        if (wasDragging) persistColumnPreferences()
     }
 
     fun toggleColumnCollapsed(category: FeatureCategory) {
@@ -743,6 +953,7 @@ class ClickGuiController(
             it.collapsed = !it.collapsed
             if (it.collapsed) it.scrollOffset = 0
         }
+        persistColumnPreferences()
     }
 
     // --- Active Slider / RangeSlider / Theme Slider Dragging ---
@@ -776,7 +987,7 @@ class ClickGuiController(
         val span = (field.max - field.min).coerceAtLeast(1e-9)
         val minNorm = ((current.min - field.min) / span).coerceIn(0.0, 1.0)
         val maxNorm = ((current.max - field.min) / span).coerceIn(0.0, 1.0)
-        val dragMax = abs(norm - maxNorm) < abs(norm - minNorm)
+        val dragMax = if (abs(maxNorm - minNorm) < 1e-6) norm >= maxNorm else abs(norm - maxNorm) < abs(norm - minNorm)
         val target = ActiveDragTarget.FeatureRangeSlider(moduleId, featureId, field, dragMax, trackX, trackWidth.coerceAtLeast(1))
         activeDrag = target
         applyRangeNormalized(target, norm)
@@ -930,7 +1141,11 @@ class ClickGuiController(
 
     fun appendTextEditChar(str: String): Boolean {
         val edit = activeTextEdit ?: return false
-        val filtered = str.filter { !it.isISOControl() }
+        val filtered = if (edit.isNumericSlider) {
+            str.filter { it in '0'..'9' || it == '.' || it == '-' }
+        } else {
+            str.filter { !it.isISOControl() }
+        }
         if (filtered.isEmpty()) return false
         val remaining = (edit.maxLength - edit.buffer.length).coerceAtLeast(0)
         if (remaining <= 0) return true
@@ -952,7 +1167,16 @@ class ClickGuiController(
         if (config != null) {
             when {
                 edit.isNumericSlider -> {
-                    val parsed = edit.buffer.trim().toDoubleOrNull()
+                    val cleaned = edit.buffer.trim()
+                        .removeSuffix("%")
+                        .removeSuffix("ms")
+                        .removeSuffix("px")
+                        .removeSuffix("x")
+                        .removeSuffix("m")
+                        .removeSuffix("s")
+                        .removeSuffix("k")
+                        .trim()
+                    val parsed = cleaned.toDoubleOrNull()
                     if (parsed != null) {
                         val field = runtime.getFeatureSchema(edit.moduleId, edit.featureId).field(edit.fieldKey) as? SliderField
                         if (field != null) {
@@ -1014,14 +1238,38 @@ class ClickGuiController(
 
     fun handleKeybindCaptureKey(keyCode: Int): Boolean {
         val cap = capturingKeybind ?: return false
+        // Escape cancels capture WITHOUT modifying existing bind!
+        val isEscape = keyCode == 41 || keyCode == 256
+        if (isEscape) {
+            capturingKeybind = null
+            return true
+        }
         val config = runtime.getFeatureConfig(cap.first, cap.second)
         if (config != null) {
-            // Clear keybind on SDL3 Escape (41), Backspace (42), Delete (76) or legacy GLFW equivalents
-            val isClearKey = keyCode == 41 || keyCode == 42 || keyCode == 76 ||
-                keyCode == 256 || keyCode == 259 || keyCode == 261
+            // Backspace (42/259) or Delete (76/261) explicitly clears keybind to None (-1)
+            val isClearKey = keyCode == 42 || keyCode == 76 || keyCode == 259 || keyCode == 261
             val value = if (isClearKey) -1 else keyCode
             config.set(cap.third, value)
         }
+        capturingKeybind = null
+        return true
+    }
+
+    fun handleKeybindCaptureMouse(sdlButton: Int): Boolean {
+        val cap = capturingKeybind ?: return false
+        // Ignore left-click (1) so clicking elsewhere doesn't bind Left Mouse; support Middle (2), Mouse4 (4), Mouse5 (5), etc.
+        if (sdlButton == UiInputMapping.SDL_MOUSE_LEFT) {
+            capturingKeybind = null
+            return true
+        }
+        if (sdlButton == UiInputMapping.SDL_MOUSE_RIGHT) {
+            // Right-click clears the bind cleanly
+            runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, -1)
+            capturingKeybind = null
+            return true
+        }
+        val encoded = -100 - sdlButton
+        runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, encoded)
         capturingKeybind = null
         return true
     }

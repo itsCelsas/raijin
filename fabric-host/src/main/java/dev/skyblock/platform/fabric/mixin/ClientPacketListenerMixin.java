@@ -231,19 +231,41 @@ public abstract class ClientPacketListenerMixin {
         SoundInterceptResult result = SkyblockPlatformMod.INSTANCE.dispatchSound(event);
         if (result instanceof SoundInterceptResult.Cancel) {
             ci.cancel();
+        } else if (result instanceof SoundInterceptResult.Modify mod) {
+            ci.cancel();
+            var gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getSoundGate();
+            gate.enterSuppressed();
+            try {
+                ClientboundSoundPacket modified = new ClientboundSoundPacket(
+                    packet.getSound(),
+                    packet.getSource(),
+                    packet.getX(),
+                    packet.getY(),
+                    packet.getZ(),
+                    mod.getVolume(),
+                    mod.getPitch(),
+                    packet.getSeed()
+                );
+                ((net.minecraft.client.multiplayer.ClientPacketListener) (Object) this).handleSoundEvent(modified);
+            } finally {
+                gate.exit();
+            }
         }
     }
 
     @Inject(method = "handleSetEntityData", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onSetEntityData(ClientboundSetEntityDataPacket packet, CallbackInfo ci) {
         if (packet == null || !SkyblockPlatformMod.INSTANCE.hasVisualEnvironmentHooks()) return;
+        var gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getEntityDataGate();
+        if (gate.isActive()) return;
         Minecraft mc = Minecraft.getInstance();
         if (!mc.isSameThread() || mc.player == null || packet.id() != mc.player.getId()) return;
         if (!SkyblockPlatformMod.INSTANCE.dispatchVisualEnvironment().getFixDoubleSneak()) return;
+        int poseDataId = EntityAccessor.skyblockPlatform$getDataPose().id();
         List<SynchedEntityData.DataValue<?>> items = packet.packedItems();
         boolean hasPose = false;
         for (SynchedEntityData.DataValue<?> v : items) {
-            if (v.id() == 6) {
+            if (v.id() == poseDataId) {
                 hasPose = true;
                 break;
             }
@@ -251,11 +273,16 @@ public abstract class ClientPacketListenerMixin {
         if (!hasPose) return;
         List<SynchedEntityData.DataValue<?>> filtered = new ArrayList<>(items.size() - 1);
         for (SynchedEntityData.DataValue<?> v : items) {
-            if (v.id() != 6) filtered.add(v);
+            if (v.id() != poseDataId) filtered.add(v);
         }
         ci.cancel();
         if (!filtered.isEmpty()) {
-            this.handleSetEntityData(new ClientboundSetEntityDataPacket(packet.id(), filtered));
+            gate.enterSuppressed();
+            try {
+                this.handleSetEntityData(new ClientboundSetEntityDataPacket(packet.id(), filtered));
+            } finally {
+                gate.exit();
+            }
         }
     }
 }

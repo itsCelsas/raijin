@@ -24,6 +24,19 @@ class HudEditorScreen(
 
     override fun isPauseScreen(): Boolean = false
 
+    override fun removed() {
+        if (draggingContextScale) {
+            draggingContextScale = false
+            controller.endContextScaleDrag()
+        }
+        controller.endResize()
+        controller.endDrag()
+        controller.contextMenu = null
+        controller.hiddenDrawerOpen = false
+        SkyblockPlatformMod.runtime.saveConfig()
+        super.removed()
+    }
+
     override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
         if (controller.resizingAnchorKey != null) {
             controller.resizeTo(mouseX.toDouble(), mouseY.toDouble(), width, height)
@@ -62,6 +75,8 @@ class HudEditorScreen(
                     }
                     bar.profileRect.contains(mx, my) -> controller.cycleProfile()
                     bar.undoRect?.contains(mx, my) == true -> controller.undo()
+                    bar.resetAllRect?.contains(mx, my) == true -> controller.resetAllPositions()
+                    bar.flipRect?.contains(mx, my) == true -> controller.toolbarAtTop = !controller.toolbarAtTop
                     bar.doneRect.contains(mx, my) -> onDone()
                 }
             }
@@ -122,10 +137,11 @@ class HudEditorScreen(
                     when {
                         layout.scaleSliderRect.contains(mx, my) -> {
                             draggingContextScale = true
+                            controller.beginContextScaleDrag(menu.anchorKey)
                             val norm = ((mx - layout.scaleSliderRect.x) / layout.scaleSliderRect.w.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
                             controller.setScale(menu.anchorKey, 0.5 + norm * 2.5, width, height)
                         }
-                        layout.providerRowRect.contains(mx, my) -> {
+                        layout.providerRowRect?.contains(mx, my) == true -> {
                             menu.providerPickerOpen = !menu.providerPickerOpen
                         }
                         layout.settingsRowRect.contains(mx, my) -> {
@@ -177,9 +193,14 @@ class HudEditorScreen(
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
-        draggingContextScale = false
-        controller.endResize()
-        controller.endDrag()
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            if (draggingContextScale) {
+                draggingContextScale = false
+                controller.endContextScaleDrag()
+            }
+            controller.endResize()
+            controller.endDrag()
+        }
         return true
     }
 

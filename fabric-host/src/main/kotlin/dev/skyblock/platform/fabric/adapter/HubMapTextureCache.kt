@@ -24,11 +24,10 @@ object HubMapTextureCache {
     private var activeTexture: DynamicTexture? = null
     private var failedSignature: Triple<String, Int, Boolean>? = null
 
-    fun resolve(mc: Minecraft, key: String, bytes: ByteArray, cropMode: Boolean): Identifier? {
-        val hash = bytes.contentHashCode()
-        val sig = Triple(key, hash, cropMode)
+    fun resolve(mc: Minecraft, key: String, bytes: ByteArray, contentHash: Int, cropMode: Boolean): Identifier? {
+        val sig = Triple(key, contentHash, cropMode)
         if (failedSignature == sig) return null
-        if (activeTexture != null && cachedKey == key && cachedHash == hash && cachedCropMode == cropMode) {
+        if (activeTexture != null && cachedKey == key && cachedHash == contentHash && cachedCropMode == cropMode) {
             return TEXTURE_ID
         }
 
@@ -44,7 +43,7 @@ object HubMapTextureCache {
         mc.textureManager.register(TEXTURE_ID, dyn)
         activeTexture = dyn
         cachedKey = key
-        cachedHash = hash
+        cachedHash = contentHash
         cachedCropMode = cropMode
         return TEXTURE_ID
     }
@@ -96,9 +95,12 @@ object HubMapTextureCache {
         }
 
         val native = NativeImage(TARGET_WIDTH, TARGET_HEIGHT, false)
+        val pixels = IntArray(TARGET_WIDTH * TARGET_HEIGHT)
+        canvas.getRGB(0, 0, TARGET_WIDTH, TARGET_HEIGHT, pixels, 0, TARGET_WIDTH)
+        var idx = 0
         for (y in 0 until TARGET_HEIGHT) {
             for (x in 0 until TARGET_WIDTH) {
-                native.setPixel(x, y, canvas.getRGB(x, y))
+                native.setPixel(x, y, pixels[idx++])
             }
         }
         return native

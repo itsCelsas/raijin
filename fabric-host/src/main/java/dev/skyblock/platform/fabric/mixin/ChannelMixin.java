@@ -8,6 +8,7 @@ import org.lwjgl.openal.AL10;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -17,6 +18,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(Channel.class)
 public abstract class ChannelMixin {
+
+    @Unique
+    private static final ThreadLocal<float[]> SKYBLOCK_MONO_POS = ThreadLocal.withInitial(() -> new float[3]);
 
     @Shadow
     @Final
@@ -28,7 +32,11 @@ public abstract class ChannelMixin {
         if (!SkyblockPlatformMod.INSTANCE.dispatchVisualEnvironment().getMonoAudio()) return;
         Vec3 listenerPos = Minecraft.getInstance().getSoundManager().getListenerTransform().position();
         double distance = pos.distanceTo(listenerPos);
-        AL10.alSourcefv(this.source, AL10.AL_POSITION, new float[]{0f, 0f, (float) -distance});
+        float[] buf = SKYBLOCK_MONO_POS.get();
+        buf[0] = 0f;
+        buf[1] = 0f;
+        buf[2] = (float) -distance;
+        AL10.alSourcefv(this.source, AL10.AL_POSITION, buf);
         ci.cancel();
     }
 }

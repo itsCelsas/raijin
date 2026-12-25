@@ -19,8 +19,56 @@ interface UiCanvas {
         val mid = UiDrawPrimitives.lerpArgb(topArgb, bottomArgb, 0.5)
         fillRect(x, y, w, h, mid)
     }
+    fun fillRoundedSurface(
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        argb: Int,
+        roundTop: Boolean = true,
+        roundBottom: Boolean = true,
+    ): Boolean = false
+
+    fun strokeRoundedSurface(
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        argb: Int,
+        thickness: Float = 1f,
+    ): Boolean = false
+
+    fun drawGaussianShadow(
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        offsetY: Float = 4f,
+        spread: Float = 8f,
+        maxAlpha: Int = 0x60,
+    ): Boolean = false
+
+    fun fillSmoothCircle(cx: Float, cy: Float, radius: Float, argb: Int): Boolean = false
+    fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean = false
+    fun drawHsvHueStrip(x: Int, y: Int, w: Int, h: Int): Boolean = false
+    fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean = false
+    fun blurBackdrop() {}
+
     fun drawText(text: String, x: Float, y: Float, argb: Int, scale: Float = 1f, shadow: Boolean = false)
+    fun drawStyledText(
+        text: String,
+        x: Float,
+        y: Float,
+        argb: Int,
+        scale: Float = 1f,
+        shadow: Boolean = false,
+        bold: Boolean = false,
+    ) = drawText(text, x, y, argb, scale, shadow)
     fun measureText(text: String, scale: Float = 1f): Int
+    fun measureStyledText(text: String, scale: Float = 1f, bold: Boolean = false): Int = measureText(text, scale)
     fun lineHeight(scale: Float = 1f): Int
     fun pushScissor(x: Int, y: Int, w: Int, h: Int)
     fun popScissor()
@@ -81,11 +129,12 @@ object UiDrawPrimitives {
         w: Float,
         h: Float,
         radius: Float,
-        offsetY: Float = 2f,
-        spread: Float = 3f,
-        maxAlpha: Int = 0x4C,
+        offsetY: Float = 3f,
+        spread: Float = 8f,
+        maxAlpha: Int = 0x62,
     ) {
         if (w <= 0f || h <= 0f) return
+        if (canvas.drawGaussianShadow(x, y, w, h, radius, offsetY, spread, maxAlpha)) return
         val xi = x.roundToInt()
         val yi = y.roundToInt()
         val wi = w.roundToInt()
@@ -99,8 +148,8 @@ object UiDrawPrimitives {
     }
 
     /**
-     * High-DPI smooth rounded rectangle rendered in physical monitor pixels.
-     * Batches corner rows into <= 4 clean quads per corner for crisp modern curves at 240+ FPS.
+     * Smooth anti-aliased rounded rectangle (SDF 9-slice GPU texture when available,
+     * falling back to physical-pixel scanlines in headless tests).
      */
     fun fillRoundedRect(
         canvas: UiCanvas,
@@ -114,6 +163,7 @@ object UiDrawPrimitives {
         roundBottom: Boolean = true,
     ) {
         if (w <= 0f || h <= 0f || ((argb ushr 24) and 0xFF) == 0) return
+        if (canvas.fillRoundedSurface(x, y, w, h, radius, argb, roundTop, roundBottom)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val px = (x * d).roundToInt()
         val py = (y * d).roundToInt()
@@ -194,6 +244,7 @@ object UiDrawPrimitives {
         thickness: Float = 1f,
     ) {
         if (w <= 0f || h <= 0f || ((argb ushr 24) and 0xFF) == 0) return
+        if (canvas.strokeRoundedSurface(x, y, w, h, radius, argb, thickness)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val px = (x * d).roundToInt()
         val py = (y * d).roundToInt()
@@ -225,6 +276,7 @@ object UiDrawPrimitives {
      */
     fun fillCircle(canvas: UiCanvas, cx: Float, cy: Float, radius: Float, argb: Int) {
         if (radius <= 0f || ((argb ushr 24) and 0xFF) == 0) return
+        if (canvas.fillSmoothCircle(cx, cy, radius, argb)) return
         val diameter = radius * 2f
         fillRoundedRect(canvas, cx - radius, cy - radius, diameter, diameter, radius, argb)
     }
@@ -246,22 +298,24 @@ object UiDrawPrimitives {
         enabled: Boolean,
         accentArgb: Int,
         hovered: Boolean = false,
+        offTrackArgb: Int = 0xFF282F40.toInt(),
+        offBorderArgb: Int = 0xFF424C63.toInt(),
     ) {
         val r = h / 2f
         val trackBg = when {
-            enabled && hovered -> blendOver(accentArgb, 0xFFFFFF, 0.14)
+            enabled && hovered -> blendOver(accentArgb, 0xFFFFFF, 0.16)
             enabled -> accentArgb
-            hovered -> 0xFF33394A.toInt()
-            else -> 0xFF262B38.toInt()
+            hovered -> blendOver(offTrackArgb, 0xFFFFFF, 0.10)
+            else -> offTrackArgb
         }
         fillRoundedRect(canvas, x, y, w, h, r, trackBg)
         if (!enabled) {
-            strokeRoundedRect(canvas, x, y, w, h, r, 0xFF394054.toInt(), 0.75f)
+            strokeRoundedRect(canvas, x, y, w, h, r, offBorderArgb, 1f)
         }
-        val knobR = (h - 3f) / 2f
+        val knobR = ((h - 4f) / 2f).coerceAtLeast(2.2f)
         val knobCx = if (enabled) x + w - r else x + r
         val knobCy = y + r
-        fillCircle(canvas, knobCx, knobCy, knobR.coerceAtLeast(1.5f), if (enabled) 0xFFFFFFFF.toInt() else 0xFFB8C0CE.toInt())
+        fillCircle(canvas, knobCx, knobCy, knobR, if (enabled) 0xFFFFFFFF.toInt() else 0xFFC8D0DE.toInt())
     }
 
     /**
@@ -450,12 +504,12 @@ object UiDrawPrimitives {
         accentArgb: Int,
     ) {
         if (maxScroll <= 0 || trackHeight <= 10 || contentHeight <= 0) return
-        fillRoundedRect(canvas, x.toFloat(), y.toFloat(), 2.5f, trackHeight.toFloat(), 1.2f, 0x22FFFFFF)
+        fillRoundedRect(canvas, x.toFloat(), y.toFloat(), 4f, trackHeight.toFloat(), 2f, 0x1EFFFFFF)
         val visibleFraction = ((contentHeight - maxScroll).toFloat() / contentHeight.toFloat()).coerceIn(0.14f, 1.0f)
-        val thumbH = (trackHeight * visibleFraction).roundToInt().coerceIn(14, trackHeight)
+        val thumbH = (trackHeight * visibleFraction).roundToInt().coerceIn(18, trackHeight)
         val scrollFraction = (scrollOffset.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
         val thumbY = y + ((trackHeight - thumbH) * scrollFraction).roundToInt()
-        fillRoundedRect(canvas, x.toFloat(), thumbY.toFloat(), 2.5f, thumbH.toFloat(), 1.2f, multiplyAlpha(accentArgb, 0.88))
+        fillRoundedRect(canvas, x.toFloat(), thumbY.toFloat(), 4f, thumbH.toFloat(), 2f, multiplyAlpha(accentArgb, 0.85))
     }
 
     fun drawTextTruncated(
@@ -467,16 +521,18 @@ object UiDrawPrimitives {
         argb: Int,
         scale: Float = 1f,
         shadow: Boolean = false,
+        bold: Boolean = false,
     ): String {
-        val clipped = UiTextUtils.truncate(text, maxWidth) { canvas.measureText(it, scale) }
+        val clipped = UiTextUtils.truncate(text, maxWidth) { canvas.measureStyledText(it, scale, bold) }
         if (clipped.isNotEmpty()) {
-            canvas.drawText(clipped, x, y, argb, scale, shadow)
+            canvas.drawStyledText(clipped, x, y, argb, scale, shadow, bold)
         }
         return clipped
     }
 
     /**
-     * Renders a floating glass-dark tooltip card anchored near the cursor and strictly clamped inside the viewport.
+     * Renders an elevated floating tooltip card positioned cleanly outside any hovered column/panel
+     * so it never obscures the settings underneath the cursor.
      */
     fun drawTooltip(
         canvas: UiCanvas,
@@ -489,17 +545,18 @@ object UiDrawPrimitives {
         viewportWidth: Int,
         viewportHeight: Int,
         accentArgb: Int,
+        avoidRect: UiRect? = null,
     ) {
-        val titleScale = 0.86f
-        val bodyScale = 0.76f
-        val padX = 8
-        val padY = 6
-        val maxContentW = 216.coerceAtMost((viewportWidth - 32).coerceAtLeast(120))
+        val titleScale = 0.92f
+        val bodyScale = 0.82f
+        val padX = 10
+        val padY = 8
+        val maxContentW = 228.coerceAtMost((viewportWidth - 32).coerceAtLeast(130))
 
         val wrappedBody = bodyLines.flatMap { line ->
             UiTextUtils.wrapLines(line, maxContentW, { canvas.measureText(it, bodyScale) }, maxLines = 3)
         }
-        var contentW = canvas.measureText(title, titleScale).coerceAtMost(maxContentW)
+        var contentW = canvas.measureStyledText(title, titleScale, bold = true).coerceAtMost(maxContentW)
         if (!subtitle.isNullOrEmpty()) {
             contentW = max(contentW, canvas.measureText(subtitle, bodyScale).coerceAtMost(maxContentW))
         }
@@ -510,43 +567,53 @@ object UiDrawPrimitives {
             contentW = max(contentW, canvas.measureText(hint, bodyScale).coerceAtMost(maxContentW))
         }
 
-        val lineHTitle = canvas.lineHeight(titleScale) + 2
-        val lineHBody = canvas.lineHeight(bodyScale) + 2
+        val lineHTitle = canvas.lineHeight(titleScale) + 3
+        val lineHBody = canvas.lineHeight(bodyScale) + 3
         var totalH = padY * 2 + lineHTitle
         if (!subtitle.isNullOrEmpty()) totalH += lineHBody
-        if (wrappedBody.isNotEmpty()) totalH += 3 + wrappedBody.size * lineHBody
-        if (!hint.isNullOrEmpty()) totalH += 5 + lineHBody
+        if (wrappedBody.isNotEmpty()) totalH += 4 + wrappedBody.size * lineHBody
+        if (!hint.isNullOrEmpty()) totalH += 6 + lineHBody
 
-        val boxW = (contentW + padX * 2).coerceIn(96, maxContentW + padX * 2)
-        var tx = mouseX + 12
-        var ty = mouseY + 12
-        if (tx + boxW > viewportWidth - 8) tx = (mouseX - boxW - 10).coerceAtLeast(8)
-        if (ty + totalH > viewportHeight - 8) ty = (mouseY - totalH - 10).coerceAtLeast(8)
+        val boxW = (contentW + padX * 2).coerceIn(112, maxContentW + padX * 2)
+        var tx = if (avoidRect != null) {
+            val rightCandidate = avoidRect.right + 10
+            val leftCandidate = avoidRect.x - boxW - 10
+            when {
+                rightCandidate + boxW <= viewportWidth - 8 -> rightCandidate
+                leftCandidate >= 8 -> leftCandidate
+                else -> (mouseX + 14).coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
+            }
+        } else {
+            var x = mouseX + 14
+            if (x + boxW > viewportWidth - 8) x = (mouseX - boxW - 12).coerceAtLeast(8)
+            x
+        }
+        var ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
 
-        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 5f, offsetY = 4f, spread = 4f, maxAlpha = 0x6A)
-        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 5f, 0xF511151E.toInt())
-        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 5f, 0xFF2D3548.toInt(), 1f)
-        fillRoundedRect(canvas, tx.toFloat(), (ty + 4).toFloat(), 2f, (totalH - 8).coerceAtLeast(4).toFloat(), 1f, accentArgb)
+        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x7A)
+        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFA1B2232.toInt())
+        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF3E4B66.toInt(), 1f)
+        fillRoundedRect(canvas, (tx + 1).toFloat(), (ty + 6).toFloat(), 2.5f, (totalH - 12).coerceAtLeast(6).toFloat(), 1.25f, accentArgb)
 
         var cy = ty + padY
-        drawTextTruncated(canvas, title, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFFF4F7FC.toInt(), titleScale, shadow = true)
+        drawTextTruncated(canvas, title, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFFF8FAFC.toInt(), titleScale, shadow = false, bold = true)
         cy += lineHTitle
         if (!subtitle.isNullOrEmpty()) {
-            drawTextTruncated(canvas, subtitle, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, accentArgb, bodyScale)
+            drawTextTruncated(canvas, subtitle, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, accentArgb, bodyScale)
             cy += lineHBody
         }
         if (wrappedBody.isNotEmpty()) {
-            cy += 3
+            cy += 4
             for (line in wrappedBody) {
-                canvas.drawText(line, (tx + padX).toFloat(), cy.toFloat(), 0xFFB8C2D4.toInt(), bodyScale)
+                canvas.drawText(line, (tx + padX + 2).toFloat(), cy.toFloat(), 0xFFC5CEE0.toInt(), bodyScale)
                 cy += lineHBody
             }
         }
         if (!hint.isNullOrEmpty()) {
+            cy += 4
+            drawHorizontalDivider(canvas, tx + padX, cy - 1, boxW - padX * 2, 0xFF2B3448.toInt())
             cy += 3
-            drawHorizontalDivider(canvas, tx + padX, cy - 1, boxW - padX * 2, 0xFF222838.toInt())
-            cy += 2
-            drawTextTruncated(canvas, hint, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF7B879E.toInt(), bodyScale)
+            drawTextTruncated(canvas, hint, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFF8C98B0.toInt(), bodyScale)
         }
     }
 }

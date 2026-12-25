@@ -47,6 +47,9 @@ class HotReloadServer(
         0,
     )
     private val running = AtomicBoolean(false)
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "skyblock-hot-reload").apply { isDaemon = true }
+    }
 
     val port: Int get() = server.address.port
     val isRunning: Boolean get() = running.get()
@@ -61,39 +64,84 @@ class HotReloadServer(
         }
 
         server.createContext("/reload") { exchange ->
-            if (!exchange.requestMethod.equals("POST", ignoreCase = true)) {
-                exchange.sendResponseHeaders(405, -1)
-                exchange.close()
-                return@createContext
-            }
-            val tokenHeader = exchange.requestHeaders.getFirst("X-Platform-Dev-Token")
-            if (tokenHeader != authToken) {
-                exchange.sendResponseHeaders(403, -1)
-                exchange.close()
-                return@createContext
-            }
+            try {
+                if (!exchange.requestMethod.equals("POST", ignoreCase = true)) {
+                    exchange.sendResponseHeaders(405, -1)
+                    exchange.close()
+                    return@createContext
+                }
+                val tokenHeader = exchange.requestHeaders.getFirst("X-Platform-Dev-Token")
+                if (tokenHeader != authToken) {
+                    exchange.sendResponseHeaders(403, -1)
+                    exchange.close()
+                    return@createContext
+                }
 
-            val reqBody = exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8)
-            val req = gson.fromJson(reqBody, HotReloadRequest::class.java)
-            val result = runtime.loadModuleFromArchive(
-                archivePath = Path.of(req.archivePath),
-                channel = ModuleChannel.LOCAL_DEV,
-            )
-            val reply = HotReloadReply(
-                success = result.success,
-                moduleId = result.moduleId,
-                durationMs = result.durationMs,
-                message = result.message,
-                violationCount = result.sandboxViolations.size,
-            )
-            val bytes = gson.toJson(reply).toByteArray(StandardCharsets.UTF_8)
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(if (result.success) 200 else 422, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+                val rawBytes = readBounded(exchange.requestBody, MAX_REQUEST_BYTES)
+                if (rawBytes == null) {
+                    writeJson(exchange, 413, HotReloadReply(false, null, 0L, "Request body exceeds $MAX_REQUEST_BYTES bytes"))
+                    return@createContext
+                }
+                val reqBody = rawBytes.toString(StandardCharsets.UTF_8)
+                val req = try {
+                    gson.fromJson(reqBody, HotReloadRequest::class.java)
+                } catch (t: Throwable) {
+                    writeJson(exchange, 400, HotReloadReply(false, null, 0L, "Malformed JSON: ${t.message}"))
+                    return@createContext
+                }
+                if (req == null || req.archivePath.isNullOrBlank()) {
+                    writeJson(exchange, 400, HotReloadReply(false, null, 0L, "Missing required 'archivePath' field"))
+                    return@createContext
+                }
+                val archivePath = try {
+                    Path.of(req.archivePath)
+                } catch (t: Throwable) {
+                    writeJson(exchange, 400, HotReloadReply(false, req.moduleId, 0L, "Invalid archivePath: ${t.message}"))
+                    return@createContext
+                }
+
+                val result = runtime.runOnMainThreadBlocking {
+                    runtime.loadModuleFromArchive(
+                        archivePath = archivePath,
+                        channel = ModuleChannel.LOCAL_DEV,
+                    )
+                }
+                val reply = HotReloadReply(
+                    success = result.success,
+                    moduleId = result.moduleId,
+                    durationMs = result.durationMs,
+                    message = result.message,
+                    violationCount = result.sandboxViolations.size,
+                )
+                writeJson(exchange, if (result.success) 200 else 422, reply)
+            } catch (t: Throwable) {
+                runCatching {
+                    writeJson(exchange, 500, HotReloadReply(false, null, 0L, "Internal error: ${t.message ?: t::class.simpleName}"))
+                }
+            }
         }
-        server.executor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "skyblock-hot-reload").apply { isDaemon = true }
+        server.executor = executor
+    }
+
+    private fun writeJson(exchange: com.sun.net.httpserver.HttpExchange, status: Int, reply: HotReloadReply) {
+        val bytes = gson.toJson(reply).toByteArray(StandardCharsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    private fun readBounded(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(2048)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
         }
+        return out.toByteArray()
     }
 
     fun start() {
@@ -105,7 +153,12 @@ class HotReloadServer(
     fun stop() {
         if (running.compareAndSet(true, false)) {
             server.stop(0)
+            executor.shutdownNow()
         }
+    }
+
+    companion object {
+        private const val MAX_REQUEST_BYTES: Int = 65_536
     }
 }
 
@@ -165,10 +218,12 @@ class LocalWorkspaceWatcher(
                 for (event in key.pollEvents()) {
                     val changed = event.context() as? Path ?: continue
                     if (changed.fileName.toString() == targetFileName) {
-                        val result = runtime.loadModuleFromArchive(
-                            watchDir.resolve(changed),
-                            ModuleChannel.LOCAL_DEV,
-                        )
+                        val result = runtime.runOnMainThreadBlocking {
+                            runtime.loadModuleFromArchive(
+                                watchDir.resolve(changed),
+                                ModuleChannel.LOCAL_DEV,
+                            )
+                        }
                         onReload(result)
                     }
                 }

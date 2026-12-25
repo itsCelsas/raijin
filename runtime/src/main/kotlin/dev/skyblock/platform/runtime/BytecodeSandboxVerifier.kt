@@ -266,8 +266,13 @@ class BytecodeSandboxVerifier {
         }
 
         // Process & Runtime execution
-        if (owner == "java/lang/ProcessBuilder" || owner == "java/lang/Process" || owner == "java/lang/Runtime") {
-            return "OS process execution is blocked by the sandbox" to "Sandboxed modules cannot spawn processes or access Runtime."
+        if (owner == "java/lang/ProcessBuilder" ||
+            owner == "java/lang/Process" ||
+            owner == "java/lang/ProcessHandle" ||
+            owner.startsWith("java/lang/ProcessHandle\$") ||
+            owner == "java/lang/Runtime"
+        ) {
+            return "OS process execution is blocked by the sandbox" to "Sandboxed modules cannot spawn or control OS processes."
         }
         if (owner == "java/lang/System" && member in FORBIDDEN_SYSTEM_METHODS) {
             return "System.$member is blocked by the sandbox" to "Use sdk.storage or host APIs instead of System.$member."
@@ -313,11 +318,16 @@ class BytecodeSandboxVerifier {
         }
         if (owner == "java/lang/Thread" ||
             owner == "java/lang/ThreadGroup" ||
+            owner == "java/util/Timer" ||
             owner == "java/util/concurrent/Executors" ||
             owner == "java/util/concurrent/ThreadPoolExecutor" ||
+            owner == "java/util/concurrent/ScheduledThreadPoolExecutor" ||
             owner == "java/util/concurrent/ForkJoinPool"
         ) {
             return "Raw thread and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
+        }
+        if (owner == "java/util/concurrent/CompletableFuture" && member in FORBIDDEN_COMPLETABLE_FUTURE_METHODS) {
+            return "Untracked CompletableFuture.$member async execution is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) so tasks are swept on disable."
         }
 
         return null
@@ -342,6 +352,12 @@ class BytecodeSandboxVerifier {
             "newInstance",
         )
 
+        private val FORBIDDEN_COMPLETABLE_FUTURE_METHODS = setOf(
+            "runAsync",
+            "supplyAsync",
+            "delayedExecutor",
+        )
+
         private val FORBIDDEN_SYSTEM_METHODS = setOf(
             "exit",
             "halt",
@@ -349,6 +365,7 @@ class BytecodeSandboxVerifier {
             "loadLibrary",
             "setSecurityManager",
             "getenv",
+            "getProperty",
             "setProperty",
             "getProperties",
             "clearProperty",

@@ -38,49 +38,50 @@ class IsolatedModuleClassLoader(
     private val libraryBindings: List<ExportedLibraryBinding> = emptyList(),
 ) : URLClassLoader("sb-module-$moduleId", urls, null) {
 
-    @Synchronized
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
-        // 1. Already loaded in this loader
-        findLoadedClass(name)?.let { loaded ->
-            if (resolve) resolveClass(loaded)
-            return loaded
-        }
+        synchronized(getClassLoadingLock(name)) {
+            // 1. Already loaded in this loader
+            findLoadedClass(name)?.let { loaded ->
+                if (resolve) resolveClass(loaded)
+                return loaded
+            }
 
-        // 2. Platform SDK classes always come from host parent so interfaces match
-        if (name.startsWith("dev.skyblock.platform.sdk.")) {
-            val cls = hostParent.loadClass(name)
-            if (resolve) resolveClass(cls)
-            return cls
-        }
-
-        // 3. Explicit exported packages of declared shared library dependencies
-        for (binding in libraryBindings) {
-            if (binding.exportsClass(name)) {
-                val cls = binding.classLoader.loadExportedClass(name)
+            // 2. Platform SDK classes always come from host parent so interfaces match
+            if (name.startsWith("dev.skyblock.platform.sdk.")) {
+                val cls = hostParent.loadClass(name)
                 if (resolve) resolveClass(cls)
                 return cls
             }
-        }
 
-        // 4. Child-first for module's own classes and bundled third-party dependencies
-        if (!isJdkOrKotlinNamespace(name)) {
-            try {
-                val own = findClass(name)
-                if (resolve) resolveClass(own)
-                return own
-            } catch (_: ClassNotFoundException) {
-                // Fall through to strict allowlist check
+            // 3. Explicit exported packages of declared shared library dependencies
+            for (binding in libraryBindings) {
+                if (binding.exportsClass(name)) {
+                    val cls = binding.classLoader.loadExportedClass(name)
+                    if (resolve) resolveClass(cls)
+                    return cls
+                }
             }
-        }
 
-        // 5. Strict JDK / Kotlin stdlib allowlist delegation
-        if (isAllowedHostClass(name)) {
-            val cls = hostParent.loadClass(name)
-            if (resolve) resolveClass(cls)
-            return cls
-        }
+            // 4. Child-first for module's own classes and bundled third-party dependencies
+            if (!isJdkOrKotlinNamespace(name)) {
+                try {
+                    val own = findClass(name)
+                    if (resolve) resolveClass(own)
+                    return own
+                } catch (_: ClassNotFoundException) {
+                    // Fall through to strict allowlist check
+                }
+            }
 
-        throw ClassNotFoundException("Sandbox ClassLoader blocked access to '$name' for module '$moduleId'")
+            // 5. Strict JDK / Kotlin stdlib allowlist delegation
+            if (isAllowedHostClass(name)) {
+                val cls = hostParent.loadClass(name)
+                if (resolve) resolveClass(cls)
+                return cls
+            }
+
+            throw ClassNotFoundException("Sandbox ClassLoader blocked access to '$name' for module '$moduleId'")
+        }
     }
 
     internal fun loadExportedClass(name: String): Class<*> = loadClass(name, false)
@@ -100,6 +101,10 @@ class IsolatedModuleClassLoader(
     }
 
     companion object {
+        init {
+            registerAsParallelCapable()
+        }
+
         // Required by the JVM to link compiler-generated invokedynamic (lambdas, string concat, records).
         // Direct user calls to MethodHandles.lookup() / VarHandle are rejected statically by BytecodeSandboxVerifier.
         private val ALLOWED_INDY_BOOTSTRAP_CLASSES = setOf(
@@ -157,11 +162,15 @@ class IsolatedModuleClassLoader(
             "java.lang.Runtime",
             "java.lang.Process",
             "java.lang.ProcessBuilder",
+            "java.lang.ProcessHandle",
+            "java.lang.ProcessHandle\$Info",
             "java.lang.ClassLoader",
             "java.lang.Thread",
             "java.lang.ThreadGroup",
+            "java.util.Timer",
             "java.util.concurrent.Executors",
             "java.util.concurrent.ThreadPoolExecutor",
+            "java.util.concurrent.ScheduledThreadPoolExecutor",
             "java.util.concurrent.ForkJoinPool",
         )
     }

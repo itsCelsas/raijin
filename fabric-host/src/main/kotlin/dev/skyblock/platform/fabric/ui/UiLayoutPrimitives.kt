@@ -44,6 +44,7 @@ enum class UiClickLayer {
     DROPDOWN_POPOVER,
     COLOR_PICKER,
     PROVIDER_POPOVER,
+    PROFILE_POPOVER,
     DEV_CONSOLE,
     MODULES_OVERLAY,
     SECURITY_MODAL,
@@ -177,7 +178,7 @@ object UiTextUtils {
         val words = text.split(" ")
         val current = StringBuilder()
 
-        for (word in words) {
+        for ((idx, word) in words.withIndex()) {
             val candidate = if (current.isEmpty()) word else "$current $word"
             if (measureWidth(candidate) <= maxWidth) {
                 if (current.isNotEmpty()) current.append(' ')
@@ -187,7 +188,7 @@ object UiTextUtils {
                     result.add(current.toString())
                     current.clear()
                     if (result.size >= maxLines - 1) {
-                        val remaining = words.drop(words.indexOf(word)).joinToString(" ")
+                        val remaining = words.drop(idx).joinToString(" ")
                         result.add(truncate(remaining, maxWidth, measureWidth))
                         return result
                     }
@@ -210,6 +211,10 @@ object UiTextUtils {
      * Formats Minecraft 26.3 SDL3 (`InputConstants` / USB HID scancode) key codes.
      */
     fun formatKeyCode(keyCode: Int): String = when (keyCode) {
+        -102 -> "Middle"
+        -103 -> "Mouse3"
+        -104 -> "Mouse4"
+        -105 -> "Mouse5"
         in Int.MIN_VALUE..0 -> "None"
         in 4..29 -> ('A' + (keyCode - 4)).toString()
         in 30..38 -> ('1' + (keyCode - 30)).toString()

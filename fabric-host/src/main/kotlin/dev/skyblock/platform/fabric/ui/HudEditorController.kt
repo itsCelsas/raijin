@@ -44,14 +44,17 @@ data class HudBottomBarLayout(
     val hiddenRect: UiRect,
     val profileRect: UiRect,
     val undoRect: UiRect?,
+    val resetAllRect: UiRect?,
+    val flipRect: UiRect?,
     val hintRect: UiRect?,
     val doneRect: UiRect,
+    val atTop: Boolean = false,
 )
 
 data class HudContextMenuLayout(
     val menuRect: UiRect,
     val scaleSliderRect: UiRect,
-    val providerRowRect: UiRect,
+    val providerRowRect: UiRect?,
     val settingsRowRect: UiRect,
     val resetRowRect: UiRect,
     val hideRowRect: UiRect,
@@ -66,8 +69,21 @@ data class HudContextMenuLayout(
 class HudEditorController(
     private val runtime: PlatformRuntime,
 ) {
-    var snapEnabled: Boolean = true
-    var showGrid: Boolean = false
+    var snapEnabled: Boolean = runtime.getUiPreference("hud.snapEnabled")?.toBooleanStrictOrNull() ?: true
+        set(value) {
+            field = value
+            runtime.setUiPreference("hud.snapEnabled", value.toString())
+        }
+    var showGrid: Boolean = runtime.getUiPreference("hud.showGrid")?.toBooleanStrictOrNull() ?: false
+        set(value) {
+            field = value
+            runtime.setUiPreference("hud.showGrid", value.toString())
+        }
+    var toolbarAtTop: Boolean = runtime.getUiPreference("hud.toolbarAtTop")?.toBooleanStrictOrNull() ?: false
+        set(value) {
+            field = value
+            runtime.setUiPreference("hud.toolbarAtTop", value.toString())
+        }
     var hiddenDrawerOpen: Boolean = false
     var selectedAnchorKey: String? = null
     var draggingAnchorKey: String? = null
@@ -80,6 +96,8 @@ class HudEditorController(
     private val redoStack = ArrayDeque<HudAnchor>()
     private var dragSnapshotBefore: HudAnchor? = null
     private var resizeSnapshotBefore: HudAnchor? = null
+    private var contextScaleSnapshotBefore: HudAnchor? = null
+    private var autoFlippedToTop: Boolean = false
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
@@ -135,7 +153,16 @@ class HudEditorController(
             sharedCanonical = reg.widget.sharedCanonical,
         )
         return if (viewportWidth > 0 && viewportHeight > 0) {
-            raw.clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
+            val safePad = 4.0
+            val w = reg.widget.baseWidth * raw.scale
+            val h = reg.widget.baseHeight * raw.scale
+            val maxX = (viewportWidth - w - safePad).coerceAtLeast(safePad)
+            val maxY = (viewportHeight - h - safePad).coerceAtLeast(safePad)
+            raw.copy(
+                x = raw.x.coerceIn(safePad, maxX),
+                y = raw.y.coerceIn(safePad, maxY),
+                scale = raw.scale.coerceIn(0.5, 3.0),
+            )
         } else {
             raw
         }
@@ -151,53 +178,67 @@ class HudEditorController(
         )
     }
 
+    fun isToolbarAtTop(): Boolean = toolbarAtTop || autoFlippedToTop
+
     fun computeBottomBarLayout(viewportWidth: Int, viewportHeight: Int): HudBottomBarLayout {
         val compact = viewportWidth <= 720 || viewportHeight <= 400
-        val bh = if (compact) 28 else 32
-        val bottomMargin = if (compact) 8 else 16
-        val showHint = viewportWidth >= 560
-        val bw = (if (showHint) 490 else 380).coerceAtMost((viewportWidth - 16).coerceAtLeast(260))
+        val bh = if (compact) 30 else 34
+        val edgeMargin = if (compact) 8 else 14
+        val atTop = isToolbarAtTop()
+
+        val emblemPad = 28
+        val snapW = if (compact) 42 else 48
+        val gridW = if (compact) 38 else 44
+        val hiddenW = if (compact) 68 else 78
+        val profileW = if (compact) 52 else 62
+        val undoW = if (compact) 40 else 46
+        val resetW = if (compact) 44 else 52
+        val flipW = if (compact) 34 else 40
+        val doneW = if (compact) 52 else 62
+
+        val idealW = emblemPad + snapW + gridW + hiddenW + profileW + undoW + resetW + flipW + doneW + 38
+        val bw = idealW.coerceAtMost((viewportWidth - 16).coerceAtLeast(260))
         val bx = (viewportWidth - bw) / 2
-        val by = (viewportHeight - bh - bottomMargin).coerceAtLeast(8)
+        val by = if (atTop) edgeMargin else (viewportHeight - bh - edgeMargin).coerceAtLeast(8)
         val barRect = UiRect(bx, by, bw, bh)
 
-        val emblemPad = 24
-        val doneW = if (compact) 52 else 62
-        val snapW = if (compact) 42 else 48
-        val gridW = if (compact) 38 else 42
-        val hiddenW = if (compact) 70 else 78
-        val profileW = if (compact) 46 else 52
-        val undoW = if (compact) 38 else 42
+        val btnH = bh - 8
+        val btnY = by + 4
+        var cx = bx + emblemPad
+        val snapRect = UiRect(cx, btnY, snapW, btnH); cx += snapW + 4
+        val gridRect = UiRect(cx, btnY, gridW, btnH); cx += gridW + 4
+        val hiddenRect = UiRect(cx, btnY, hiddenW, btnH); cx += hiddenW + 4
+        val profileRect = UiRect(cx, btnY, profileW, btnH); cx += profileW + 4
+        val doneRect = UiRect(bx + bw - doneW - 6, btnY, doneW, btnH)
 
-        val snapRect = UiRect(bx + emblemPad, by + 2, snapW, bh - 4)
-        val gridRect = UiRect(snapRect.right + 1, by + 2, gridW, bh - 4)
-        val hiddenRect = UiRect(gridRect.right + 1, by + 2, hiddenW, bh - 4)
-        val profileRect = UiRect(hiddenRect.right + 1, by + 2, profileW, bh - 4)
-        val doneRect = UiRect(bx + bw - doneW - 5, by + 4, doneW, bh - 8)
-        val undoRect = if (profileRect.right + undoW + 6 < doneRect.x) {
-            UiRect(profileRect.right + 1, by + 2, undoW, bh - 4)
-        } else {
-            null
-        }
-        val afterControls = undoRect?.right ?: profileRect.right
-        val hintW = doneRect.x - afterControls - 8
-        val hintRect = if (showHint && hintW >= 68) {
-            UiRect(afterControls + 4, by + 2, hintW, bh - 4)
-        } else {
-            null
-        }
-        return HudBottomBarLayout(barRect, snapRect, gridRect, hiddenRect, profileRect, undoRect, hintRect, doneRect)
+        val undoRect = if (cx + undoW + 4 < doneRect.x) {
+            UiRect(cx, btnY, undoW, btnH).also { cx += undoW + 4 }
+        } else null
+        val resetAllRect = if (cx + resetW + 4 < doneRect.x) {
+            UiRect(cx, btnY, resetW, btnH).also { cx += resetW + 4 }
+        } else null
+        val flipRect = if (cx + flipW + 4 < doneRect.x) {
+            UiRect(cx, btnY, flipW, btnH)
+        } else null
+
+        // Floating hint pill placed cleanly opposite the toolbar (never mixed into button row)
+        val hintW = 248.coerceAtMost((viewportWidth - 24).coerceAtLeast(140))
+        val hintY = if (atTop) (viewportHeight - 24).coerceAtLeast(by + bh + 6) else 10
+        val hintRect = if (viewportWidth >= 460) UiRect((viewportWidth - hintW) / 2, hintY, hintW, 18) else null
+
+        return HudBottomBarLayout(barRect, snapRect, gridRect, hiddenRect, profileRect, undoRect, resetAllRect, flipRect, hintRect, doneRect, atTop)
     }
 
     fun computeHiddenDrawerRect(viewportWidth: Int, viewportHeight: Int): UiRect? {
         if (!hiddenDrawerOpen) return null
         val bar = computeBottomBarLayout(viewportWidth, viewportHeight)
         val items = hiddenWidgets()
-        val w = 186.coerceAtMost((viewportWidth - 16).coerceAtLeast(150))
+        val w = 194.coerceAtMost((viewportWidth - 16).coerceAtLeast(150))
         val rowH = 20
-        val h = (26 + items.size.coerceAtLeast(1) * rowH + 26).coerceAtMost((bar.barRect.y - 16).coerceAtLeast(64))
+        val maxAvailH = if (bar.atTop) (viewportHeight - bar.barRect.bottom - 16) else (bar.barRect.y - 16)
+        val h = (26 + items.size.coerceAtLeast(1) * rowH + 26).coerceAtMost(maxAvailH.coerceAtLeast(64))
         val x = bar.hiddenRect.x.coerceIn(8, (viewportWidth - w - 8).coerceAtLeast(8))
-        val y = (bar.barRect.y - h - 6).coerceAtLeast(8)
+        val y = if (bar.atTop) (bar.barRect.bottom + 6) else (bar.barRect.y - h - 6).coerceAtLeast(8)
         return UiRect(x, y, w, h)
     }
 
@@ -207,26 +248,31 @@ class HudEditorController(
         viewportHeight: Int,
     ): HudContextMenuLayout {
         val bar = computeBottomBarLayout(viewportWidth, viewportHeight)
-        val mw = 184.coerceAtMost((viewportWidth - 16).coerceAtLeast(156))
-        val mh = 148
-        val maxY = (bar.barRect.y - mh - 6).coerceAtLeast(8)
+        val hasMultiProviders = providerOptionsForContextMenu(menu).size > 1
+        val mw = 192.coerceAtMost((viewportWidth - 16).coerceAtLeast(156))
+        val mh = if (hasMultiProviders) 148 else 124
+        val minY = if (bar.atTop) bar.barRect.bottom + 6 else 8
+        val maxY = (if (bar.atTop) viewportHeight - mh - 8 else bar.barRect.y - mh - 6).coerceAtLeast(minY)
         val mx = menu.menuX.coerceIn(8, (viewportWidth - mw - 8).coerceAtLeast(8))
-        val my = menu.menuY.coerceIn(8, maxY)
+        val my = menu.menuY.coerceIn(minY, maxY)
         val menuRect = UiRect(mx, my, mw, mh)
 
         val scaleSliderRect = UiRect(mx + 8, my + 36, mw - 16, 22)
-        val providerRowRect = UiRect(mx + 4, my + 64, mw - 8, 22)
-        val settingsRowRect = UiRect(mx + 4, my + 88, mw - 8, 22)
-        val resetRowRect = UiRect(mx + 4, my + 114, mw - 60, 24)
-        val hideRowRect = UiRect(mx + mw - 54, my + 114, 50, 24)
+        var rowY = my + 64
+        val providerRowRect = if (hasMultiProviders) {
+            UiRect(mx + 4, rowY, mw - 8, 22).also { rowY += 24 }
+        } else null
+        val settingsRowRect = UiRect(mx + 4, rowY, mw - 8, 22); rowY += 26
+        val resetRowRect = UiRect(mx + 4, rowY, mw - 60, 24)
+        val hideRowRect = UiRect(mx + mw - 54, rowY, 50, 24)
 
-        val subRect = if (menu.providerPickerOpen) {
+        val subRect = if (menu.providerPickerOpen && providerRowRect != null) {
             val options = providerOptionsForContextMenu(menu)
             val subW = 168.coerceAtMost((viewportWidth - 16).coerceAtLeast(130))
-            val subH = (12 + options.size.coerceAtLeast(1) * 24).coerceAtMost(bar.barRect.y - 16)
+            val subH = (12 + options.size.coerceAtLeast(1) * 24).coerceAtMost((viewportHeight - 24).coerceAtLeast(40))
             val rightX = mx + mw + 6
             val subX = if (rightX + subW <= viewportWidth - 8) rightX else (mx - subW - 6).coerceAtLeast(8)
-            val subY = providerRowRect.y.coerceIn(8, (bar.barRect.y - subH - 6).coerceAtLeast(8))
+            val subY = providerRowRect.y.coerceIn(minY, (viewportHeight - subH - 8).coerceAtLeast(minY))
             UiRect(subX, subY, subW, subH)
         } else {
             null
@@ -359,9 +405,9 @@ class HudEditorController(
             ResizeCorner.TOP_LEFT, ResizeCorner.TOP_RIGHT -> resizeFixedY - mouseY
         }
 
-        val scaleFromW = rawW / baseW
-        val scaleFromH = rawH / baseH
-        val targetScale = ((scaleFromW + scaleFromH) / 2.0).coerceIn(0.5, 3.0)
+        // Project corner drag onto the widget's aspect diagonal so thin bars never explode
+        val denom = (baseW * baseW + baseH * baseH).coerceAtLeast(1.0)
+        val targetScale = ((rawW * baseW + rawH * baseH) / denom).coerceIn(0.5, 3.0)
         val newW = baseW * targetScale
         val newH = baseH * targetScale
 
@@ -522,6 +568,9 @@ class HudEditorController(
         val updated = current.copy(x = targetX, y = targetY)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
+
+        // Auto-dodge bottom toolbar to top when dragging a widget into the bottom 60px hotbar zone
+        autoFlippedToTop = !toolbarAtTop && (updated.y + h > viewportHeight - 60)
     }
 
     fun endDrag() {
@@ -529,6 +578,26 @@ class HudEditorController(
         dragSnapshotBefore = null
         draggingAnchorKey = null
         activeSnapLines.clear()
+        autoFlippedToTop = false
+    }
+
+    fun beginContextScaleDrag(anchorKey: String) {
+        val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
+        contextScaleSnapshotBefore = anchorFor(reg)
+    }
+
+    fun endContextScaleDrag() {
+        contextScaleSnapshotBefore?.let { pushUndoSnapshot(it) }
+        contextScaleSnapshotBefore = null
+    }
+
+    fun resetAllPositions() {
+        for (reg in widgets()) {
+            val before = anchorFor(reg)
+            runtime.resetHudAnchor(reg.widget.anchorKey)
+            pushUndoSnapshot(before)
+        }
+        contextMenu = null
     }
 
     fun scaleByScroll(mouseX: Double, mouseY: Double, deltaY: Double, viewportWidth: Int, viewportHeight: Int): Boolean {
@@ -617,6 +686,7 @@ class HudEditorController(
             val cur = anchorFor(reg)
             if (!cur.visible) {
                 runtime.updateHudAnchor(cur.copy(visible = true))
+                pushUndoSnapshot(cur)
             }
         }
         hiddenDrawerOpen = false

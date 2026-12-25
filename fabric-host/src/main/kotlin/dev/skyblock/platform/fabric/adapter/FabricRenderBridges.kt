@@ -144,9 +144,20 @@ class FabricHudRenderContext2D(
     override fun textWidth(text: String): Int = font.width(text)
 
     override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
-        val id = Identifier.tryParse(item.minecraftId) ?: return
-        val mcItem = BuiltInRegistries.ITEM.getValue(id)
-        graphics.item(ItemStack(mcItem, item.count.coerceAtLeast(1)), x, y)
+        val count = item.count.coerceAtLeast(1)
+        val cacheKey = "${item.minecraftId}#$count"
+        val stack = ITEM_STACK_CACHE.computeIfAbsent(cacheKey) {
+            val id = Identifier.tryParse(item.minecraftId) ?: return@computeIfAbsent ItemStack.EMPTY
+            val mcItem = BuiltInRegistries.ITEM.getValue(id)
+            ItemStack(mcItem, count)
+        }
+        if (!stack.isEmpty) {
+            graphics.item(stack, x, y)
+        }
+    }
+
+    companion object {
+        private val ITEM_STACK_CACHE = java.util.concurrent.ConcurrentHashMap<String, ItemStack>()
     }
 
     override fun drawTexture(

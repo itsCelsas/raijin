@@ -15,8 +15,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Unified floating ClickGUI screen implementing Odin/Noamm interaction conventions
- * and Minecraft 26.3 SDL3 text input integration.
+ * Unified Strata Command Center ClickGUI screen with Minecraft 26.3 SDL3 text input,
+ * mouse/keyboard keybind capture, strict layer-gated keyboard routing, and real Vulkan blur.
  */
 class ClickGuiScreen(
     private val controller: ClickGuiController,
@@ -27,7 +27,10 @@ class ClickGuiScreen(
     private val onPlaySound: (String) -> Unit = { id -> SkyblockPlatformMod.versionAdapter.playSound(id, 0.8f, 1.0f) },
     private val onReadClipboard: () -> String? = { SkyblockPlatformMod.versionAdapter.readClipboard() },
     private val onWriteClipboard: (String) -> Unit = { text -> SkyblockPlatformMod.versionAdapter.writeClipboard(text) },
-    private val onToggleDevOverlay: (Boolean) -> Unit = { visible -> SkyblockPlatformMod.devOverlayController.visible = visible },
+    private val onToggleDevOverlay: (Boolean) -> Unit = { visible ->
+        SkyblockPlatformMod.devOverlayController.visible = visible
+        controller.runtime.setUiPreference("dev.hudOverlayVisible", visible.toString())
+    },
     private val devController: DevOverlayController? = SkyblockPlatformMod.devOverlayController,
 ) : Screen(Component.literal(StrataBrand.CLICKGUI_TITLE)) {
 
@@ -45,6 +48,7 @@ class ClickGuiScreen(
     )
 
     private var textInputRegistered: Boolean = false
+    private var selectAllArmed: Boolean = false
 
     override fun isPauseScreen(): Boolean = false
 
@@ -59,6 +63,9 @@ class ClickGuiScreen(
         setTextInputActive(false)
         controller.endActiveDrag()
         controller.cancelTransientEditors()
+        controller.closePopovers()
+        controller.persistColumnPreferences()
+        controller.runtime.saveConfig()
         super.removed()
     }
 
@@ -82,7 +89,6 @@ class ClickGuiScreen(
         val vmx = controller.toVirtualCoord(mouseX.toDouble(), guiScale)
         val vmy = controller.toVirtualCoord(mouseY.toDouble(), guiScale)
 
-        // Keep active column/slider drags smoothly synced every frame even if MouseHandler batches moves
         if (controller.activeDrag != null) {
             controller.updateActiveDrag(vmx, vmy, vw, vh)
         }
@@ -103,6 +109,13 @@ class ClickGuiScreen(
     }
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
+        selectAllArmed = false
+        if (controller.capturingKeybind != null) {
+            val handled = controller.handleKeybindCaptureMouse(event.button())
+            setTextInputActive(true)
+            return handled
+        }
+
         val guiScale = mcGuiScale()
         val vmx = controller.toVirtualCoord(event.x(), guiScale)
         val vmy = controller.toVirtualCoord(event.y(), guiScale)
@@ -126,7 +139,10 @@ class ClickGuiScreen(
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
-        renderer.handleMouseReleased()
+        val logicalButton = UiInputMapping.normalizeSdlMouseButton(event.button())
+        if (logicalButton == UiInputMapping.LOGICAL_LEFT) {
+            renderer.handleMouseReleased()
+        }
         return super.mouseReleased(event)
     }
 
@@ -144,7 +160,7 @@ class ClickGuiScreen(
         val key = event.key()
         val ctrlDown = event.hasControlDown() || event.hasControlDownWithQuirk()
 
-        // 1. Keybind capture intercepts all keys first
+        // 1. Keybind capture intercepts all keys first (Esc cancels without wiping, Bksp/Del clears)
         if (controller.capturingKeybind != null) {
             val handled = controller.handleKeybindCaptureKey(key)
             setTextInputActive(true)
@@ -156,32 +172,39 @@ class ClickGuiScreen(
             if (picker.hexFocused) {
                 return when (key) {
                     InputConstants.KEY_ESCAPE -> {
+                        selectAllArmed = false
                         picker.hexFocused = false
+                        picker.hexBuffer = ColorMath.formatHex(picker.currentArgb(), picker.allowAlpha)
                         true
                     }
                     InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
-                        picker.hexFocused = false
+                        selectAllArmed = false
+                        controller.commitColorPickerHex()
                         true
                     }
                     InputConstants.KEY_BACKSPACE -> {
-                        if (ctrlDown) {
+                        if (ctrlDown || selectAllArmed) {
                             picker.hexBuffer = "#"
+                            selectAllArmed = false
                         } else {
                             controller.backspaceColorPickerHex()
                         }
                         true
                     }
-                    InputConstants.KEY_V -> {
-                        if (ctrlDown) {
-                            onReadClipboard()?.let { clip ->
-                                picker.hexBuffer = ""
-                                controller.appendColorPickerHexChar(clip)
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                    InputConstants.KEY_A -> if (ctrlDown) {
+                        selectAllArmed = true
+                        true
+                    } else false
+                    InputConstants.KEY_C -> if (ctrlDown) {
+                        onWriteClipboard(picker.hexBuffer)
+                        picker.copiedUntilMs = System.currentTimeMillis() + 1500L
+                        true
+                    } else false
+                    InputConstants.KEY_V -> if (ctrlDown) {
+                        selectAllArmed = false
+                        onReadClipboard()?.let { clip -> controller.pasteColorPickerHex(clip) }
+                        true
+                    } else false
                     else -> false
                 }
             }
@@ -191,29 +214,40 @@ class ClickGuiScreen(
         if (controller.activeTextEdit != null) {
             return when (key) {
                 InputConstants.KEY_ESCAPE -> {
+                    selectAllArmed = false
                     controller.cancelTextEdit()
                     true
                 }
                 InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
+                    selectAllArmed = false
                     controller.commitTextEdit()
                     true
                 }
                 InputConstants.KEY_BACKSPACE -> {
-                    if (ctrlDown) {
+                    if (ctrlDown || selectAllArmed) {
                         controller.activeTextEdit?.buffer = ""
+                        selectAllArmed = false
                     } else {
                         controller.backspaceTextEdit()
                     }
                     true
                 }
-                InputConstants.KEY_V -> {
-                    if (ctrlDown) {
-                        onReadClipboard()?.let { controller.appendTextEditChar(it) }
-                        true
-                    } else {
-                        false
+                InputConstants.KEY_A -> if (ctrlDown) {
+                    selectAllArmed = true
+                    true
+                } else false
+                InputConstants.KEY_C -> if (ctrlDown) {
+                    controller.activeTextEdit?.buffer?.let(onWriteClipboard)
+                    true
+                } else false
+                InputConstants.KEY_V -> if (ctrlDown) {
+                    if (selectAllArmed) {
+                        controller.activeTextEdit?.buffer = ""
+                        selectAllArmed = false
                     }
-                }
+                    onReadClipboard()?.let { controller.appendTextEditChar(it) }
+                    true
+                } else false
                 else -> false
             }
         }
@@ -222,35 +256,59 @@ class ClickGuiScreen(
         if (controller.modulesOverlayOpen && modulesController.searchFocused) {
             when (key) {
                 InputConstants.KEY_ESCAPE -> {
+                    selectAllArmed = false
                     modulesController.searchFocused = false
                     return true
                 }
                 InputConstants.KEY_BACKSPACE -> {
-                    modulesController.searchOrGitUrl = if (ctrlDown) "" else modulesController.searchOrGitUrl.dropLast(1)
+                    modulesController.searchOrGitUrl = if (ctrlDown || selectAllArmed) "" else modulesController.searchOrGitUrl.dropLast(1)
+                    selectAllArmed = false
                     return true
                 }
                 InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
+                    selectAllArmed = false
                     val release = modulesController.resolvePastedGitUrl()
                     if (release != null) {
                         modalController.openInstallPrompt(release)
                     }
                     return true
                 }
-                InputConstants.KEY_V -> {
-                    if (ctrlDown) {
-                        onReadClipboard()?.let { clip ->
-                            modulesController.searchOrGitUrl += clip.filter { !it.isISOControl() }
-                        }
-                        return true
+                InputConstants.KEY_A -> if (ctrlDown) {
+                    selectAllArmed = true
+                    return true
+                }
+                InputConstants.KEY_C -> if (ctrlDown) {
+                    onWriteClipboard(modulesController.searchOrGitUrl)
+                    return true
+                }
+                InputConstants.KEY_V -> if (ctrlDown) {
+                    if (selectAllArmed) {
+                        modulesController.searchOrGitUrl = ""
+                        selectAllArmed = false
                     }
+                    onReadClipboard()?.let { clip ->
+                        modulesController.searchOrGitUrl += clip.filter { !it.isISOControl() }
+                    }
+                    return true
                 }
             }
         }
 
+        // 3b. Dev Console Ctrl+R hot-reload shortcut
+        if (controller.devConsoleOpen && ctrlDown && key == InputConstants.KEY_R) {
+            devController?.reloadActiveDevModule()
+            return true
+        }
+
         // 4. Layered Escape dismissal
         if (key == InputConstants.KEY_ESCAPE) {
+            selectAllArmed = false
             if (modalController.activeModal != null) {
                 modalController.dismiss()
+                return true
+            }
+            if (controller.profilePopoverOpen) {
+                controller.profilePopoverOpen = false
                 return true
             }
             if (controller.colorPickerPopover != null) {
@@ -274,6 +332,14 @@ class ClickGuiScreen(
                 controller.modulesOverlayOpen = false
                 return true
             }
+            if (controller.themeViewOpen) {
+                controller.themeViewOpen = false
+                return true
+            }
+            if (controller.expandedFeatureKey != null) {
+                controller.expandedFeatureKey = null
+                return true
+            }
             if (controller.searchQuery.isNotEmpty()) {
                 controller.searchQuery = ""
                 renderer.searchFocused = false
@@ -287,32 +353,50 @@ class ClickGuiScreen(
             return true
         }
 
-        // 5. Global ClickGUI search shortcuts & editing
-        if ((key == InputConstants.KEY_SLASH || (ctrlDown && key == InputConstants.KEY_F)) &&
-            !controller.modulesOverlayOpen && modalController.activeModal == null
-        ) {
+        // 5. Strict layer-gated ClickGUI search shortcuts & editing (ONLY in primary COLUMNS layer!)
+        val activeLayer = controller.activeInputLayer(modalController.activeModal != null)
+        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen) {
+            return super.keyPressed(event)
+        }
+
+        if (key == InputConstants.KEY_SLASH || (ctrlDown && key == InputConstants.KEY_F)) {
             renderer.searchFocused = true
+            selectAllArmed = false
             return true
         }
-        if (renderer.searchFocused || (!controller.modulesOverlayOpen && modalController.activeModal == null && controller.searchQuery.isNotEmpty())) {
+        if (renderer.searchFocused || controller.searchQuery.isNotEmpty()) {
             when (key) {
                 InputConstants.KEY_BACKSPACE -> {
-                    controller.searchQuery = if (ctrlDown) "" else controller.searchQuery.dropLast(1)
+                    controller.searchQuery = if (ctrlDown || selectAllArmed) "" else controller.searchQuery.dropLast(1)
+                    controller.mainScrollOffset = 0
+                    selectAllArmed = false
                     return true
                 }
                 InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> {
+                    selectAllArmed = false
                     controller.expandFirstSearchMatch()
                     renderer.searchFocused = false
                     return true
                 }
-                InputConstants.KEY_V -> {
-                    if (ctrlDown) {
-                        onReadClipboard()?.let { clip ->
-                            renderer.searchFocused = true
-                            controller.searchQuery += clip.filter { !it.isISOControl() }
-                        }
-                        return true
+                InputConstants.KEY_A -> if (ctrlDown) {
+                    selectAllArmed = true
+                    return true
+                }
+                InputConstants.KEY_C -> if (ctrlDown) {
+                    onWriteClipboard(controller.searchQuery)
+                    return true
+                }
+                InputConstants.KEY_V -> if (ctrlDown) {
+                    if (selectAllArmed) {
+                        controller.searchQuery = ""
+                        selectAllArmed = false
                     }
+                    onReadClipboard()?.let { clip ->
+                        renderer.searchFocused = true
+                        controller.searchQuery += clip.filter { !it.isISOControl() }
+                        controller.mainScrollOffset = 0
+                    }
+                    return true
                 }
             }
         }
@@ -325,22 +409,47 @@ class ClickGuiScreen(
         if (ch.isEmpty() || ch[0].isISOControl()) return super.charTyped(event)
 
         if (controller.capturingKeybind != null) return true
-        if (controller.colorPickerPopover?.hexFocused == true) {
-            return controller.appendColorPickerHexChar(ch)
+        controller.colorPickerPopover?.let { picker ->
+            if (picker.hexFocused) {
+                if (selectAllArmed) {
+                    picker.hexBuffer = ""
+                    selectAllArmed = false
+                }
+                return controller.appendColorPickerHexChar(ch)
+            }
+            // Swallow chars while color picker popover is open (never leak to hidden search!)
+            return true
         }
         if (controller.activeTextEdit != null) {
+            if (selectAllArmed) {
+                controller.activeTextEdit?.buffer = ""
+                selectAllArmed = false
+            }
             return controller.appendTextEditChar(ch)
         }
-        if (controller.modulesOverlayOpen && modulesController.searchFocused) {
-            modulesController.searchOrGitUrl += ch
+        if (controller.modulesOverlayOpen) {
+            if (modulesController.searchFocused) {
+                if (selectAllArmed) {
+                    modulesController.searchOrGitUrl = ""
+                    selectAllArmed = false
+                }
+                modulesController.searchOrGitUrl += ch
+                return true
+            }
             return true
         }
-        // Odin/Noamm style: typing while ClickGUI is open immediately focuses & updates Search
-        if (!controller.modulesOverlayOpen && modalController.activeModal == null) {
-            renderer.searchFocused = true
-            controller.searchQuery += ch
+        val activeLayer = controller.activeInputLayer(modalController.activeModal != null)
+        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen) {
             return true
         }
-        return super.charTyped(event)
+        // Instant type-to-search while browsing ClickGUI
+        if (selectAllArmed) {
+            controller.searchQuery = ""
+            selectAllArmed = false
+        }
+        renderer.searchFocused = true
+        controller.searchQuery += ch
+        controller.mainScrollOffset = 0
+        return true
     }
 }

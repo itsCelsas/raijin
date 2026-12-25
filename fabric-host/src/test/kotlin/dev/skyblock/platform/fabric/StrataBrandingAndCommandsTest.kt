@@ -116,7 +116,7 @@ class StrataBrandingAndCommandsTest {
         val modules = ModulesOverlayController(runtime, registry)
         val modals = SecurityModalController("26.3")
         val hud = HudEditorController(runtime)
-        val dev = DevOverlayController(runtime) { 49152 }
+        val dev = DevOverlayController(runtime) { 49152 }.also { it.visible = true }
 
         val clickRenderer = ClickGuiRenderer(gui, modules, modals, "26.3", {}, { _, _ -> })
 

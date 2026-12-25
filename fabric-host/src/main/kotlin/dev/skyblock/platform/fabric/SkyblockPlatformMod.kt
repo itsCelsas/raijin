@@ -139,7 +139,20 @@ object SkyblockPlatformMod : ClientModInitializer {
             richLocalChatSink = { text, hover, runCmd, copyText ->
                 versionAdapter.displayRichLocalChat(text, hover, runCmd, copyText)
             },
+            mainThreadExecutor = { task ->
+                val mc = Minecraft.getInstance()
+                if (mc.isSameThread) task() else mc.execute(task)
+            },
         )
+        runtime.hooks.onCustomImageDisposed = {
+            Minecraft.getInstance().execute { HubMapTextureCache.release() }
+        }
+        runtime.hooks.onVisualEnvironmentHooksChanged = {
+            mixinBridge.invalidateVisualEnvironmentCache()
+        }
+        runtime.onConfigOrProfileMutated = {
+            mixinBridge.invalidateVisualEnvironmentCache()
+        }
         runtime.skyblockDataHub.liveBlockLookup = { pos ->
             FabricSkyblockStateParser.lookupLiveBlock(Minecraft.getInstance(), pos)
         }
@@ -180,8 +193,15 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         // Register built-in Core module and load any local sandboxed JARs
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        if (!runtime.loadedFromExistingConfig) {
+            runtime.enableFeature("platform-core", "hud.stats_bar")
+        }
         loadDiscoveredModuleJars(dataRoot.resolve("modules"))
+
+        // Restore persisted Dev HUD overlay preference (off by default for normal players)
+        val savedDevHud = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
+        devOverlayController.visible = savedDevHud
+        clickGuiController.devOverlayVisible = savedDevHud
 
         // Start localhost hot-reload server
         hotReloadServer = HotReloadServer(runtime).also { it.start() }
@@ -189,29 +209,31 @@ object SkyblockPlatformMod : ClientModInitializer {
         // Wire Hypixel Mod API event listeners
         FabricSkyblockStateParser.registerHypixelModApiHandlers()
 
-        // Keybindings
+        // Keybindings (hotReloadKey unbound by default so bare R never conflicts with player binds)
         val keyCategory = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "platform"))
         openGuiKey = KeyMappingHelper.registerKeyMapping(
             KeyMapping("key.skyblock_platform.open_gui", InputConstants.KEY_RSHIFT, keyCategory)
         )
         hotReloadKey = KeyMappingHelper.registerKeyMapping(
-            KeyMapping("key.skyblock_platform.hot_reload", InputConstants.KEY_R, keyCategory)
+            KeyMapping("key.skyblock_platform.hot_reload", InputConstants.UNKNOWN.value, keyCategory)
         )
 
         // World change event
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register { _, _ ->
             previouslyDownKeybinds.clear()
+            mixinBridge.beginRenderFrame()
             runtime.emitWorldChange()
         }
 
-        // Client Tick: update thin parser snapshot, dispatch ticks, auto-sprint, check keybinds
+        // Client Tick: update thin parser snapshot, refresh cached visual env, dispatch ticks
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
             tickCounter++
+            mixinBridge.refreshVisualEnvironmentCache()
             val player = mc.player
             if (player != null) {
                 runtime.skyblockDataHub.updateSnapshot(versionAdapter.extractSkyblockSnapshot())
                 if (runtime.hooks.hasVisualEnvironmentHooks()) {
-                    val env = runtime.hooks.dispatchVisualEnvironment()
+                    val env = mixinBridge.dispatchVisualEnvironment()
                     if (env.autoSprint && mc.options.keyUp.isDown && !player.isShiftKeyDown && !player.horizontalCollision) {
                         player.isSprinting = true
                     }
@@ -221,6 +243,8 @@ object SkyblockPlatformMod : ClientModInitializer {
                     if (env.hubMapImageKey == null) {
                         HubMapTextureCache.release()
                     }
+                } else {
+                    HubMapTextureCache.release()
                 }
             }
             runtime.tick(tickCounter)
@@ -266,26 +290,32 @@ object SkyblockPlatformMod : ClientModInitializer {
             if (result is ChatInterceptResult.Rewrite) Component.literal(result.replacementText) else message
         }
 
-        // 2D HUD render bridge + live Dev Overlay + screenDimAlpha
+        // 2D HUD render bridge + opt-in Dev Overlay (auto-suppressed while Strata screens are open)
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "module_huds")) { graphics, deltaTracker ->
+            val mc = Minecraft.getInstance()
+            val activeScreen = mc.gui.screen()
+            val inStrataScreen = activeScreen is ClickGuiScreen || activeScreen is HudEditorScreen
             val tokens = runtime.currentTokens()
             val hudCtx = versionAdapter.createHudContext(graphics, tokens)
             if (runtime.hooks.hasVisualEnvironmentHooks()) {
-                val dimAlpha = runtime.hooks.dispatchVisualEnvironment().screenDimAlpha
+                val dimAlpha = mixinBridge.dispatchVisualEnvironment().screenDimAlpha
                 if (dimAlpha != null && dimAlpha > 0f) {
                     val alphaByte = (dimAlpha.coerceIn(0f, 1f) * 255f).toInt()
                     hudCtx.fillRect(0, 0, hudCtx.viewportWidth, hudCtx.viewportHeight, alphaByte shl 24)
                 }
             }
-            runtime.renderHudWidgets(hudCtx, previewMode = false)
+            if (!inStrataScreen) {
+                runtime.renderHudWidgets(hudCtx, previewMode = false)
+            }
             devOverlayController.visible = clickGuiController.devOverlayVisible
-            if (devOverlayController.visible) {
+            if (devOverlayController.visible && !inStrataScreen) {
                 devHudOverlay.render(graphics, deltaTracker)
             }
         }
 
         // 3D World render bridge (MC 26.3 SubmitNodeCollector + DrawableGizmoPrimitives)
         LevelRenderEvents.COLLECT_SUBMITS.register { context ->
+            mixinBridge.beginRenderFrame()
             val hasRenderers = runtime.hasWorldRenderers()
             val hasHighlights = runtime.hooks.hasBlockHighlightHooks()
             if (!hasRenderers && !hasHighlights) return@register
@@ -321,19 +351,43 @@ object SkyblockPlatformMod : ClientModInitializer {
                 literal = { name -> ClientCommands.literal(name) },
                 argument = { name, type -> ClientCommands.argument(name, type) },
                 actions = StrataCommandActions(
-                    openClickGui = { openClickGui() },
-                    openHudEditor = { openHudEditor() },
+                    openClickGui = {
+                        clickGuiController.modulesOverlayOpen = false
+                        clickGuiController.devConsoleOpen = false
+                        openClickGui()
+                    },
+                    openHudEditor = { openHudEditor(returnToClickGui = false) },
                     openModules = {
                         clickGuiController.devConsoleOpen = false
                         clickGuiController.modulesOverlayOpen = true
                         openClickGui()
                     },
                     toggleDevOverlay = {
-                        devOverlayController.visible = !devOverlayController.visible
-                        clickGuiController.devOverlayVisible = devOverlayController.visible
+                        val next = !clickGuiController.devOverlayVisible
+                        clickGuiController.devOverlayVisible = next
+                        devOverlayController.visible = next
+                        runtime.setUiPreference("dev.hudOverlayVisible", next.toString())
+                        runtime.saveConfig()
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Dev HUD monitor ${if (devOverlayController.visible) "enabled" else "hidden"}."
+                            "${StrataBrand.CHAT_PREFIX} Dev HUD monitor ${if (next) "enabled" else "hidden"}."
                         )
+                    },
+                    openDevConsole = {
+                        clickGuiController.modulesOverlayOpen = false
+                        clickGuiController.devConsoleOpen = true
+                        openClickGui()
+                    },
+                    resetLayout = {
+                        clickGuiController.resetLayout(960, 540)
+                        runtime.saveConfig()
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Reset ClickGUI layout.")
+                    },
+                    resetHud = {
+                        for (reg in runtime.registeredHudWidgets()) {
+                            runtime.resetHudAnchor(reg.widget.anchorKey)
+                        }
+                        runtime.saveConfig()
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Reset all HUD positions.")
                     },
                     reloadActiveDevModule = {
                         val ok = devOverlayController.reloadActiveDevModule()
@@ -343,11 +397,13 @@ object SkyblockPlatformMod : ClientModInitializer {
                     },
                     showHelp = {
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Commands: /strata [gui | hud | modules | dev | status | profile <name> | reload [moduleId] | save | help]"
+                            "${StrataBrand.CHAT_PREFIX} /strata [gui|hud|modules|dev [hud|console]|reset [layout|hud]|profile [list|use|create|delete]|reload|status|save]"
                         )
                     },
                     showStatus = {
                         val mods = runtime.loadedModules()
+                        val featureMods = mods.count { it.featuresById.isNotEmpty() }
+                        val libMods = mods.count { it.manifest.isLibraryModule && it.featuresById.isEmpty() }
                         val totalFeatures = mods.sumOf { it.featuresById.size }
                         val enabledFeatures = mods.sumOf { m ->
                             m.featuresById.keys.count { fid ->
@@ -359,9 +415,10 @@ object SkyblockPlatformMod : ClientModInitializer {
                                 runtime.featureState(m.manifest.id, fid) == dev.skyblock.platform.sdk.LifecycleState.CRASHED_PAUSED
                             }
                         }
-                        val port = hotReloadServer?.port?.toString() ?: "off"
+                        val libPart = if (libMods > 0) "+$libMods lib" else ""
+                        val crashPart = if (crashed > 0) " · $crashed crashed" else ""
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Profile '${runtime.activeProfileName}' · ${mods.size} modules · $enabledFeatures/$totalFeatures features on · $crashed crashed · hot-reload :$port"
+                            "${StrataBrand.CHAT_PREFIX} ${runtime.activeProfileName} · ${featureMods}${libPart} mods · $enabledFeatures/$totalFeatures on$crashPart"
                         )
                     },
                     saveConfig = {
@@ -370,10 +427,42 @@ object SkyblockPlatformMod : ClientModInitializer {
                             if (ok) "${StrataBrand.CHAT_PREFIX} Saved strata-config.json." else "${StrataBrand.CHAT_PREFIX} Failed to save config."
                         )
                     },
+                    listProfiles = {
+                        val list = runtime.availableProfiles().joinToString(", ") {
+                            if (it == runtime.activeProfileName) "*$it" else it
+                        }
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Profiles: $list")
+                    },
                     switchProfile = { name ->
-                        runtime.switchProfile(name)
-                        runtime.saveConfig()
-                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched active profile to '${runtime.activeProfileName}'.")
+                        val existing = runtime.availableProfiles()
+                        if (name !in existing) {
+                            versionAdapter.displayLocalChat(
+                                "${StrataBrand.CHAT_PREFIX} Profile '$name' not found. Use '/strata profile create $name' to create it."
+                            )
+                        } else {
+                            runtime.switchProfile(name)
+                            runtime.saveConfig()
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched profile to '${runtime.activeProfileName}'.")
+                        }
+                    },
+                    createProfile = { name ->
+                        val ok = runtime.createProfile(name, copyFromCurrent = true)
+                        if (ok) {
+                            runtime.switchProfile(name)
+                            runtime.saveConfig()
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Created & switched to profile '$name'.")
+                        } else {
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Profile '$name' already exists or is invalid.")
+                        }
+                    },
+                    deleteProfile = { name ->
+                        val ok = runtime.deleteProfile(name)
+                        if (ok) {
+                            runtime.saveConfig()
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Deleted profile '$name'. Active: '${runtime.activeProfileName}'.")
+                        } else {
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Cannot delete profile '$name'.")
+                        }
                     },
                     reloadModuleById = { moduleId ->
                         val ok = devOverlayController.reloadModule(moduleId)
@@ -388,6 +477,7 @@ object SkyblockPlatformMod : ClientModInitializer {
         }
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
+            dev.skyblock.platform.fabric.ui.UiSurfaceTextureAtlas.release()
             HubMapTextureCache.release()
             hotReloadServer?.stop()
             runtime.shutdown()
@@ -438,18 +528,27 @@ object SkyblockPlatformMod : ClientModInitializer {
                 controller = clickGuiController,
                 modulesController = modulesController,
                 modalController = securityModalController,
-                onOpenHudEditor = { openHudEditor() },
+                onOpenHudEditor = { openHudEditor(returnToClickGui = true) },
                 onInstallRelease = { release, featureId -> installApprovedRelease(release, featureId) },
             )
         )
     }
 
-    fun openHudEditor() {
+    fun openHudEditor(returnToClickGui: Boolean = false) {
         versionAdapter.openScreen(
             HudEditorScreen(
                 controller = hudEditorController,
-                onDone = { openClickGui() },
+                onDone = {
+                    if (returnToClickGui) {
+                        openClickGui()
+                    } else {
+                        versionAdapter.openScreen(null)
+                    }
+                },
                 onOpenSettingsFor = { modId, featId ->
+                    clickGuiController.searchQuery = ""
+                    clickGuiController.modulesOverlayOpen = false
+                    clickGuiController.devConsoleOpen = false
                     clickGuiController.expandedFeatureKey = modId to featId
                     openClickGui()
                 },
@@ -489,6 +588,7 @@ object SkyblockPlatformMod : ClientModInitializer {
     fun hasVanillaHudHooks(): Boolean = mixinBridge.hasVanillaHudHooks()
     fun hasVisualEnvironmentHooks(): Boolean = mixinBridge.hasVisualEnvironmentHooks()
     fun hasCustomImages(): Boolean = mixinBridge.hasCustomImages()
+    fun getCustomImageAsset(key: String) = mixinBridge.getCustomImageAsset(key)
     fun getCustomImageBytes(key: String): ByteArray? = mixinBridge.getCustomImageBytes(key)
     fun hasBlockChangeListeners(): Boolean = mixinBridge.hasBlockChangeListeners()
     fun hasMapDataListeners(): Boolean = mixinBridge.hasMapDataListeners()

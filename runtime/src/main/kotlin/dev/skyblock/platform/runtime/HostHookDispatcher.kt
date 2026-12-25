@@ -90,8 +90,13 @@ class HostHookDispatcher(
     private val containerPreRenderHooks = CopyOnWriteArrayList<BoundHook<ContainerScreenRenderHook>>()
     private val containerInputHooks = CopyOnWriteArrayList<BoundHook<ContainerInputHook>>()
 
-    private data class StoredImage(val moduleId: String, val bytes: ByteArray)
-    private val customImages = ConcurrentHashMap<String, StoredImage>()
+    data class CustomImageAsset(val moduleId: String, val key: String, val bytes: ByteArray, val contentHash: Int)
+    private val customImages = ConcurrentHashMap<Pair<String, String>, CustomImageAsset>()
+    private val customImageLock = Any()
+    @Volatile
+    var onCustomImageDisposed: ((String) -> Unit)? = null
+    @Volatile
+    var onVisualEnvironmentHooksChanged: (() -> Unit)? = null
 
     companion object {
         private val NO_OP_VANILLA_HUD_OVERRIDE = VanillaHudOverride()
@@ -126,7 +131,11 @@ class HostHookDispatcher(
     fun hasContainerPreRenderHooks(): Boolean = containerPreRenderHooks.isNotEmpty()
     fun hasContainerInputHooks(): Boolean = containerInputHooks.isNotEmpty()
     fun hasCustomImages(): Boolean = customImages.isNotEmpty()
-    fun getCustomImageBytes(key: String): ByteArray? = customImages[key]?.bytes
+    fun getCustomImageAsset(key: String): CustomImageAsset? {
+        val exact = customImages.values.firstOrNull { "${it.moduleId}:${it.key}" == key }
+        return exact ?: customImages.values.firstOrNull { it.key == key }
+    }
+    fun getCustomImageBytes(key: String): ByteArray? = getCustomImageAsset(key)?.bytes
 
     fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry {
         val thisKey = key
@@ -143,8 +152,15 @@ class HostHookDispatcher(
         override fun onSound(hook: SoundInterceptHook): ResourceHandle =
             register(soundHooks, key, tracker, "sound-hook", hook)
 
-        override fun onVisualEnvironment(hook: VisualEnvironmentHook): ResourceHandle =
-            register(visualEnvHooks, key, tracker, "visual-env-hook", hook)
+        override fun onVisualEnvironment(hook: VisualEnvironmentHook): ResourceHandle {
+            val entry = BoundHook(key, hook)
+            visualEnvHooks.add(entry)
+            onVisualEnvironmentHooksChanged?.invoke()
+            return tracker.track("visual-env-hook") {
+                visualEnvHooks.remove(entry)
+                onVisualEnvironmentHooksChanged?.invoke()
+            }
+        }
 
         override fun onPlayerInteract(hook: PlayerInteractHook): ResourceHandle =
             register(interactHooks, key, tracker, "player-interact-hook", hook)
@@ -211,17 +227,26 @@ class HostHookDispatcher(
                 )
             }
             val moduleId = thisKey.moduleId
-            val existing = customImages[cleanedKey]
-            val activeForModule = customImages.values.count { it.moduleId == moduleId }
-            if (existing == null && activeForModule >= MAX_CUSTOM_IMAGES_PER_MODULE) {
-                throw IllegalArgumentException(
-                    "Module '$moduleId' exceeded max active custom images ($MAX_CUSTOM_IMAGES_PER_MODULE)"
-                )
+            val compositeKey = moduleId to cleanedKey
+            val copied = bytes.copyOf()
+            val stored = CustomImageAsset(moduleId, cleanedKey, copied, copied.contentHashCode())
+            synchronized(customImageLock) {
+                val existing = customImages[compositeKey]
+                val activeForModule = customImages.keys.count { it.first == moduleId }
+                if (existing == null && activeForModule >= MAX_CUSTOM_IMAGES_PER_MODULE) {
+                    throw IllegalArgumentException(
+                        "Module '$moduleId' exceeded max active custom images ($MAX_CUSTOM_IMAGES_PER_MODULE)"
+                    )
+                }
+                customImages[compositeKey] = stored
             }
-            val stored = StoredImage(moduleId, bytes.copyOf())
-            customImages[cleanedKey] = stored
             return tracker.track("custom-image:$cleanedKey") {
-                customImages.remove(cleanedKey, stored)
+                val removed = synchronized(customImageLock) {
+                    customImages.remove(compositeKey, stored)
+                }
+                if (removed) {
+                    onCustomImageDisposed?.invoke(cleanedKey)
+                }
             }
         }
         }
@@ -452,12 +477,18 @@ class HostHookDispatcher(
     }
 
     fun dispatchContainerTooltip(item: SkyblockItem, existingLines: List<String>): List<String> {
+        if (tooltipHooks.isEmpty()) return emptyList()
+        val combined = ArrayList<String>(existingLines.size + 4)
+        combined.addAll(existingLines)
         val appended = mutableListOf<String>()
         for (entry in tooltipHooks) {
             val extra = boundary.execute(entry.key, "container-tooltip") {
-                entry.hook.appendTooltipLines(item, existingLines + appended)
+                entry.hook.appendTooltipLines(item, combined)
             }
-            if (extra != null) appended.addAll(extra)
+            if (extra != null && extra.isNotEmpty()) {
+                appended.addAll(extra)
+                combined.addAll(extra)
+            }
         }
         return appended
     }

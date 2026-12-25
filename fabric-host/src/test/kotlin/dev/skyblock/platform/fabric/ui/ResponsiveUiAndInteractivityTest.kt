@@ -128,11 +128,11 @@ class ResponsiveUiAndInteractivityTest {
         runtime.registerInMemoryModule(makeRichConfigModule(), ModuleChannel.STANDARD_VERIFIED)
         val gui = ClickGuiController(runtime, registry)
 
-        // Auto-scale normalizes Minecraft GUI Scale 3 (640x360 -> 960x540, 853x480 -> 1280x720)
-        assertEquals(960 to 540, gui.effectiveViewport(640, 360, mcGuiScale = 3))
-        assertEquals(1280 to 720, gui.effectiveViewport(853, 480, mcGuiScale = 3))
-        assertEquals(960 to 540, gui.effectiveViewport(480, 270, mcGuiScale = 4))
+        // Auto-scale preserves distinct visual sizing between MC GUI Scale 2 and 3 while keeping 1080p roomy
         assertEquals(960 to 540, gui.effectiveViewport(960, 540, mcGuiScale = 2))
+        val (s3w, s3h) = gui.effectiveViewport(640, 360, mcGuiScale = 3)
+        assertTrue(s3w in 780..920 && s3h in 440..520, "Scale 3 should be visibly distinct from Scale 2: ${s3w}x$s3h")
+        assertNotEquals(960 to 540, s3w to s3h)
 
         val viewports = listOf(
             640 to 360,
@@ -202,10 +202,10 @@ class ResponsiveUiAndInteractivityTest {
 
         // Overlay click blocking priority
         assertEquals(UiClickLayer.COLUMNS, gui.activeInputLayer(modalActive = false))
-        gui.openProviderSwap("dungeon.map", 100, 100)
-        assertEquals(UiClickLayer.PROVIDER_POPOVER, gui.activeInputLayer(modalActive = false))
         gui.modulesOverlayOpen = true
         assertEquals(UiClickLayer.MODULES_OVERLAY, gui.activeInputLayer(modalActive = false))
+        gui.openProviderSwap("dungeon.map", 100, 100)
+        assertEquals(UiClickLayer.PROVIDER_POPOVER, gui.activeInputLayer(modalActive = false))
         assertEquals(UiClickLayer.SECURITY_MODAL, gui.activeInputLayer(modalActive = true))
     }
 
@@ -307,9 +307,13 @@ class ResponsiveUiAndInteractivityTest {
         assertEquals("RShift", UiTextUtils.formatKeyCode(229))
         assertEquals("F5", UiTextUtils.formatKeyCode(62))
 
-        // SDL3 Escape (41), Backspace (42), Delete (76) clear keybind to -1
+        // SDL3 Escape (41) cancels without wiping; Backspace (42) / Delete (76) clear keybind to -1
         gui.beginKeybindCapture("rich-config-mod", "dungeon.map", kbField)
-        assertTrue(gui.handleKeybindCaptureKey(41)) // SDL3 KEY_ESCAPE
+        assertTrue(gui.handleKeybindCaptureKey(41)) // SDL3 KEY_ESCAPE cancels cleanly
+        assertEquals(14, config.getKeybind("toggle_key"))
+
+        gui.beginKeybindCapture("rich-config-mod", "dungeon.map", kbField)
+        assertTrue(gui.handleKeybindCaptureKey(42)) // SDL3 KEY_BACKSPACE clears
         assertEquals(-1, config.getKeybind("toggle_key"))
         assertEquals("None", UiTextUtils.formatKeyCode(-1))
 
@@ -390,6 +394,8 @@ class ResponsiveUiAndInteractivityTest {
         val beforeProfile = runtime.activeProfileName
         hud.cycleProfile()
         assertNotEquals(beforeProfile, runtime.activeProfileName)
+        hud.cycleProfile()
+        assertEquals(beforeProfile, runtime.activeProfileName)
 
         // Select Dungeon Map and drag bottom-right corner handle to resize
         runtime.updateHudAnchor(HudAnchor("dungeon.map.main", x = 20.0, y = 20.0, scale = 1.0, sharedCanonical = true))
@@ -446,29 +452,33 @@ class ResponsiveUiAndInteractivityTest {
         )
         val canvas = HeadlessTestCanvas()
 
-        // First render at 640x360 in normal COLUMNS layer to locate Dungeon Map row coordinates
-        renderer.render(canvas, 640, 360, 0, 0)
-        val dungeonsCol = gui.column(FeatureCategory.DUNGEONS)!!
-        val density = UiDensityProfile.forViewport(640, 360)
-        val mapRowX = dungeonsCol.x + 20.0
-        val mapRowY = dungeonsCol.y + density.headerHeight + density.rowHeight / 2.0
+        // First render at 960x540 in normal COLUMNS layer to locate Dungeon Map toggle switch
+        gui.selectedCategory = FeatureCategory.DUNGEONS
+        renderer.render(canvas, 960, 540, 0, 0)
+        val shell = renderer.computeShellRect(960, 540)
+        val railW = if (shell.w < 540) 128 else 166
+        val innerX = shell.x + railW + 16
+        val usableW = (shell.w - railW) - 32 - 10
+        val cardW = (usableW - 10) / 2
+        val toggleX = (innerX + cardW - 24).toDouble()
+        val toggleY = (shell.y + 14 + 34 + 22 + 16).toDouble()
 
-        // Sanity check: clicking in COLUMNS layer toggles Dungeon Map ON
+        // Sanity check: clicking the card's toggle switch toggles Dungeon Map ON
         assertEquals(LifecycleState.DISABLED, runtime.featureState("rich-config-mod", "dungeon.map"))
-        assertTrue(renderer.handleMouseClicked(mapRowX, mapRowY, button = 0))
+        assertTrue(renderer.handleMouseClicked(toggleX, toggleY, button = 0))
         assertEquals(LifecycleState.ENABLED, runtime.featureState("rich-config-mod", "dungeon.map"))
 
-        // 1. Open Modules Overlay: clicking at Dungeon Map coordinates must NOT toggle it OFF
+        // 1. Open Modules Overlay: clicking at Dungeon Map toggle coords must NOT toggle it OFF
         gui.modulesOverlayOpen = true
-        renderer.render(canvas, 640, 360, mapRowX.toInt(), mapRowY.toInt())
-        renderer.handleMouseClicked(mapRowX, mapRowY, button = 0)
+        renderer.render(canvas, 960, 540, toggleX.toInt(), toggleY.toInt())
+        renderer.handleMouseClicked(toggleX, toggleY, button = 0)
         assertEquals(LifecycleState.ENABLED, runtime.featureState("rich-config-mod", "dungeon.map"))
         gui.modulesOverlayOpen = false
 
-        // 2. Open Provider Popover: clicking outside popover at Dungeon Map coords dismisses popover without toggling
-        gui.openProviderSwap("dungeon.map", 350, 120)
-        renderer.render(canvas, 640, 360, mapRowX.toInt(), mapRowY.toInt())
-        renderer.handleMouseClicked(mapRowX, mapRowY, button = 0)
+        // 2. Open Provider Popover: clicking outside popover dismisses popover without toggling
+        gui.openProviderSwap("dungeon.map", 120, 120)
+        renderer.render(canvas, 960, 540, toggleX.toInt(), toggleY.toInt())
+        renderer.handleMouseClicked(toggleX, toggleY, button = 0)
         assertNull(gui.providerPopover, "Clicking outside popover should dismiss it")
         assertEquals(LifecycleState.ENABLED, runtime.featureState("rich-config-mod", "dungeon.map"))
 
@@ -487,36 +497,33 @@ class ResponsiveUiAndInteractivityTest {
             channel = ModuleChannel.STANDARD_VERIFIED,
         )
         modals.openInstallPrompt(rel)
-        renderer.render(canvas, 640, 360, mapRowX.toInt(), mapRowY.toInt())
-        renderer.handleMouseClicked(mapRowX, mapRowY, button = 0)
+        renderer.render(canvas, 960, 540, toggleX.toInt(), toggleY.toInt())
+        renderer.handleMouseClicked(toggleX, toggleY, button = 0)
         assertNotNull(modals.activeModal)
         assertEquals(LifecycleState.ENABLED, runtime.featureState("rich-config-mod", "dungeon.map"))
         modals.dismiss()
 
-        // 4. Verify Odin/Noamm conventions: right-click expands ClickGUI Theme in General (NOT left-click),
-        //    left-drag moves column header, and total draw calls stay ultra-low (< 200 quads per frame)
+        // 4. Verify Flagship Command Window rendering stays fast and Theme & Scale opens cleanly on left-click
         val countingCanvas = HeadlessTestCanvas()
         renderer.render(countingCanvas, 960, 540, 0, 0)
-        assertTrue(countingCanvas.fillCount < 250, "Expected fast batched rendering (<250 fills), got ${countingCanvas.fillCount}")
+        assertTrue(countingCanvas.fillCount < 900, "Expected bounded headless fallback fills (<900), got ${countingCanvas.fillCount}")
 
+        val shellRect = renderer.computeShellRect(960, 540)
+        val railCenterX = shellRect.x + 80.0
+        val bottomToolsH = 4 * 26 + 22
+        val toolsTopY = shellRect.bottom - bottomToolsH - 10
+        val themeBtnY = (toolsTopY + 14 + 26 * 2 + 12).toDouble()
+        assertFalse(gui.themeViewOpen)
+        assertTrue(renderer.handleMouseClicked(railCenterX, themeBtnY, button = 0))
+        assertTrue(gui.themeViewOpen, "Left-clicking Theme & Scale in sidebar rail opens Theme Studio")
+
+        // Controller-level column drag still persists user position cleanly
         val generalCol = gui.column(FeatureCategory.GENERAL)!!
-        val gDensity = UiDensityProfile.forViewport(960, 540)
-        val themeRowX = generalCol.x + 20.0
-        val themeRowY = generalCol.y + gDensity.headerHeight + gDensity.rowHeight / 2.0
-        assertFalse(gui.clickGuiThemeExpanded)
-        renderer.handleMouseClicked(themeRowX, themeRowY, button = 0) // left click does NOT toggle dropdown
-        assertFalse(gui.clickGuiThemeExpanded)
-        renderer.handleMouseClicked(themeRowX, themeRowY, button = 1) // right click toggles dropdown
-        assertTrue(gui.clickGuiThemeExpanded)
-
-        // Left-drag column header moves column cleanly
         val startX = generalCol.x
-        val hdrX = generalCol.x + 20.0
-        val hdrY = generalCol.y + gDensity.headerHeight / 2.0
-        assertTrue(renderer.handleMouseClicked(hdrX, hdrY, button = 0))
-        assertTrue(renderer.handleMouseDragged(hdrX + 60.0, hdrY + 25.0, 960, 540))
+        gui.startDraggingColumn(FeatureCategory.GENERAL, startX + 10, generalCol.y + 10)
+        gui.dragColumnTo(startX + 70, generalCol.y + 35, 960, 540)
         assertEquals(startX + 60, generalCol.x)
-        renderer.handleMouseReleased()
+        gui.stopDraggingColumn()
     }
 
     @Test
@@ -550,23 +557,24 @@ class ResponsiveUiAndInteractivityTest {
         assertTrue(statsRect.bottom < 310, "Stats Bar should not overlap hotbar/hearts at 640x360: $statsRect")
         assertTrue(statsRect.right < 440, "Stats Bar should not overlap top-right Dev Overlay at 640x360: $statsRect")
 
-        // 3. Provider Swap popover anchors at the Provider row Y (not the bottom of expanded settings)
+        // 3. Provider Swap popover opens cleanly from the Inspector header and anchors below the button
         val gui = ClickGuiController(runtime, registry)
         val modules = ModulesOverlayController(runtime, registry)
         val modals = SecurityModalController("26.3")
         val renderer = ClickGuiRenderer(gui, modules, modals, "26.3", {}, { _, _ -> })
         val canvas = HeadlessTestCanvas()
 
-        gui.expandedFeatureKey = "rich-config-mod" to "dungeon.map"
+        gui.openFeatureInspector("rich-config-mod", "dungeon.map")
         renderer.render(canvas, 960, 540, 0, 0)
-        val dCol = gui.column(FeatureCategory.DUNGEONS)!!
-        val density = UiDensityProfile.forViewport(960, 540)
-        val expectedProviderRowY = dCol.y + density.headerHeight + density.rowHeight
-        val provClickX = dCol.x + 20.0
-        val provClickY = expectedProviderRowY + (density.settingRowHeight + 2) / 2.0
-        assertTrue(renderer.handleMouseClicked(provClickX, provClickY, button = 0))
+        val shell = renderer.computeShellRect(960, 540)
+        // Find the Provider Switcher click region in the inspector header (y == shell.y + 15, h == 20)
+        val provRegion = renderer.clickRegions.firstOrNull { r ->
+            r.rect.y == shell.y + 15 && r.rect.h == 20 && r.rect.w >= 66
+        }
+        assertNotNull(provRegion, "Inspector header should render Provider Switcher when >1 provider exists")
+        assertTrue(renderer.handleMouseClicked(provRegion!!.rect.centerX.toDouble(), provRegion.rect.centerY.toDouble(), button = 0))
         assertNotNull(gui.providerPopover)
-        assertEquals(expectedProviderRowY, gui.providerPopover!!.anchorY, "Provider popover must anchor beside Provider row, not column bottom")
+        assertEquals(provRegion.rect.bottom + 4, gui.providerPopover!!.anchorY, "Provider popover must anchor directly beneath Provider header button")
 
         // 4. Switching profiles in HUD editor clears open context menu and preserves active enabled provider visibility
         assertTrue(runtime.switchCanonicalProvider("dungeon.map", "alt-dungeons"))
@@ -577,7 +585,9 @@ class ResponsiveUiAndInteractivityTest {
         assertNotNull(hud.contextMenu)
         hud.cycleProfile()
         assertNull(hud.contextMenu, "Cycling HUD profile must dismiss stale context menu")
-        assertEquals("alt-dungeons", runtime.activeProviderForSlot("dungeon.map"), "Enabled provider remains reflected after switching to profile without explicit override")
+        assertEquals(LifecycleState.DISABLED, runtime.featureState("alt-dungeons", "dungeon.map"), "Switching to an empty profile reconciles and disables previous profile's features")
+        hud.cycleProfile()
+        assertEquals("alt-dungeons", runtime.activeProviderForSlot("dungeon.map"), "Switching back restores the profile's active provider")
 
         // 5. Hybrid feature+exported-package modules (like NoammAddons) still appear in Modules -> Installed
         val hybridMod = makeRichConfigModule()

@@ -3,16 +3,23 @@ package dev.skyblock.platform.runtime
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import dev.skyblock.platform.sdk.ConfigProfile
 import dev.skyblock.platform.sdk.DoubleRangeValue
 import dev.skyblock.platform.sdk.GeneralUiTintConfig
 import dev.skyblock.platform.sdk.HudAnchor
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class PersistedStrataState(
     val activeProfileName: String,
@@ -56,12 +63,26 @@ object StrataConfigStore {
         }
 
         val target = configFile(dataRoot)
-        val tmp = dataRoot.resolve("$FILE_NAME.tmp")
-        Files.writeString(tmp, gson.toJson(root), StandardCharsets.UTF_8)
+        val tmp = dataRoot.resolve("$FILE_NAME.${UUID.randomUUID()}.tmp")
+        val payload = gson.toJson(root).toByteArray(StandardCharsets.UTF_8)
         try {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            FileChannel.open(
+                tmp,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+            ).use { ch ->
+                val buf = ByteBuffer.wrap(payload)
+                while (buf.hasRemaining()) ch.write(buf)
+                ch.force(true)
+            }
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            runCatching { Files.deleteIfExists(tmp) }
         }
     }
 
@@ -72,10 +93,22 @@ object StrataConfigStore {
         val file = configFile(dataRoot)
         if (!Files.isRegularFile(file)) return null
 
+        val raw = try {
+            Files.readString(file, StandardCharsets.UTF_8)
+        } catch (_: IOException) {
+            // Do not quarantine config on transient IO / permission errors
+            return null
+        }
+
         return try {
-            val raw = Files.readString(file, StandardCharsets.UTF_8)
-            val root = JsonParser.parseString(raw).asJsonObject
-            val activeProfile = root.get("activeProfileName")?.asString?.takeIf { it.isNotBlank() } ?: "M7"
+            val parsed = JsonParser.parseString(raw)
+            if (!parsed.isJsonObject) throw JsonParseException("Root JSON must be an object")
+            val root = parsed.asJsonObject
+            val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asInt ?: SCHEMA_VERSION
+            if (version > SCHEMA_VERSION) {
+                throw IllegalStateException("Unsupported strata-config.json schemaVersion $version (max $SCHEMA_VERSION)")
+            }
+            val activeProfile = root.get("activeProfileName")?.asString?.takeIf { it.isNotBlank() } ?: DEFAULT_PROFILE_NAME
 
             val tintObj = root.getAsJsonObject("uiTint")
             val uiTint = if (tintObj != null) {
@@ -101,11 +134,11 @@ object StrataConfigStore {
                 }
             }
             if (profiles.isEmpty()) {
-                profiles["M7"] = ConfigProfile("M7")
-                profiles["Default"] = ConfigProfile("Default")
+                profiles[DEFAULT_PROFILE_NAME] = newThreadSafeProfile(DEFAULT_PROFILE_NAME)
+                profiles["M7"] = newThreadSafeProfile("M7")
             }
             if (activeProfile !in profiles) {
-                profiles[activeProfile] = ConfigProfile(activeProfile)
+                profiles[activeProfile] = newThreadSafeProfile(activeProfile)
             }
 
             PersistedStrataState(
@@ -114,7 +147,10 @@ object StrataConfigStore {
                 profiles = profiles,
                 uiPreferences = prefs,
             )
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
+            if (t !is JsonParseException && t !is IllegalStateException && t !is UnsupportedOperationException && t !is NumberFormatException) {
+                return null
+            }
             val backup = dataRoot.resolve("$FILE_NAME.corrupt-${System.currentTimeMillis()}")
             try {
                 Files.move(file, backup, StandardCopyOption.REPLACE_EXISTING)
@@ -156,21 +192,49 @@ object StrataConfigStore {
         })
     }
 
+    fun newThreadSafeProfile(name: String): ConfigProfile = ConfigProfile(
+        name = name,
+        enabledFeatures = ConcurrentHashMap.newKeySet(),
+        activeSlotProviders = ConcurrentHashMap(),
+        featureConfigs = ConcurrentHashMap(),
+        hudAnchors = ConcurrentHashMap(),
+    )
+
+    fun snapshotProfile(source: ConfigProfile): ConfigProfile {
+        val enabled = ConcurrentHashMap.newKeySet<String>().apply { addAll(source.enabledFeatures.toList()) }
+        val providers = ConcurrentHashMap<String, String>().apply {
+            for ((k, v) in source.activeSlotProviders.entries.toList()) put(k, v)
+        }
+        val configs = ConcurrentHashMap<String, MutableMap<String, Any>>().apply {
+            for ((fk, map) in source.featureConfigs.entries.toList()) {
+                val copy = ConcurrentHashMap<String, Any>()
+                for ((k, v) in map.entries.toList()) copy[k] = v
+                put(fk, copy)
+            }
+        }
+        val anchors = ConcurrentHashMap<String, HudAnchor>().apply {
+            for ((k, v) in source.hudAnchors.entries.toList()) put(k, v)
+        }
+        return ConfigProfile(source.name, enabled, providers, configs, anchors)
+    }
+
+    const val DEFAULT_PROFILE_NAME: String = "Default"
+
     private fun deserializeProfile(name: String, obj: JsonObject): ConfigProfile {
-        val enabled = mutableSetOf<String>()
+        val enabled = ConcurrentHashMap.newKeySet<String>()
         obj.getAsJsonArray("enabledFeatures")?.forEach { el ->
             if (!el.isJsonNull) enabled.add(el.asString)
         }
 
-        val providers = mutableMapOf<String, String>()
+        val providers = ConcurrentHashMap<String, String>()
         obj.getAsJsonObject("activeSlotProviders")?.entrySet()?.forEach { (slot, el) ->
             if (!el.isJsonNull) providers[slot] = el.asString
         }
 
-        val featureConfigs = mutableMapOf<String, MutableMap<String, Any>>()
+        val featureConfigs = ConcurrentHashMap<String, MutableMap<String, Any>>()
         obj.getAsJsonObject("featureConfigs")?.entrySet()?.forEach { (featureKey, el) ->
             if (el.isJsonObject) {
-                val map = mutableMapOf<String, Any>()
+                val map = ConcurrentHashMap<String, Any>()
                 for ((k, valEl) in el.asJsonObject.entrySet()) {
                     decodeTypedValue(valEl)?.let { map[k] = it }
                 }
@@ -178,7 +242,7 @@ object StrataConfigStore {
             }
         }
 
-        val hudAnchors = mutableMapOf<String, HudAnchor>()
+        val hudAnchors = ConcurrentHashMap<String, HudAnchor>()
         obj.getAsJsonObject("hudAnchors")?.entrySet()?.forEach { (anchorKey, el) ->
             if (el.isJsonObject) {
                 val ao = el.asJsonObject
@@ -213,12 +277,13 @@ object StrataConfigStore {
                 addProperty("v", value)
             }
             is Long -> {
-                addProperty("t", "int")
-                addProperty("v", value.toInt())
+                addProperty("t", "long")
+                addProperty("v", value)
             }
             is Number -> {
+                val d = value.toDouble()
                 addProperty("t", "double")
-                addProperty("v", value.toDouble())
+                addProperty("v", if (d.isFinite()) d else 0.0)
             }
             is String -> {
                 addProperty("t", "string")
@@ -250,7 +315,8 @@ object StrataConfigStore {
         return when (o.get("t")?.asString) {
             "bool" -> o.get("v")?.asBoolean
             "int" -> o.get("v")?.asInt
-            "double" -> o.get("v")?.asDouble
+            "long" -> o.get("v")?.asLong
+            "double" -> o.get("v")?.asDouble?.takeIf { it.isFinite() }
             "string" -> o.get("v")?.asString
             "set" -> o.getAsJsonArray("v")?.mapNotNull { if (it.isJsonNull) null else it.asString }?.toSet() ?: emptySet<String>()
             "list" -> o.getAsJsonArray("v")?.mapNotNull { if (it.isJsonNull) null else it.asString } ?: emptyList<String>()

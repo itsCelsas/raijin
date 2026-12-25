@@ -201,8 +201,8 @@ class CoreResilienceAndPersistenceTest {
         assertFalse(rt2.currentConfig().tintModuleHuds)
         assertEquals("0.85", rt2.getUiPreference("clickgui.scale"))
 
-        // Switch back to M7 where the feature was enabled and configured
-        rt2.switchProfile("M7")
+        // Switch back to Default where the feature was enabled and configured
+        rt2.switchProfile("Default")
         rt2.registerInMemoryModule(testModule(), ModuleChannel.STANDARD_VERIFIED)
         assertEquals(LifecycleState.ENABLED, rt2.featureState("persist-mod", "persist.demo"))
 
@@ -232,7 +232,7 @@ class CoreResilienceAndPersistenceTest {
         Files.writeString(dataRoot.resolve("strata-config.json"), "{ invalid json !!!")
 
         val rt = PlatformRuntime(dataRoot)
-        assertEquals("M7", rt.activeProfileName)
+        assertEquals("Default", rt.activeProfileName)
         assertTrue(
             Files.list(dataRoot).use { s -> s.anyMatch { it.fileName.toString().startsWith("strata-config.json.corrupt") } },
             "Corrupt config should be backed up before reset",

@@ -65,11 +65,12 @@ object ColorMath {
         String.format("#%06X", argb and 0x00FFFFFF)
     }
 
-    fun parseHex(raw: String, allowAlpha: Boolean, fallbackAlpha: Int = 255): Int? {
+    fun parseHex(raw: String, allowAlpha: Boolean, fallbackAlpha: Int = 255, allowShorthand: Boolean = true): Int? {
         val clean = raw.trim().removePrefix("#").uppercase()
         if (clean.isEmpty() || !clean.all { it in '0'..'9' || it in 'A'..'F' }) return null
         return when (clean.length) {
             3 -> {
+                if (!allowShorthand) return null
                 val r = clean[0].digitToInt(16) * 17
                 val g = clean[1].digitToInt(16) * 17
                 val b = clean[2].digitToInt(16) * 17
@@ -129,6 +130,8 @@ class ColorPickerPopoverState(
     var hexBuffer: String,
     var hexFocused: Boolean = false,
     var activeChannel: ColorPickerDragChannel? = null,
+    var copiedUntilMs: Long = 0L,
+    var anchorFlipLeftX: Int? = null,
 ) {
     fun currentArgb(): Int = ColorMath.hsvaToArgb(hue, saturation, value, if (allowAlpha) alpha else 255)
 
@@ -173,7 +176,8 @@ class ColorPickerPopoverState(
         if (remaining > 0) {
             hexBuffer += clean.take(remaining)
         }
-        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha)?.also { parsed ->
+        // Only apply 6/8-digit hex live while typing; 3-digit shorthand commits on Enter/blur so backspacing never flashes!
+        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha, allowShorthand = false)?.also { parsed ->
             val h = ColorMath.argbToHsva(parsed)
             if (h.saturation > 0.001f) hue = h.hue
             saturation = h.saturation
@@ -186,7 +190,7 @@ class ColorPickerPopoverState(
         if (hexBuffer.isNotEmpty()) {
             hexBuffer = hexBuffer.dropLast(1)
         }
-        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha)?.also { parsed ->
+        return ColorMath.parseHex(hexBuffer, allowAlpha, alpha, allowShorthand = false)?.also { parsed ->
             val h = ColorMath.argbToHsva(parsed)
             if (h.saturation > 0.001f) hue = h.hue
             saturation = h.saturation
@@ -195,27 +199,49 @@ class ColorPickerPopoverState(
         }
     }
 
+    fun commitOrSyncHex(): Int? {
+        hexFocused = false
+        val parsed = ColorMath.parseHex(hexBuffer, allowAlpha, alpha, allowShorthand = true)
+        if (parsed != null) {
+            setFromArgb(parsed)
+            return currentArgb()
+        }
+        hexBuffer = ColorMath.formatHex(currentArgb(), allowAlpha)
+        return null
+    }
+
+    fun tryPasteHex(clip: String): Int? {
+        val parsed = ColorMath.parseHex(clip, allowAlpha, alpha, allowShorthand = true) ?: return null
+        setFromArgb(parsed)
+        return currentArgb()
+    }
+
     fun computeLayout(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): ColorPickerLayout {
-        val w = 176
-        val pad = 8
-        val headerH = 20
-        val svH = 84
-        val hueH = 10
-        val alphaH = if (allowAlpha) 10 else 0
-        val alphaGap = if (allowAlpha) 6 else 0
-        val hexRowH = 18
-        val swatchRowH = 14
-        val h = headerH + 6 + svH + 7 + hueH + alphaGap + alphaH + 7 + hexRowH + 6 + swatchRowH + pad
+        val w = 204
+        val pad = 10
+        val headerH = 22
+        val svH = 100
+        val hueH = 12
+        val alphaH = if (allowAlpha) 12 else 0
+        val alphaGap = if (allowAlpha) 7 else 0
+        val hexRowH = 22
+        val swatchRowH = 16
+        val h = headerH + 8 + svH + 8 + hueH + alphaGap + alphaH + 8 + hexRowH + 8 + swatchRowH + pad
 
         val maxX = (viewportWidth - w - 8).coerceAtLeast(8)
-        val maxY = (dockTopY - h - 6).coerceAtLeast(8)
-        val x = anchorX.coerceIn(8, maxX)
+        val maxY = (dockTopY - h - 8).coerceAtLeast(8)
+        val preferredX = if (anchorX + w > viewportWidth - 8 && anchorFlipLeftX != null) {
+            anchorFlipLeftX!! - w - 8
+        } else {
+            anchorX
+        }
+        val x = preferredX.coerceIn(8, maxX)
         val y = anchorY.coerceIn(8, maxY)
         val popRect = UiRect(x, y, w, h)
 
         val innerX = x + pad
         val innerW = w - pad * 2
-        val svY = y + headerH + 6
+        val svY = y + headerH + 8
         val svRect = UiRect(innerX, svY, innerW, svH)
 
         val hueY = svRect.bottom + 7

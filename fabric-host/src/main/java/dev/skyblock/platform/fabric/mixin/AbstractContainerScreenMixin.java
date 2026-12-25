@@ -1,5 +1,6 @@
 package dev.skyblock.platform.fabric.mixin;
 
+import dev.skyblock.platform.fabric.ContainerInputDispatchBridge;
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
 import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser;
 import dev.skyblock.platform.sdk.ClickAction;
@@ -37,6 +38,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -44,7 +46,7 @@ import java.util.List;
  * pre/post-item slot overlays, custom container pre-render, legit input forwarding, and click validation.
  */
 @Mixin(AbstractContainerScreen.class)
-public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMenu> extends Screen {
+public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMenu> extends Screen implements ContainerInputDispatchBridge {
 
     @Shadow
     @Final
@@ -103,18 +105,19 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
         SkyblockPlatformMod.INSTANCE.dispatchContainerClose(this.title.getString());
     }
 
-    @Inject(method = "getTooltipFromContainerItem", at = @At("RETURN"))
+    @Inject(method = "getTooltipFromContainerItem", at = @At("RETURN"), cancellable = true)
     private void skyblockPlatform$transformTooltip(ItemStack stack, CallbackInfoReturnable<List<Component>> cir) {
         if (stack == null || stack.isEmpty()) return;
         boolean hasRewrite = SkyblockPlatformMod.INSTANCE.hasContainerTooltipRewriteHooks();
         boolean hasAppend = SkyblockPlatformMod.INSTANCE.hasContainerTooltipAppendHooks();
         if (!hasRewrite && !hasAppend) return;
-        List<Component> list = cir.getReturnValue();
-        if (list == null) return;
+        List<Component> origList = cir.getReturnValue();
+        if (origList == null) return;
 
         SkyblockItem sbItem = FabricSkyblockStateParser.INSTANCE.parseItem(stack);
-        List<String> existing = list.stream().map(Component::getString).toList();
+        List<String> existing = origList.stream().map(Component::getString).toList();
         List<String> current = existing;
+        List<Component> working = null;
 
         if (hasRewrite) {
             Integer slotIdx = this.hoveredSlot != null ? this.hoveredSlot.index : null;
@@ -125,9 +128,15 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
                 existing
             );
             if (!rewritten.equals(existing)) {
-                list.clear();
-                for (String line : rewritten) {
-                    list.add(Component.literal(line));
+                working = new ArrayList<>(rewritten.size());
+                // Preserve rich Component styles for unchanged lines by index
+                for (int i = 0; i < rewritten.size(); i++) {
+                    String newLine = rewritten.get(i);
+                    if (i < origList.size() && newLine.equals(existing.get(i))) {
+                        working.add(origList.get(i));
+                    } else {
+                        working.add(Component.literal(newLine));
+                    }
                 }
                 current = rewritten;
             }
@@ -135,9 +144,18 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
 
         if (hasAppend) {
             List<String> extra = SkyblockPlatformMod.INSTANCE.dispatchContainerTooltip(sbItem, current);
-            for (String line : extra) {
-                list.add(Component.literal(line));
+            if (!extra.isEmpty()) {
+                if (working == null) {
+                    working = new ArrayList<>(origList);
+                }
+                for (String line : extra) {
+                    working.add(Component.literal(line));
+                }
             }
+        }
+
+        if (working != null) {
+            cir.setReturnValue(working);
         }
     }
 
@@ -288,27 +306,8 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
     }
 
     @Override
-    public boolean charTyped(CharacterEvent event) {
-        if (SkyblockPlatformMod.INSTANCE.hasContainerInputHooks() || SkyblockPlatformMod.INSTANCE.hasGuiInputHooks()) {
-            Minecraft mc = Minecraft.getInstance();
-            String chars = event.codepointAsString();
-            Character ch = chars.isEmpty() ? null : chars.charAt(0);
-            GuiKeyScrollEvent sdkEvent = new GuiKeyScrollEvent(
-                this.title.getString(),
-                null,
-                0.0,
-                ch,
-                null,
-                0.0,
-                0.0,
-                mc.hasControlDown(),
-                false
-            );
-            if (skyblockPlatform$handleInputHooks(sdkEvent)) {
-                return true;
-            }
-        }
-        return super.charTyped(event);
+    public boolean skyblockPlatform$dispatchContainerInput(GuiKeyScrollEvent sdkEvent) {
+        return skyblockPlatform$handleInputHooks(sdkEvent);
     }
 
     @Unique

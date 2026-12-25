@@ -79,6 +79,7 @@ data class LoadedModuleRecord(
     val commitSha: String,
     val featuresById: Map<String, SkyblockFeature>,
     val lastReloadMs: Long,
+    val moduleContext: ModuleContext? = null,
 )
 
 data class RegisteredHudWidget(
@@ -292,6 +293,7 @@ class PlatformRuntime(
     private val titleSink: (String, String, Int, Int, Int) -> Unit = { _, _, _, _, _ -> },
     private val actionBarSink: (String) -> Unit = {},
     private val richLocalChatSink: (String, String?, String?, String?) -> Unit = { text, _, _, _ -> localChatSink(text) },
+    private val mainThreadExecutor: ((() -> Unit) -> Unit)? = null,
 ) : ThemeTintProvider {
 
     val bytecodeVerifier = BytecodeSandboxVerifier()
@@ -321,11 +323,34 @@ class PlatformRuntime(
     private val activeThemeListeners = CopyOnWriteArrayList<Pair<FeatureKey, ThemeTintListener>>()
     private val activeSchedulers = ConcurrentHashMap<FeatureKey, HostScheduler>()
 
-    private val profiles = linkedMapOf("M7" to ConfigProfile("M7"), "Default" to ConfigProfile("Default"))
+    private val profiles = linkedMapOf(
+        StrataConfigStore.DEFAULT_PROFILE_NAME to StrataConfigStore.newThreadSafeProfile(StrataConfigStore.DEFAULT_PROFILE_NAME),
+        "M7" to StrataConfigStore.newThreadSafeProfile("M7"),
+    )
     private val uiPreferences = linkedMapOf<String, String>()
     @Volatile
-    var activeProfileName: String = "M7"
+    var activeProfileName: String = StrataConfigStore.DEFAULT_PROFILE_NAME
         private set
+
+    @Volatile
+    var loadedFromExistingConfig: Boolean = false
+        private set
+
+    @Volatile
+    var onConfigOrProfileMutated: (() -> Unit)? = null
+
+    fun <T> runOnMainThreadBlocking(timeoutSeconds: Long = 10L, block: () -> T): T {
+        val exec = mainThreadExecutor ?: return block()
+        val future = java.util.concurrent.CompletableFuture<T>()
+        exec {
+            try {
+                future.complete(block())
+            } catch (t: Throwable) {
+                future.completeExceptionally(t)
+            }
+        }
+        return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+    }
 
     @Volatile
     private var uiTintConfig: GeneralUiTintConfig = GeneralUiTintConfig()
@@ -347,9 +372,43 @@ class PlatformRuntime(
     }
 
     val activeProfile: ConfigProfile
-        get() = profiles.getOrPut(activeProfileName) { ConfigProfile(activeProfileName) }
+        get() = synchronized(profiles) {
+            profiles.getOrPut(activeProfileName) { StrataConfigStore.newThreadSafeProfile(activeProfileName) }
+        }
 
-    fun availableProfiles(): List<String> = profiles.keys.toList()
+    fun availableProfiles(): List<String> = synchronized(profiles) { profiles.keys.toList() }
+
+    @Synchronized
+    fun createProfile(profileName: String, copyFromCurrent: Boolean = false): Boolean {
+        val clean = profileName.trim()
+        if (clean.isEmpty()) return false
+        synchronized(profiles) {
+            if (profiles.containsKey(clean)) return false
+            profiles[clean] = if (copyFromCurrent) {
+                StrataConfigStore.snapshotProfile(activeProfile).copy(name = clean)
+            } else {
+                StrataConfigStore.newThreadSafeProfile(clean)
+            }
+        }
+        markConfigDirty()
+        return true
+    }
+
+    @Synchronized
+    fun deleteProfile(profileName: String): Boolean {
+        val clean = profileName.trim()
+        if (clean.isEmpty()) return false
+        val remaining = synchronized(profiles) {
+            if (profiles.size <= 1 || !profiles.containsKey(clean)) return false
+            profiles.remove(clean)
+            profiles.keys.first()
+        }
+        if (activeProfileName == clean) {
+            switchProfile(remaining)
+        }
+        markConfigDirty()
+        return true
+    }
 
     fun getUiPreference(key: String): String? = synchronized(uiPreferences) { uiPreferences[key] }
 
@@ -360,15 +419,23 @@ class PlatformRuntime(
 
     fun markConfigDirty() {
         configDirty = true
+        onConfigOrProfileMutated?.invoke()
     }
 
     @Synchronized
     fun saveConfig(): Boolean {
         return try {
+            val profileSnapshots = synchronized(profiles) {
+                LinkedHashMap<String, ConfigProfile>().apply {
+                    for ((k, p) in profiles) {
+                        put(k, StrataConfigStore.snapshotProfile(p))
+                    }
+                }
+            }
             val state = PersistedStrataState(
                 activeProfileName = activeProfileName,
                 uiTint = uiTintConfig,
-                profiles = LinkedHashMap(profiles),
+                profiles = profileSnapshots,
                 uiPreferences = synchronized(uiPreferences) { LinkedHashMap(uiPreferences) },
             )
             StrataConfigStore.save(dataRoot, state)
@@ -405,9 +472,12 @@ class PlatformRuntime(
             )
         } ?: return
 
-        profiles.clear()
-        profiles.putAll(loaded.profiles)
+        synchronized(profiles) {
+            profiles.clear()
+            profiles.putAll(loaded.profiles)
+        }
         activeProfileName = loaded.activeProfileName
+        loadedFromExistingConfig = true
         uiTintConfig = loaded.uiTint
         uiThemeTokens = loaded.uiTint.toTokens()
         synchronized(uiPreferences) {
@@ -419,15 +489,17 @@ class PlatformRuntime(
     @Synchronized
     fun switchProfile(profileName: String) {
         val targetName = profileName.trim().ifEmpty { return }
-        if (targetName == activeProfileName && profiles.containsKey(targetName)) return
-        val newProfile = profiles.computeIfAbsent(targetName) { ConfigProfile(targetName) }
+        val newProfile = synchronized(profiles) {
+            if (targetName == activeProfileName && profiles.containsKey(targetName)) return
+            profiles.computeIfAbsent(targetName) { StrataConfigStore.newThreadSafeProfile(targetName) }
+        }
         activeProfileName = targetName
 
-        // Rebind live feature ConfigValues to target profile maps
+        // Rebind live feature ConfigValues to target profile maps and notify changed keys
         for ((key, ctx) in featureContexts) {
             val feature = loadedModules[key.moduleId]?.featuresById?.get(key.featureId)
-            val newMap = newProfile.featureConfigs.getOrPut(key.toString()) {
-                mutableMapOf<String, Any>().apply {
+            val newMap = newProfile.featureConfigs.computeIfAbsent(key.toString()) {
+                ConcurrentHashMap<String, Any>().apply {
                     feature?.configSchema()?.fields?.forEach { field ->
                         val def = field.defaultValue
                         if (def != null && def != Unit) put(field.key, def)
@@ -437,18 +509,16 @@ class PlatformRuntime(
             ctx.config.rebind(newMap)
         }
 
-        // Reconcile enabled features only when target profile already has explicit saved feature choices
-        if (newProfile.enabledFeatures.isNotEmpty() || newProfile.activeSlotProviders.isNotEmpty()) {
-            for (mod in loadedModules.values.toList()) {
-                for (fid in mod.featuresById.keys) {
-                    val keyStr = FeatureKey(mod.manifest.id, fid).toString()
-                    val shouldBeOn = keyStr in newProfile.enabledFeatures
-                    val isOn = featureState(mod.manifest.id, fid) == LifecycleState.ENABLED
-                    if (shouldBeOn && !isOn) {
-                        enableFeature(mod.manifest.id, fid)
-                    } else if (!shouldBeOn && isOn) {
-                        disableFeature(mod.manifest.id, fid)
-                    }
+        // Always reconcile enabled features against the target profile (including empty profiles)
+        for (mod in loadedModules.values.toList()) {
+            for (fid in mod.featuresById.keys) {
+                val keyStr = FeatureKey(mod.manifest.id, fid).toString()
+                val shouldBeOn = keyStr in newProfile.enabledFeatures
+                val isOn = featureState(mod.manifest.id, fid) == LifecycleState.ENABLED
+                if (shouldBeOn && !isOn) {
+                    enableFeature(mod.manifest.id, fid)
+                } else if (!shouldBeOn && isOn) {
+                    disableFeature(mod.manifest.id, fid)
                 }
             }
         }
@@ -525,7 +595,22 @@ class PlatformRuntime(
 
         // 2. Static ASM Bytecode Sandbox Verification (ALWAYS active for standard AND local dev!)
         if (channel != ModuleChannel.ALPHA_MIXIN) {
-            val verification = bytecodeVerifier.verifyArchive(archivePath)
+            val verification = try {
+                bytecodeVerifier.verifyArchive(archivePath)
+            } catch (t: Throwable) {
+                val msg = "Malformed class bytecode in ${manifest.id}: ${t.message ?: t::class.simpleName}"
+                recordDiagnostic(
+                    DiagnosticEntry(
+                        id = diagSeq.incrementAndGet(),
+                        kind = DiagnosticKind.SANDBOX_VIOLATION,
+                        moduleId = manifest.id,
+                        featureId = null,
+                        title = "${manifest.id} rejected (corrupt bytecode)",
+                        detail = msg,
+                    )
+                )
+                return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), msg)
+            }
             if (!verification.passed) {
                 for (v in verification.violations) {
                     recordDiagnostic(
@@ -577,8 +662,9 @@ class PlatformRuntime(
             }
         }.orEmpty()
 
-        if (loadedModules.containsKey(manifest.id)) {
-            unloadModule(manifest.id)
+        val isReload = loadedModules.containsKey(manifest.id)
+        if (isReload) {
+            unloadModuleInternal(manifest.id, preserveEnabledState = true)
         }
 
         // 4. Construct isolated child-first ClassLoader and instantiate module entrypoint
@@ -743,6 +829,7 @@ class PlatformRuntime(
             commitSha = commitSha,
             featuresById = features,
             lastReloadMs = reloadDurationMs,
+            moduleContext = modCtx,
         )
         loadedModules[manifest.id] = record
 
@@ -767,16 +854,21 @@ class PlatformRuntime(
 
     @Synchronized
     fun unloadModule(moduleId: String) {
-        val record = loadedModules.remove(moduleId) ?: return
+        unloadModuleInternal(moduleId, preserveEnabledState = false)
+    }
+
+    private fun unloadModuleInternal(moduleId: String, preserveEnabledState: Boolean) {
+        val record = loadedModules[moduleId] ?: return
         for (fid in record.featuresById.keys) {
-            disableFeature(moduleId, fid)
+            disableFeatureInternal(moduleId, fid, removeFromProfile = !preserveEnabledState)
             val key = FeatureKey(moduleId, fid)
             boundary.removeFeature(key)
             featureContexts.remove(key)
             activeSchedulers.remove(key)
         }
+        loadedModules.remove(moduleId)
         try {
-            record.instance.onUnload(createModuleContext(record.manifest))
+            record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
         } catch (_: Throwable) {
         }
         try {
@@ -790,11 +882,15 @@ class PlatformRuntime(
         val record = loadedModules[moduleId] ?: return false
         val feature = record.featuresById[featureId] ?: return false
         val key = FeatureKey(moduleId, featureId)
+        if (boundary.stateOf(key) == LifecycleState.ENABLED) {
+            return true
+        }
 
         // Enforce mutual exclusion on canonical feature slots
         val canonicalSlot = CanonicalSlots.find(featureId)
+        var previousProvider: String? = null
         if (canonicalSlot != null && canonicalSlot.mutuallyExclusive) {
-            val previousProvider = activeProfile.activeSlotProviders[canonicalSlot.id]
+            previousProvider = activeProfile.activeSlotProviders[canonicalSlot.id]
             if (previousProvider != null && previousProvider != moduleId) {
                 disableFeature(previousProvider, canonicalSlot.id)
             }
@@ -807,12 +903,21 @@ class PlatformRuntime(
         if (ok) {
             activeProfile.enabledFeatures.add(key.toString())
             markConfigDirty()
+        } else if (canonicalSlot != null && canonicalSlot.mutuallyExclusive) {
+            if (previousProvider != null && previousProvider != moduleId) {
+                activeProfile.activeSlotProviders[canonicalSlot.id] = previousProvider
+            } else {
+                activeProfile.activeSlotProviders.remove(canonicalSlot.id, moduleId)
+            }
         }
         return ok
     }
 
     @Synchronized
-    fun disableFeature(moduleId: String, featureId: String): Int {
+    fun disableFeature(moduleId: String, featureId: String): Int =
+        disableFeatureInternal(moduleId, featureId, removeFromProfile = true)
+
+    private fun disableFeatureInternal(moduleId: String, featureId: String, removeFromProfile: Boolean): Int {
         val record = loadedModules[moduleId] ?: return 0
         val feature = record.featuresById[featureId] ?: return 0
         val key = FeatureKey(moduleId, featureId)
@@ -825,8 +930,10 @@ class PlatformRuntime(
         }
         val swept = boundary.trackerFor(key).sweepAll()
         boundary.setState(key, LifecycleState.DISABLED)
-        activeProfile.enabledFeatures.remove(key.toString())
-        markConfigDirty()
+        if (removeFromProfile) {
+            activeProfile.enabledFeatures.remove(key.toString())
+            markConfigDirty()
+        }
         return swept
     }
 
@@ -990,11 +1097,15 @@ class PlatformRuntime(
             }
             if (!anchor.visible) continue
             val effective = if (ctx.viewportWidth > 0 && ctx.viewportHeight > 0) {
-                anchor.clamped(
-                    ctx.viewportWidth,
-                    ctx.viewportHeight,
-                    entry.widget.baseWidth.toDouble(),
-                    entry.widget.baseHeight.toDouble(),
+                val pad = 4.0
+                val w = entry.widget.baseWidth * anchor.scale
+                val h = entry.widget.baseHeight * anchor.scale
+                val maxX = (ctx.viewportWidth - w - pad).coerceAtLeast(pad)
+                val maxY = (ctx.viewportHeight - h - pad).coerceAtLeast(pad)
+                anchor.copy(
+                    x = anchor.x.coerceIn(pad, maxX),
+                    y = anchor.y.coerceIn(pad, maxY),
+                    scale = anchor.scale.coerceIn(0.5, 3.0),
                 )
             } else {
                 anchor
@@ -1147,15 +1258,22 @@ class PlatformRuntime(
         val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor)
         activeSchedulers[key] = scheduler
 
-        val configMap = activeProfile.featureConfigs.getOrPut(key.toString()) {
-            mutableMapOf<String, Any>().apply {
+        val configMap = activeProfile.featureConfigs.computeIfAbsent(key.toString()) {
+            ConcurrentHashMap<String, Any>().apply {
                 for (field in feature.configSchema().fields) {
                     val def = field.defaultValue
                     if (def != null && def != Unit) put(field.key, def)
                 }
             }
         }
-        val configValues = ProfileBackedConfigValues(configMap) { markConfigDirty() }
+        val configValues = ProfileBackedConfigValues(
+            backing = configMap,
+            onMutate = { markConfigDirty() },
+            dispatchChange = { listener, k, v ->
+                boundary.execute(key, "config-changed:$k") { listener.onChanged(k, v) }
+            },
+        )
+        val scopedData = FeatureScopedSkyblockDataProvider(skyblockDataHub, boundary, key, tracker)
 
         return RuntimeFeatureContext(
             moduleId = manifest.id,
@@ -1169,11 +1287,94 @@ class PlatformRuntime(
             clipboard = clipboard,
             scheduler = scheduler,
             hooks = hooks.registryFor(key, tracker),
-            skyblockData = skyblockDataHub,
+            skyblockData = scopedData,
             theme = this,
             tracker = tracker,
             key = key,
         )
+    }
+
+    /**
+     * Per-feature [SkyblockDataProvider] wrapper that tracks every subscription inside
+     * [FeatureResourceTracker] and executes every callback inside [FeatureBoundary] so
+     * disabled/crashed/reloaded features never leak listeners or crash host threads.
+     */
+    private class FeatureScopedSkyblockDataProvider(
+        private val delegate: SkyblockDataProvider,
+        private val boundary: FeatureBoundary,
+        private val key: FeatureKey,
+        private val tracker: FeatureResourceTracker,
+    ) : SkyblockDataProvider by delegate {
+
+        override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeLocation { loc ->
+                boundary.execute(key, "data:location") { listener(loc) }
+            }
+            return tracker.track("data-sub:location") { raw.dispose() }
+        }
+
+        override fun subscribeParty(listener: (PartyInfo) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeParty { party ->
+                boundary.execute(key, "data:party") { listener(party) }
+            }
+            return tracker.track("data-sub:party") { raw.dispose() }
+        }
+
+        override fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeChat { msg ->
+                boundary.execute(key, "data:chat") { listener(msg) }
+            }
+            return tracker.track("data-sub:chat") { raw.dispose() }
+        }
+
+        override fun subscribeWorldChange(listener: () -> Unit): ResourceHandle {
+            val raw = delegate.subscribeWorldChange {
+                boundary.execute(key, "data:world-change") { listener() }
+            }
+            return tracker.track("data-sub:world-change") { raw.dispose() }
+        }
+
+        override fun subscribeServerTick(listener: (Long) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeServerTick { tick ->
+                boundary.execute(key, "data:server-tick") { listener(tick) }
+            }
+            return tracker.track("data-sub:server-tick") { raw.dispose() }
+        }
+
+        override fun subscribeBlockChange(listener: (BlockChangeEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeBlockChange { ev ->
+                boundary.execute(key, "data:block-change") { listener(ev) }
+            }
+            return tracker.track("data-sub:block-change") { raw.dispose() }
+        }
+
+        override fun subscribeMapData(listener: (MapDataSnapshot) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeMapData { data ->
+                boundary.execute(key, "data:map-data") { listener(data) }
+            }
+            return tracker.track("data-sub:map-data") { raw.dispose() }
+        }
+
+        override fun subscribeEntityDeath(listener: (EntityDeathEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityDeath { ev ->
+                boundary.execute(key, "data:entity-death") { listener(ev) }
+            }
+            return tracker.track("data-sub:entity-death") { raw.dispose() }
+        }
+
+        override fun subscribePlayerTeleport(listener: (PlayerTeleportEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribePlayerTeleport { ev ->
+                boundary.execute(key, "data:player-teleport") { listener(ev) }
+            }
+            return tracker.track("data-sub:player-teleport") { raw.dispose() }
+        }
+
+        override fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityMove { ev ->
+                boundary.execute(key, "data:entity-move") { listener(ev) }
+            }
+            return tracker.track("data-sub:entity-move") { raw.dispose() }
+        }
     }
 
     private inner class RuntimeFeatureContext(
@@ -1278,11 +1479,22 @@ class PlatformRuntime(
     private class ProfileBackedConfigValues(
         @Volatile private var backing: MutableMap<String, Any>,
         private val onMutate: () -> Unit = {},
+        private val dispatchChange: (ConfigChangeListener, String, Any?) -> Unit = { l, k, v -> l.onChanged(k, v) },
     ) : ConfigValues {
         private val listeners = CopyOnWriteArrayList<ConfigChangeListener>()
 
         fun rebind(newBacking: MutableMap<String, Any>) {
+            val oldSnapshot = backing.toMap()
             backing = newBacking
+            if (listeners.isEmpty()) return
+            val keys = oldSnapshot.keys + newBacking.keys
+            for (k in keys) {
+                val oldVal = oldSnapshot[k]
+                val newVal = newBacking[k]
+                if (oldVal != newVal) {
+                    listeners.forEach { dispatchChange(it, k, newVal) }
+                }
+            }
         }
 
         fun addListener(listener: ConfigChangeListener) = listeners.add(listener)
@@ -1327,7 +1539,7 @@ class PlatformRuntime(
         override fun set(key: String, value: Any) {
             backing[key] = value
             onMutate()
-            listeners.forEach { it.onChanged(key, value) }
+            listeners.forEach { dispatchChange(it, key, value) }
         }
 
         override fun snapshot(): Map<String, Any> = backing.toMap()

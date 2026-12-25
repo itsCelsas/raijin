@@ -44,9 +44,15 @@ public abstract class TextDisplayRendererMixin {
         if (key == null) return;
         Component text = state.textRenderState.text();
         if (text == null || !text.getString().contains("hypixel_skyblock:map")) return;
-        byte[] bytes = SkyblockPlatformMod.INSTANCE.getCustomImageBytes(key);
-        if (bytes == null) return;
-        Identifier textureId = HubMapTextureCache.INSTANCE.resolve(Minecraft.getInstance(), key, bytes, env.getHubMapCropMode());
+        var asset = SkyblockPlatformMod.INSTANCE.getCustomImageAsset(key);
+        if (asset == null) return;
+        Identifier textureId = HubMapTextureCache.INSTANCE.resolve(
+            Minecraft.getInstance(),
+            key,
+            asset.getBytes(),
+            asset.getContentHash(),
+            env.getHubMapCropMode()
+        );
         if (textureId == null) return;
 
         collector.submitCustomGeometry(poseStack, RenderTypes.entityTranslucent(textureId), (pose, vc) -> {

@@ -43,6 +43,8 @@ class ModulesOverlayController(
     var searchOrGitUrl: String = ""
     var searchFocused: Boolean = false
     var expandedModuleId: String? = null
+    var pendingConfirmUninstallId: String? = null
+    var pendingConfirmEnableAllId: String? = null
     var lastStatusMessage: String? = null
     var scrollOffset: Int = 0
     var maxScroll: Int = 0
@@ -146,10 +148,27 @@ class ModulesOverlayController(
 
     fun disableAll(moduleId: String) = runtime.disableAllInPack(moduleId)
 
+    fun isBuiltInModule(moduleId: String): Boolean =
+        moduleId == "platform-core" || runtime.getModule(moduleId)?.archivePath == null
+
     fun uninstallModule(moduleId: String) {
+        if (isBuiltInModule(moduleId)) {
+            lastStatusMessage = "Cannot uninstall built-in module '$moduleId'."
+            pendingConfirmUninstallId = null
+            return
+        }
+        val archive = runtime.getModule(moduleId)?.archivePath
         runtime.unloadModule(moduleId)
+        if (archive != null) {
+            runCatching {
+                val disabled = archive.resolveSibling("${archive.fileName}.disabled")
+                java.nio.file.Files.move(archive, disabled, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
         if (expandedModuleId == moduleId) expandedModuleId = null
-        lastStatusMessage = "Unloaded module $moduleId."
+        pendingConfirmUninstallId = null
+        runtime.saveConfig()
+        lastStatusMessage = "Uninstalled module $moduleId."
     }
 
     fun reloadModule(moduleId: String): Boolean {
