@@ -48,7 +48,7 @@ public abstract class TextDisplayRendererMixin {
         if (asset == null) return;
         Identifier textureId = HubMapTextureCache.INSTANCE.resolve(
             Minecraft.getInstance(),
-            key,
+            asset.getQualifiedKey(),
             asset.getBytes(),
             asset.getContentHash(),
             env.getHubMapCropMode()

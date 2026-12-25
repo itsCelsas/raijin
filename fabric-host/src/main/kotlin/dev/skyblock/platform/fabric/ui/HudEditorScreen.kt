@@ -30,10 +30,11 @@ class HudEditorScreen(
             controller.endContextScaleDrag()
         }
         controller.endResize()
-        controller.endDrag()
+        controller.endDrag(width, height)
         controller.contextMenu = null
         controller.hiddenDrawerOpen = false
-        SkyblockPlatformMod.runtime.saveConfig()
+        controller.clearResetConfirm()
+        SkyblockPlatformMod.runtime.saveConfigAsync()
         super.removed()
     }
 
@@ -66,6 +67,8 @@ class HudEditorScreen(
         val bar = controller.computeBottomBarLayout(width, height)
         if (bar.barRect.contains(mx, my)) {
             if (isLeft) {
+                val clickedReset = bar.resetAllRect?.contains(mx, my) == true
+                if (!clickedReset) controller.clearResetConfirm()
                 when {
                     bar.snapRect.contains(mx, my) -> controller.snapEnabled = !controller.snapEnabled
                     bar.gridRect.contains(mx, my) -> controller.showGrid = !controller.showGrid
@@ -75,13 +78,17 @@ class HudEditorScreen(
                     }
                     bar.profileRect.contains(mx, my) -> controller.cycleProfile()
                     bar.undoRect?.contains(mx, my) == true -> controller.undo()
-                    bar.resetAllRect?.contains(mx, my) == true -> controller.resetAllPositions()
+                    clickedReset -> {
+                        if (controller.isResetConfirmArmed()) controller.resetAllPositions()
+                        else controller.armResetConfirm()
+                    }
                     bar.flipRect?.contains(mx, my) == true -> controller.toolbarAtTop = !controller.toolbarAtTop
                     bar.doneRect.contains(mx, my) -> onDone()
                 }
             }
             return true
         }
+        controller.clearResetConfirm()
 
         // 1b. Hidden Widgets Popover hit test
         controller.computeHiddenDrawerRect(width, height)?.let { dr ->
@@ -93,10 +100,9 @@ class HudEditorScreen(
                         controller.showAllHidden()
                         return true
                     }
-                    var ry = dr.y + 26
+                    var ry = dr.y + 25 - controller.hiddenDrawerScrollOffset
                     for (reg in hidden) {
-                        if (ry + 20 > footY) break
-                        if (my >= ry && my < ry + 18) {
+                        if (my >= ry && my < ry + 18 && my >= dr.y + 25 && my < footY) {
                             controller.showWidget(reg.widget.anchorKey)
                             return true
                         }
@@ -199,12 +205,18 @@ class HudEditorScreen(
                 controller.endContextScaleDrag()
             }
             controller.endResize()
-            controller.endDrag()
+            controller.endDrag(width, height)
         }
         return true
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double): Boolean {
+        if (controller.hiddenDrawerOpen) {
+            val dr = controller.computeHiddenDrawerRect(width, height)
+            if (dr != null && dr.contains(mouseX, mouseY)) {
+                return controller.scrollHiddenDrawer(verticalAmount)
+            }
+        }
         if (controller.contextMenu == null && !controller.hiddenDrawerOpen) {
             if (controller.scaleByScroll(mouseX, mouseY, verticalAmount, width, height)) {
                 return true

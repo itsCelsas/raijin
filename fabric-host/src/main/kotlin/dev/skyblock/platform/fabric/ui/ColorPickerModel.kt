@@ -217,16 +217,17 @@ class ColorPickerPopoverState(
     }
 
     fun computeLayout(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): ColorPickerLayout {
-        val w = 204
+        val w = 216
         val pad = 10
         val headerH = 22
-        val svH = 100
+        val svH = 102
+        val svHueGap = 12
         val hueH = 12
         val alphaH = if (allowAlpha) 12 else 0
-        val alphaGap = if (allowAlpha) 7 else 0
+        val alphaGap = if (allowAlpha) 8 else 0
         val hexRowH = 22
         val swatchRowH = 16
-        val h = headerH + 8 + svH + 8 + hueH + alphaGap + alphaH + 8 + hexRowH + 8 + swatchRowH + pad
+        val h = headerH + 8 + svH + svHueGap + hueH + alphaGap + alphaH + 9 + hexRowH + 8 + swatchRowH + pad
 
         val maxX = (viewportWidth - w - 8).coerceAtLeast(8)
         val maxY = (dockTopY - h - 8).coerceAtLeast(8)
@@ -244,30 +245,33 @@ class ColorPickerPopoverState(
         val svY = y + headerH + 8
         val svRect = UiRect(innerX, svY, innerW, svH)
 
-        val hueY = svRect.bottom + 7
+        val hueY = svRect.bottom + svHueGap
         val hueRect = UiRect(innerX, hueY, innerW, hueH)
 
         val alphaRect = if (allowAlpha) {
-            UiRect(innerX, hueRect.bottom + 6, innerW, alphaH)
+            UiRect(innerX, hueRect.bottom + alphaGap, innerW, alphaH)
         } else {
             null
         }
 
-        val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 7
-        val resetW = 32
-        val copyW = 30
-        val hexW = (innerW - resetW - copyW - 8).coerceAtLeast(52)
+        val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 9
+        val resetW = 36
+        val copyW = 40
+        val hexW = (innerW - resetW - copyW - 8).coerceAtLeast(56)
         val hexRect = UiRect(innerX, hexY, hexW, hexRowH)
         val copyRect = UiRect(hexRect.right + 4, hexY, copyW, hexRowH)
         val resetRect = UiRect(copyRect.right + 4, hexY, resetW, hexRowH)
 
-        val swY = hexRect.bottom + 6
-        val swSize = 12
+        val swY = hexRect.bottom + 8
+        val swCount = PRESET_SWATCHES.size
         val swGap = 4
+        val swSize = ((innerW - swGap * (swCount - 1)) / swCount).coerceAtLeast(10)
+        val totalSwW = swSize * swCount + swGap * (swCount - 1)
+        val swStartX = innerX + (innerW - totalSwW) / 2
         val swatches = PRESET_SWATCHES.mapIndexed { idx, rgb ->
-            val sx = innerX + idx * (swSize + swGap)
+            val sx = swStartX + idx * (swSize + swGap)
             UiRect(sx, swY, swSize, swSize) to (0xFF000000.toInt() or (rgb and 0x00FFFFFF))
-        }.filter { it.first.right <= innerX + innerW + 1 }
+        }
 
         return ColorPickerLayout(
             popoverRect = popRect,

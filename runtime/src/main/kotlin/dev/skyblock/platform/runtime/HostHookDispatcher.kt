@@ -90,8 +90,12 @@ class HostHookDispatcher(
     private val containerPreRenderHooks = CopyOnWriteArrayList<BoundHook<ContainerScreenRenderHook>>()
     private val containerInputHooks = CopyOnWriteArrayList<BoundHook<ContainerInputHook>>()
 
-    data class CustomImageAsset(val moduleId: String, val key: String, val bytes: ByteArray, val contentHash: Int)
+    data class CustomImageAsset(val moduleId: String, val key: String, val bytes: ByteArray, val contentHash: Int) {
+        val qualifiedKey: String = "$moduleId:$key"
+    }
     private val customImages = ConcurrentHashMap<Pair<String, String>, CustomImageAsset>()
+    private val customImagesByQualified = ConcurrentHashMap<String, CustomImageAsset>()
+    private val customImagesByShortKey = ConcurrentHashMap<String, CustomImageAsset>()
     private val customImageLock = Any()
     @Volatile
     var onCustomImageDisposed: ((String) -> Unit)? = null
@@ -131,10 +135,8 @@ class HostHookDispatcher(
     fun hasContainerPreRenderHooks(): Boolean = containerPreRenderHooks.isNotEmpty()
     fun hasContainerInputHooks(): Boolean = containerInputHooks.isNotEmpty()
     fun hasCustomImages(): Boolean = customImages.isNotEmpty()
-    fun getCustomImageAsset(key: String): CustomImageAsset? {
-        val exact = customImages.values.firstOrNull { "${it.moduleId}:${it.key}" == key }
-        return exact ?: customImages.values.firstOrNull { it.key == key }
-    }
+    fun getCustomImageAsset(key: String): CustomImageAsset? =
+        customImagesByQualified[key] ?: customImagesByShortKey[key]
     fun getCustomImageBytes(key: String): ByteArray? = getCustomImageAsset(key)?.bytes
 
     fun registryFor(key: FeatureKey, tracker: FeatureResourceTracker): HookRegistry {
@@ -239,13 +241,27 @@ class HostHookDispatcher(
                     )
                 }
                 customImages[compositeKey] = stored
+                customImagesByQualified[stored.qualifiedKey] = stored
+                customImagesByShortKey[cleanedKey] = stored
             }
             return tracker.track("custom-image:$cleanedKey") {
                 val removed = synchronized(customImageLock) {
-                    customImages.remove(compositeKey, stored)
+                    val didRemove = customImages.remove(compositeKey, stored)
+                    if (didRemove) {
+                        customImagesByQualified.remove(stored.qualifiedKey, stored)
+                        if (customImagesByShortKey[cleanedKey] === stored) {
+                            val fallback = customImages.values.firstOrNull { it.key == cleanedKey }
+                            if (fallback != null) {
+                                customImagesByShortKey[cleanedKey] = fallback
+                            } else {
+                                customImagesByShortKey.remove(cleanedKey, stored)
+                            }
+                        }
+                    }
+                    didRemove
                 }
                 if (removed) {
-                    onCustomImageDisposed?.invoke(cleanedKey)
+                    onCustomImageDisposed?.invoke(stored.qualifiedKey)
                 }
             }
         }

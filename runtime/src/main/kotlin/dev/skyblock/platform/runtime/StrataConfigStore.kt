@@ -106,7 +106,8 @@ object StrataConfigStore {
             val root = parsed.asJsonObject
             val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asInt ?: SCHEMA_VERSION
             if (version > SCHEMA_VERSION) {
-                throw IllegalStateException("Unsupported strata-config.json schemaVersion $version (max $SCHEMA_VERSION)")
+                // Newer schema version from a future Strata build: do NOT quarantine or overwrite user config
+                return null
             }
             val activeProfile = root.get("activeProfileName")?.asString?.takeIf { it.isNotBlank() } ?: DEFAULT_PROFILE_NAME
 
@@ -182,9 +183,9 @@ object StrataConfigStore {
         add("hudAnchors", JsonObject().apply {
             for ((anchorKey, anchor) in profile.hudAnchors) {
                 add(anchorKey, JsonObject().apply {
-                    addProperty("x", anchor.x)
-                    addProperty("y", anchor.y)
-                    addProperty("scale", anchor.scale)
+                    addProperty("x", sanitizeFinite(anchor.x, 0.0))
+                    addProperty("y", sanitizeFinite(anchor.y, 0.0))
+                    addProperty("scale", sanitizeFinite(anchor.scale, 1.0).coerceIn(0.5, 3.0))
                     addProperty("visible", anchor.visible)
                     addProperty("sharedCanonical", anchor.sharedCanonical)
                 })
@@ -248,9 +249,9 @@ object StrataConfigStore {
                 val ao = el.asJsonObject
                 hudAnchors[anchorKey] = HudAnchor(
                     anchorKey = anchorKey,
-                    x = ao.get("x")?.asDouble ?: 0.0,
-                    y = ao.get("y")?.asDouble ?: 0.0,
-                    scale = (ao.get("scale")?.asDouble ?: 1.0).coerceIn(0.5, 3.0),
+                    x = sanitizeFinite(ao.get("x")?.asDouble, 0.0),
+                    y = sanitizeFinite(ao.get("y")?.asDouble, 0.0),
+                    scale = sanitizeFinite(ao.get("scale")?.asDouble, 1.0).coerceIn(0.5, 3.0),
                     visible = ao.get("visible")?.asBoolean ?: true,
                     sharedCanonical = ao.get("sharedCanonical")?.asBoolean ?: false,
                 )
@@ -299,8 +300,8 @@ object StrataConfigStore {
             }
             is DoubleRangeValue -> {
                 addProperty("t", "range")
-                addProperty("min", value.min)
-                addProperty("max", value.max)
+                addProperty("min", sanitizeFinite(value.min, 0.0))
+                addProperty("max", sanitizeFinite(value.max, 0.0))
             }
             else -> {
                 addProperty("t", "string")
@@ -308,6 +309,9 @@ object StrataConfigStore {
             }
         }
     }
+
+    private fun sanitizeFinite(value: Double?, fallback: Double): Double =
+        if (value != null && value.isFinite()) value else fallback
 
     private fun decodeTypedValue(elem: com.google.gson.JsonElement): Any? {
         if (!elem.isJsonObject) return null
@@ -321,8 +325,8 @@ object StrataConfigStore {
             "set" -> o.getAsJsonArray("v")?.mapNotNull { if (it.isJsonNull) null else it.asString }?.toSet() ?: emptySet<String>()
             "list" -> o.getAsJsonArray("v")?.mapNotNull { if (it.isJsonNull) null else it.asString } ?: emptyList<String>()
             "range" -> {
-                val lo = o.get("min")?.asDouble ?: return null
-                val hi = o.get("max")?.asDouble ?: return null
+                val lo = o.get("min")?.asDouble?.takeIf { it.isFinite() } ?: return null
+                val hi = o.get("max")?.asDouble?.takeIf { it.isFinite() } ?: return null
                 DoubleRangeValue(lo, hi.coerceAtLeast(lo))
             }
             else -> null

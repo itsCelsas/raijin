@@ -195,10 +195,15 @@ class LocalWorkspaceWatcher(
     private val targetFileName: String,
     private val onReload: (ModuleLoadResult) -> Unit,
     private val runtime: PlatformRuntime,
+    private val debounceMs: Long = 200L,
 ) : AutoCloseable {
 
     private val watchService = FileSystems.getDefault().newWatchService()
     private val active = AtomicBoolean(false)
+    private val debounceScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "skyblock-workspace-debounce-$moduleId").apply { isDaemon = true }
+    }
+    private val pendingReload = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>(null)
     private var thread: Thread? = null
 
     fun start() {
@@ -218,13 +223,18 @@ class LocalWorkspaceWatcher(
                 for (event in key.pollEvents()) {
                     val changed = event.context() as? Path ?: continue
                     if (changed.fileName.toString() == targetFileName) {
-                        val result = runtime.runOnMainThreadBlocking {
-                            runtime.loadModuleFromArchive(
-                                watchDir.resolve(changed),
-                                ModuleChannel.LOCAL_DEV,
-                            )
-                        }
-                        onReload(result)
+                        val targetPath = watchDir.resolve(changed)
+                        val scheduled = debounceScheduler.schedule({
+                            if (!active.get()) return@schedule
+                            val result = runtime.runOnMainThreadBlocking {
+                                runtime.loadModuleFromArchive(
+                                    targetPath,
+                                    ModuleChannel.LOCAL_DEV,
+                                )
+                            }
+                            onReload(result)
+                        }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        pendingReload.getAndSet(scheduled)?.cancel(false)
                     }
                 }
                 if (!key.reset()) break
@@ -237,6 +247,8 @@ class LocalWorkspaceWatcher(
 
     override fun close() {
         active.set(false)
+        pendingReload.getAndSet(null)?.cancel(false)
+        debounceScheduler.shutdownNow()
         try {
             watchService.close()
         } catch (_: Throwable) {

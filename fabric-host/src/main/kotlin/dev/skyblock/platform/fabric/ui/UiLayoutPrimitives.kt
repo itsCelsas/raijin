@@ -167,7 +167,7 @@ object UiTextUtils {
             val candidate = text.substring(0, mid) + ellipsis
             if (measureWidth(candidate) <= maxWidth) lo = mid else hi = mid - 1
         }
-        return text.substring(0, lo).trimEnd() + ellipsis
+        return text.substring(0, lo).trimEnd { it == ' ' || it == '.' } + ellipsis
     }
 
     fun wrapLines(text: String, maxWidth: Int, measureWidth: (String) -> Int, maxLines: Int = 3): List<String> {

@@ -45,11 +45,47 @@ class ModulesOverlayController(
     var expandedModuleId: String? = null
     var pendingConfirmUninstallId: String? = null
     var pendingConfirmEnableAllId: String? = null
+    var pendingConfirmExpiresAtMs: Long = 0L
     var lastStatusMessage: String? = null
     var scrollOffset: Int = 0
     var maxScroll: Int = 0
 
+    fun clearPendingConfirmations() {
+        pendingConfirmUninstallId = null
+        pendingConfirmEnableAllId = null
+        pendingConfirmExpiresAtMs = 0L
+    }
+
+    private fun pruneExpiredConfirmations(nowMs: Long = System.currentTimeMillis()) {
+        if (pendingConfirmExpiresAtMs > 0L && nowMs > pendingConfirmExpiresAtMs) {
+            clearPendingConfirmations()
+        }
+    }
+
+    fun armConfirmUninstall(moduleId: String, nowMs: Long = System.currentTimeMillis()) {
+        pendingConfirmEnableAllId = null
+        pendingConfirmUninstallId = moduleId
+        pendingConfirmExpiresAtMs = nowMs + CONFIRM_TIMEOUT_MS
+    }
+
+    fun armConfirmEnableAll(moduleId: String, nowMs: Long = System.currentTimeMillis()) {
+        pendingConfirmUninstallId = null
+        pendingConfirmEnableAllId = moduleId
+        pendingConfirmExpiresAtMs = nowMs + CONFIRM_TIMEOUT_MS
+    }
+
+    fun isConfirmUninstallArmed(moduleId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        pruneExpiredConfirmations(nowMs)
+        return pendingConfirmUninstallId == moduleId
+    }
+
+    fun isConfirmEnableAllArmed(moduleId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        pruneExpiredConfirmations(nowMs)
+        return pendingConfirmEnableAllId == moduleId
+    }
+
     fun selectTab(tab: ModulesOverlayTab) {
+        clearPendingConfirmations()
         if (activeTab != tab) {
             activeTab = tab
             scrollOffset = 0
@@ -166,9 +202,13 @@ class ModulesOverlayController(
             }
         }
         if (expandedModuleId == moduleId) expandedModuleId = null
-        pendingConfirmUninstallId = null
-        runtime.saveConfig()
+        clearPendingConfirmations()
+        runtime.saveConfigAsync()
         lastStatusMessage = "Uninstalled module $moduleId."
+    }
+
+    companion object {
+        const val CONFIRM_TIMEOUT_MS: Long = 4000L
     }
 
     fun reloadModule(moduleId: String): Boolean {

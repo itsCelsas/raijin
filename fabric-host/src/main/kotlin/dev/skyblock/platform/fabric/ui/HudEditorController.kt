@@ -92,15 +92,41 @@ class HudEditorController(
     var contextMenu: HudContextMenuState? = null
     val activeSnapLines: MutableList<SnapGuideLine> = mutableListOf()
 
-    private val undoStack = ArrayDeque<HudAnchor>()
-    private val redoStack = ArrayDeque<HudAnchor>()
+    private val undoStack = ArrayDeque<List<HudAnchor>>()
+    private val redoStack = ArrayDeque<List<HudAnchor>>()
     private var dragSnapshotBefore: HudAnchor? = null
     private var resizeSnapshotBefore: HudAnchor? = null
     private var contextScaleSnapshotBefore: HudAnchor? = null
     private var autoFlippedToTop: Boolean = false
+    var pendingResetConfirmUntilMs: Long = 0L
+    var hiddenDrawerScrollOffset: Int = 0
+    var hiddenDrawerMaxScroll: Int = 0
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    fun isResetConfirmArmed(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (pendingResetConfirmUntilMs > 0L && nowMs > pendingResetConfirmUntilMs) {
+            pendingResetConfirmUntilMs = 0L
+        }
+        return pendingResetConfirmUntilMs > nowMs
+    }
+
+    fun armResetConfirm(nowMs: Long = System.currentTimeMillis()) {
+        pendingResetConfirmUntilMs = nowMs + 4000L
+    }
+
+    fun clearResetConfirm() {
+        pendingResetConfirmUntilMs = 0L
+    }
+
+    fun scrollHiddenDrawer(deltaSteps: Double): Boolean {
+        if (hiddenDrawerMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 20.0).toInt()
+        val before = hiddenDrawerScrollOffset
+        hiddenDrawerScrollOffset = (hiddenDrawerScrollOffset + stepPx).coerceIn(0, hiddenDrawerMaxScroll)
+        return hiddenDrawerScrollOffset != before
+    }
 
     private var dragOffsetX: Double = 0.0
     private var dragOffsetY: Double = 0.0
@@ -116,26 +142,35 @@ class HudEditorController(
     private fun pushUndoSnapshot(before: HudAnchor) {
         val current = runtime.hudAnchor(before.anchorKey)
         if (current == before) return
-        undoStack.addLast(before)
+        pushUndoBatch(listOf(before))
+    }
+
+    private fun pushUndoBatch(beforeBatch: List<HudAnchor>) {
+        if (beforeBatch.isEmpty()) return
+        undoStack.addLast(beforeBatch)
         while (undoStack.size > 40) undoStack.removeFirst()
         redoStack.clear()
     }
 
     fun undo(): Boolean {
-        val prev = undoStack.removeLastOrNull() ?: return false
-        val current = runtime.hudAnchor(prev.anchorKey)
-        if (current != null) redoStack.addLast(current)
-        runtime.updateHudAnchor(prev)
-        selectedAnchorKey = prev.anchorKey
+        val batch = undoStack.removeLastOrNull() ?: return false
+        val redoBatch = batch.mapNotNull { prev -> runtime.hudAnchor(prev.anchorKey) }
+        if (redoBatch.isNotEmpty()) redoStack.addLast(redoBatch)
+        for (prev in batch) {
+            runtime.updateHudAnchor(prev)
+        }
+        selectedAnchorKey = batch.firstOrNull()?.anchorKey
         return true
     }
 
     fun redo(): Boolean {
-        val next = redoStack.removeLastOrNull() ?: return false
-        val current = runtime.hudAnchor(next.anchorKey)
-        if (current != null) undoStack.addLast(current)
-        runtime.updateHudAnchor(next)
-        selectedAnchorKey = next.anchorKey
+        val batch = redoStack.removeLastOrNull() ?: return false
+        val undoBatch = batch.mapNotNull { next -> runtime.hudAnchor(next.anchorKey) }
+        if (undoBatch.isNotEmpty()) undoStack.addLast(undoBatch)
+        for (next in batch) {
+            runtime.updateHudAnchor(next)
+        }
+        selectedAnchorKey = batch.firstOrNull()?.anchorKey
         return true
     }
 
@@ -190,13 +225,13 @@ class HudEditorController(
         val snapW = if (compact) 42 else 48
         val gridW = if (compact) 38 else 44
         val hiddenW = if (compact) 68 else 78
-        val profileW = if (compact) 52 else 62
+        val profileW = if (compact) 54 else 66
         val undoW = if (compact) 40 else 46
-        val resetW = if (compact) 44 else 52
-        val flipW = if (compact) 34 else 40
+        val resetW = if (compact) 50 else 58
+        val flipW = if (compact) 38 else 44
         val doneW = if (compact) 52 else 62
 
-        val idealW = emblemPad + snapW + gridW + hiddenW + profileW + undoW + resetW + flipW + doneW + 38
+        val idealW = emblemPad + snapW + gridW + hiddenW + profileW + undoW + resetW + flipW + doneW + 64
         val bw = idealW.coerceAtMost((viewportWidth - 16).coerceAtLeast(260))
         val bx = (viewportWidth - bw) / 2
         val by = if (atTop) edgeMargin else (viewportHeight - bh - edgeMargin).coerceAtLeast(8)
@@ -206,25 +241,33 @@ class HudEditorController(
         val btnY = by + 4
         var cx = bx + emblemPad
         val snapRect = UiRect(cx, btnY, snapW, btnH); cx += snapW + 4
-        val gridRect = UiRect(cx, btnY, gridW, btnH); cx += gridW + 4
+        val gridRect = UiRect(cx, btnY, gridW, btnH); cx += gridW + 10
         val hiddenRect = UiRect(cx, btnY, hiddenW, btnH); cx += hiddenW + 4
-        val profileRect = UiRect(cx, btnY, profileW, btnH); cx += profileW + 4
+        val profileRect = UiRect(cx, btnY, profileW, btnH); cx += profileW + 10
         val doneRect = UiRect(bx + bw - doneW - 6, btnY, doneW, btnH)
 
-        val undoRect = if (cx + undoW + 4 < doneRect.x) {
+        val undoRect = if (cx + undoW + 6 < doneRect.x) {
             UiRect(cx, btnY, undoW, btnH).also { cx += undoW + 4 }
         } else null
-        val resetAllRect = if (cx + resetW + 4 < doneRect.x) {
+        val resetAllRect = if (cx + resetW + 6 < doneRect.x) {
             UiRect(cx, btnY, resetW, btnH).also { cx += resetW + 4 }
         } else null
-        val flipRect = if (cx + flipW + 4 < doneRect.x) {
+        val flipRect = if (cx + flipW + 6 < doneRect.x) {
             UiRect(cx, btnY, flipW, btnH)
         } else null
 
-        // Floating hint pill placed cleanly opposite the toolbar (never mixed into button row)
-        val hintW = 248.coerceAtMost((viewportWidth - 24).coerceAtLeast(140))
-        val hintY = if (atTop) (viewportHeight - 24).coerceAtLeast(by + bh + 6) else 10
-        val hintRect = if (viewportWidth >= 460) UiRect((viewportWidth - hintW) / 2, hintY, hintW, 18) else null
+        // Anchor hint pill cleanly beside the toolbar (above bottom dock or below top dock) and hide if any widget overlaps it!
+        val hintW = 304.coerceAtMost((viewportWidth - 24).coerceAtLeast(160))
+        val hintY = if (atTop) (by + bh + 6) else (by - 24).coerceAtLeast(8)
+        val candidateHint = if (viewportWidth >= 460) UiRect((viewportWidth - hintW) / 2, hintY, hintW, 18) else null
+        val hintOverlapsWidget = candidateHint != null && widgets().any { reg ->
+            val a = anchorFor(reg, viewportWidth, viewportHeight)
+            if (!a.visible) return@any false
+            val wr = widgetRect(reg, viewportWidth, viewportHeight)
+            candidateHint.x < wr.right && candidateHint.right > wr.x &&
+                candidateHint.y < wr.bottom && candidateHint.bottom > wr.y
+        }
+        val hintRect = if (hintOverlapsWidget) null else candidateHint
 
         return HudBottomBarLayout(barRect, snapRect, gridRect, hiddenRect, profileRect, undoRect, resetAllRect, flipRect, hintRect, doneRect, atTop)
     }
@@ -573,12 +616,20 @@ class HudEditorController(
         autoFlippedToTop = !toolbarAtTop && (updated.y + h > viewportHeight - 60)
     }
 
-    fun endDrag() {
+    fun endDrag(viewportWidth: Int = 0, viewportHeight: Int = 0) {
         dragSnapshotBefore?.let { pushUndoSnapshot(it) }
         dragSnapshotBefore = null
         draggingAnchorKey = null
         activeSnapLines.clear()
-        autoFlippedToTop = false
+        // Keep toolbar flipped to top if a visible widget remains dropped in the bottom dock zone
+        autoFlippedToTop = if (!toolbarAtTop && viewportHeight > 0) {
+            widgets().any { reg ->
+                val a = anchorFor(reg, viewportWidth, viewportHeight)
+                a.visible && (a.y + reg.widget.baseHeight * a.scale > viewportHeight - 54)
+            }
+        } else {
+            false
+        }
     }
 
     fun beginContextScaleDrag(anchorKey: String) {
@@ -592,11 +643,14 @@ class HudEditorController(
     }
 
     fun resetAllPositions() {
+        val beforeBatch = mutableListOf<HudAnchor>()
         for (reg in widgets()) {
-            val before = anchorFor(reg)
+            beforeBatch.add(anchorFor(reg))
             runtime.resetHudAnchor(reg.widget.anchorKey)
-            pushUndoSnapshot(before)
         }
+        pushUndoBatch(beforeBatch)
+        clearResetConfirm()
+        autoFlippedToTop = false
         contextMenu = null
     }
 
@@ -682,13 +736,16 @@ class HudEditorController(
     }
 
     fun showAllHidden() {
+        val beforeBatch = mutableListOf<HudAnchor>()
         for (reg in widgets()) {
             val cur = anchorFor(reg)
             if (!cur.visible) {
+                beforeBatch.add(cur)
                 runtime.updateHudAnchor(cur.copy(visible = true))
-                pushUndoSnapshot(cur)
             }
         }
+        pushUndoBatch(beforeBatch)
+        hiddenDrawerScrollOffset = 0
         hiddenDrawerOpen = false
     }
 
@@ -710,6 +767,9 @@ class HudEditorController(
         resizingAnchorKey = null
         resizingCorner = null
         activeSnapLines.clear()
+        undoStack.clear()
+        redoStack.clear()
+        clearResetConfirm()
         runtime.switchProfile(next)
     }
 }

@@ -49,6 +49,7 @@ class ClickGuiScreen(
 
     private var textInputRegistered: Boolean = false
     private var selectAllArmed: Boolean = false
+    private var suppressNextSlashChar: Boolean = false
 
     override fun isPauseScreen(): Boolean = false
 
@@ -64,8 +65,9 @@ class ClickGuiScreen(
         controller.endActiveDrag()
         controller.cancelTransientEditors()
         controller.closePopovers()
+        modulesController.clearPendingConfirmations()
         controller.persistColumnPreferences()
-        controller.runtime.saveConfig()
+        controller.runtime.saveConfigAsync()
         super.removed()
     }
 
@@ -252,7 +254,18 @@ class ClickGuiScreen(
             }
         }
 
-        // 3. Modules Overlay search / paste Git URL input
+        // 3. Security Modal intercepts ALL keys ahead of Modules search & background layers
+        if (modalController.activeModal != null) {
+            if (key == InputConstants.KEY_ESCAPE) {
+                selectAllArmed = false
+                controller.endActiveDrag()
+                modalController.dismiss()
+                return true
+            }
+            return true
+        }
+
+        // 3a. Modules Overlay search / paste Git URL input
         if (controller.modulesOverlayOpen && modulesController.searchFocused) {
             when (key) {
                 InputConstants.KEY_ESCAPE -> {
@@ -269,6 +282,7 @@ class ClickGuiScreen(
                     selectAllArmed = false
                     val release = modulesController.resolvePastedGitUrl()
                     if (release != null) {
+                        modulesController.searchFocused = false
                         modalController.openInstallPrompt(release)
                     }
                     return true
@@ -300,9 +314,10 @@ class ClickGuiScreen(
             return true
         }
 
-        // 4. Layered Escape dismissal
+        // 4. Layered Escape dismissal (always terminates any active drag!)
         if (key == InputConstants.KEY_ESCAPE) {
             selectAllArmed = false
+            controller.endActiveDrag()
             if (modalController.activeModal != null) {
                 modalController.dismiss()
                 return true
@@ -329,6 +344,7 @@ class ClickGuiScreen(
             }
             if (controller.modulesOverlayOpen) {
                 modulesController.searchFocused = false
+                modulesController.clearPendingConfirmations()
                 controller.modulesOverlayOpen = false
                 return true
             }
@@ -353,13 +369,19 @@ class ClickGuiScreen(
             return true
         }
 
-        // 5. Strict layer-gated ClickGUI search shortcuts & editing (ONLY in primary COLUMNS layer!)
+        // 5. Strict layer-gated ClickGUI search shortcuts & editing (ONLY in primary feature grid!)
         val activeLayer = controller.activeInputLayer(modalController.activeModal != null)
-        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen) {
+        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen || controller.expandedFeatureKey != null) {
             return super.keyPressed(event)
         }
 
-        if (key == InputConstants.KEY_SLASH || (ctrlDown && key == InputConstants.KEY_F)) {
+        if (key == InputConstants.KEY_SLASH && !renderer.searchFocused && controller.searchQuery.isEmpty()) {
+            renderer.searchFocused = true
+            selectAllArmed = false
+            suppressNextSlashChar = true
+            return true
+        }
+        if (ctrlDown && key == InputConstants.KEY_F) {
             renderer.searchFocused = true
             selectAllArmed = false
             return true
@@ -409,6 +431,7 @@ class ClickGuiScreen(
         if (ch.isEmpty() || ch[0].isISOControl()) return super.charTyped(event)
 
         if (controller.capturingKeybind != null) return true
+        if (modalController.activeModal != null) return true
         controller.colorPickerPopover?.let { picker ->
             if (picker.hexFocused) {
                 if (selectAllArmed) {
@@ -439,10 +462,15 @@ class ClickGuiScreen(
             return true
         }
         val activeLayer = controller.activeInputLayer(modalController.activeModal != null)
-        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen) {
+        if (activeLayer != UiClickLayer.COLUMNS || controller.themeViewOpen || controller.expandedFeatureKey != null) {
             return true
         }
-        // Instant type-to-search while browsing ClickGUI
+        if (suppressNextSlashChar && ch == "/") {
+            suppressNextSlashChar = false
+            return true
+        }
+        suppressNextSlashChar = false
+        // Instant type-to-search while browsing ClickGUI feature grid
         if (selectAllArmed) {
             controller.searchQuery = ""
             selectAllArmed = false

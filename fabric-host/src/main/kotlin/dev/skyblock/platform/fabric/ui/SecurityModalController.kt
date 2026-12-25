@@ -21,6 +21,7 @@ sealed interface ActiveSecurityModal {
         val release: RegistryRelease,
         val targetMcVersion: String,
         var riskAcknowledged: Boolean = false,
+        var lastError: String? = null,
     ) : ActiveSecurityModal
 }
 
@@ -89,6 +90,7 @@ class SecurityModalController(
     fun toggleAlphaRiskCheckbox() {
         val modal = activeModal as? ActiveSecurityModal.AlphaMixinWarning ?: return
         modal.riskAcknowledged = !modal.riskAcknowledged
+        modal.lastError = null
     }
 
     fun confirmAlphaInstall(unsafeAlphaEnabled: Boolean): AlphaInstallDecision {
@@ -102,6 +104,8 @@ class SecurityModalController(
         )
         if (decision.allowed) {
             activeModal = null
+        } else {
+            modal.lastError = decision.reason
         }
         return decision
     }

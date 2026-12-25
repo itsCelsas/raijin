@@ -48,13 +48,25 @@ object HubMapTextureCache {
         return TEXTURE_ID
     }
 
-    fun release() {
-        activeTexture?.let { tex ->
-            runCatching { tex.close() }
+    fun release(mc: Minecraft? = null) {
+        val client = mc ?: runCatching { Minecraft.getInstance() }.getOrNull()
+        if (activeTexture != null) {
+            if (client != null) {
+                runCatching { client.textureManager.release(TEXTURE_ID) }
+            } else {
+                runCatching { activeTexture?.close() }
+            }
         }
         activeTexture = null
         cachedKey = null
         cachedHash = 0
+    }
+
+    fun releaseIfMatches(qualifiedKey: String) {
+        val cur = cachedKey ?: return
+        if (cur == qualifiedKey) {
+            release()
+        }
     }
 
     private fun decodeToNativeImage(bytes: ByteArray, cropMode: Boolean): NativeImage {

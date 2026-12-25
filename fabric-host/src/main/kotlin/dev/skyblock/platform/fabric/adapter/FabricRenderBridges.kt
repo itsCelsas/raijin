@@ -144,20 +144,44 @@ class FabricHudRenderContext2D(
     override fun textWidth(text: String): Int = font.width(text)
 
     override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
-        val count = item.count.coerceAtLeast(1)
-        val cacheKey = "${item.minecraftId}#$count"
-        val stack = ITEM_STACK_CACHE.computeIfAbsent(cacheKey) {
-            val id = Identifier.tryParse(item.minecraftId) ?: return@computeIfAbsent ItemStack.EMPTY
-            val mcItem = BuiltInRegistries.ITEM.getValue(id)
-            ItemStack(mcItem, count)
-        }
+        val stack = resolveCachedItemStack(item.minecraftId, item.count)
         if (!stack.isEmpty) {
             graphics.item(stack, x, y)
         }
     }
 
     companion object {
-        private val ITEM_STACK_CACHE = java.util.concurrent.ConcurrentHashMap<String, ItemStack>()
+        private const val MAX_ITEM_CACHE = 512
+        private val itemCacheLock = Any()
+        private val ITEM_LOOKUP_CACHE = object : LinkedHashMap<String, net.minecraft.world.item.Item>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, net.minecraft.world.item.Item>?): Boolean =
+                size > MAX_ITEM_CACHE
+        }
+        private val SINGLE_STACK_CACHE = object : LinkedHashMap<String, ItemStack>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ItemStack>?): Boolean =
+                size > MAX_ITEM_CACHE
+        }
+
+        @JvmStatic
+        fun resolveCachedItemStack(minecraftId: String, rawCount: Int): ItemStack {
+            val count = rawCount.coerceIn(1, 99)
+            synchronized(itemCacheLock) {
+                if (count == 1) {
+                    SINGLE_STACK_CACHE[minecraftId]?.let { return it }
+                }
+                val mcItem = ITEM_LOOKUP_CACHE[minecraftId] ?: run {
+                    val id = Identifier.tryParse(minecraftId) ?: return ItemStack.EMPTY
+                    val resolved = BuiltInRegistries.ITEM.getValue(id)
+                    ITEM_LOOKUP_CACHE[minecraftId] = resolved
+                    resolved
+                }
+                val stack = ItemStack(mcItem, count)
+                if (count == 1) {
+                    SINGLE_STACK_CACHE[minecraftId] = stack
+                }
+                return stack
+            }
+        }
     }
 
     override fun drawTexture(

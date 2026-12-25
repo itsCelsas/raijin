@@ -22,6 +22,7 @@ data class StrataCommandActions(
     val listProfiles: () -> Unit = {},
     val createProfile: (String) -> Unit = { switchProfile(it) },
     val deleteProfile: (String) -> Unit = {},
+    val showProfileUsage: (String) -> Unit = {},
     val openDevConsole: () -> Unit = {},
     val resetLayout: () -> Unit = {},
     val resetHud: () -> Unit = {},
@@ -110,50 +111,45 @@ object StrataBrand {
             if (argument != null) {
                 profileNode
                     .then(
-                        literal("use").then(
-                            argument("name", StringArgumentType.word())
-                                .suggests { _, builder ->
-                                    for (p in actions.profileSuggestions()) builder.suggest(p)
-                                    builder.buildFuture()
-                                }
-                                .executes { ctx ->
-                                    actions.switchProfile(StringArgumentType.getString(ctx, "name"))
-                                    1
-                                }
-                        )
+                        literal("use")
+                            .executes { actions.showProfileUsage("Usage: /strata profile use <name>"); 1 }
+                            .then(
+                                argument("name", StringArgumentType.word())
+                                    .suggests { _, builder ->
+                                        for (p in actions.profileSuggestions()) builder.suggest(p)
+                                        builder.buildFuture()
+                                    }
+                                    .executes { ctx ->
+                                        actions.switchProfile(StringArgumentType.getString(ctx, "name"))
+                                        1
+                                    }
+                            )
                     )
                     .then(
-                        literal("create").then(
-                            argument("name", StringArgumentType.word())
-                                .executes { ctx ->
-                                    actions.createProfile(StringArgumentType.getString(ctx, "name"))
-                                    1
-                                }
-                        )
+                        literal("create")
+                            .executes { actions.showProfileUsage("Usage: /strata profile create <name>"); 1 }
+                            .then(
+                                argument("name", StringArgumentType.word())
+                                    .executes { ctx ->
+                                        actions.createProfile(StringArgumentType.getString(ctx, "name"))
+                                        1
+                                    }
+                            )
                     )
                     .then(
-                        literal("delete").then(
-                            argument("name", StringArgumentType.word())
-                                .suggests { _, builder ->
-                                    for (p in actions.profileSuggestions()) builder.suggest(p)
-                                    builder.buildFuture()
-                                }
-                                .executes { ctx ->
-                                    actions.deleteProfile(StringArgumentType.getString(ctx, "name"))
-                                    1
-                                }
-                        )
-                    )
-                    .then(
-                        argument("name", StringArgumentType.word())
-                            .suggests { _, builder ->
-                                for (p in actions.profileSuggestions()) builder.suggest(p)
-                                builder.buildFuture()
-                            }
-                            .executes { ctx ->
-                                actions.switchProfile(StringArgumentType.getString(ctx, "name"))
-                                1
-                            }
+                        literal("delete")
+                            .executes { actions.showProfileUsage("Usage: /strata profile delete <name>"); 1 }
+                            .then(
+                                argument("name", StringArgumentType.word())
+                                    .suggests { _, builder ->
+                                        for (p in actions.profileSuggestions()) builder.suggest(p)
+                                        builder.buildFuture()
+                                    }
+                                    .executes { ctx ->
+                                        actions.deleteProfile(StringArgumentType.getString(ctx, "name"))
+                                        1
+                                    }
+                            )
                     )
             }
             rootBuilder.then(profileNode)

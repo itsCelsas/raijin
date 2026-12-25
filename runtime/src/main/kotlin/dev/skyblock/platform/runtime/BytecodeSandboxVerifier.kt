@@ -54,13 +54,15 @@ class BytecodeSandboxVerifier {
         var scanned = 0
 
         if (Files.isDirectory(archivePath)) {
-            Files.walk(archivePath)
-                .filter { Files.isRegularFile(it) && it.toString().endsWith(".class") }
-                .forEach { classFile ->
-                    scanned++
-                    val rel = archivePath.relativize(classFile).toString()
-                    violations.addAll(scanClassBytes(rel, Files.readAllBytes(classFile)))
-                }
+            Files.walk(archivePath).use { stream ->
+                stream
+                    .filter { Files.isRegularFile(it) && it.toString().endsWith(".class") }
+                    .forEach { classFile ->
+                        scanned++
+                        val rel = archivePath.relativize(classFile).toString()
+                        violations.addAll(scanClassBytes(rel, Files.readAllBytes(classFile)))
+                    }
+            }
         } else {
             JarFile(archivePath.toFile()).use { jar ->
                 val entries = jar.entries()
@@ -322,7 +324,10 @@ class BytecodeSandboxVerifier {
             owner == "java/util/concurrent/Executors" ||
             owner == "java/util/concurrent/ThreadPoolExecutor" ||
             owner == "java/util/concurrent/ScheduledThreadPoolExecutor" ||
-            owner == "java/util/concurrent/ForkJoinPool"
+            owner == "java/util/concurrent/ForkJoinPool" ||
+            owner == "java/util/concurrent/ForkJoinTask" ||
+            owner == "java/util/concurrent/RecursiveTask" ||
+            owner == "java/util/concurrent/RecursiveAction"
         ) {
             return "Raw thread and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
         }
@@ -356,6 +361,9 @@ class BytecodeSandboxVerifier {
             "runAsync",
             "supplyAsync",
             "delayedExecutor",
+            "completeAsync",
+            "orTimeout",
+            "completeOnTimeout",
         )
 
         private val FORBIDDEN_SYSTEM_METHODS = setOf(
@@ -368,7 +376,9 @@ class BytecodeSandboxVerifier {
             "getProperty",
             "setProperty",
             "getProperties",
+            "setProperties",
             "clearProperty",
+            "console",
             "setIn",
             "setOut",
             "setErr",

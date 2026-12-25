@@ -124,12 +124,26 @@ class GuiGraphicsUiCanvas(
     override fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean =
         UiSurfaceTextureAtlas.drawAlphaChecker(graphics, x, y, w, h)
 
+    private var backdropBlurred = false
+
     override fun blurBackdrop() {
-        runCatching { graphics.blurBeforeThisStratum() }
+        if (backdropBlurred) return
+        backdropBlurred = true
+        try {
+            graphics.blurBeforeThisStratum()
+        } catch (_: IllegalStateException) {
+            // Another mod (e.g. PolyBlur / OneConfig) already blurred this frame
+        }
     }
 
-    private fun styledComponent(text: String, bold: Boolean): Component =
-        Component.literal(text).withStyle(if (bold) STRATA_BOLD_STYLE else STRATA_REGULAR_STYLE)
+    private fun styledComponent(text: String, bold: Boolean): Component {
+        val cache = if (bold) BOLD_COMPONENT_CACHE else REGULAR_COMPONENT_CACHE
+        return synchronized(cache) {
+            cache.getOrPut(text) {
+                Component.literal(text).withStyle(if (bold) STRATA_BOLD_STYLE else STRATA_REGULAR_STYLE)
+            }
+        }
+    }
 
     private fun snapCoord(v: Float): Float {
         val d = pixelDensity.coerceIn(1, 4).toFloat()
@@ -169,11 +183,15 @@ class GuiGraphicsUiCanvas(
 
     override fun measureStyledText(text: String, scale: Float, bold: Boolean): Int {
         if (text.isEmpty()) return 0
-        return (font.width(styledComponent(text, bold)) * scale).roundToInt()
+        val cache = if (bold) BOLD_WIDTH_CACHE else REGULAR_WIDTH_CACHE
+        val baseWidth = synchronized(cache) {
+            cache.getOrPut(text) { font.width(styledComponent(text, bold)) }
+        }
+        return (baseWidth * scale).roundToInt()
     }
 
     override fun lineHeight(scale: Float): Int =
-        (font.lineHeight * scale).roundToInt().coerceAtLeast(6)
+        (9.5f * scale).roundToInt().coerceAtLeast(6)
 
     override fun pushScissor(x: Int, y: Int, w: Int, h: Int) {
         val rw = w.coerceAtLeast(0)
@@ -192,6 +210,19 @@ class GuiGraphicsUiCanvas(
         private val STRATA_BOLD_STYLE: Style = Style.EMPTY.withFont(
             FontDescription.Resource(Identifier.fromNamespaceAndPath("skyblock-platform", "strata_ui_bold"))
         )
+        private const val MAX_TEXT_CACHE = 512
+        private val REGULAR_COMPONENT_CACHE = object : LinkedHashMap<String, Component>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
+        }
+        private val BOLD_COMPONENT_CACHE = object : LinkedHashMap<String, Component>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
+        }
+        private val REGULAR_WIDTH_CACHE = object : LinkedHashMap<String, Int>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
+        }
+        private val BOLD_WIDTH_CACHE = object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
+        }
 
         fun resolveGuiScale(): Int = try {
             Minecraft.getInstance().window.guiScale.coerceIn(1, 4)

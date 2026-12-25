@@ -358,14 +358,14 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Crisp symmetrical 3-quad vector chevron pointing down (expanded=true) or right (expanded=false).
+     * Crisp symmetrical vector chevron pointing down (expanded=true) or right (expanded=false).
      */
     fun drawChevron(canvas: UiCanvas, cx: Float, cy: Float, expanded: Boolean, argb: Int) {
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val x = (cx * d).roundToInt()
         val y = (cy * d).roundToInt()
-        val t = max(1, (0.9f * d).roundToInt())
-        val step = max(1, (1.1f * d).roundToInt())
+        val t = max(1, (1.05f * d).roundToInt())
+        val step = max(1, (1.35f * d).roundToInt())
         canvas.withPhysicalPixels {
             if (expanded) {
                 canvas.fillPhysicalRect(x - step * 2, y - step, t, t, argb)
@@ -512,6 +512,86 @@ object UiDrawPrimitives {
         fillRoundedRect(canvas, x.toFloat(), thumbY.toFloat(), 4f, thumbH.toFloat(), 2f, multiplyAlpha(accentArgb, 0.85))
     }
 
+    /**
+     * Shared centered action button primitive so every button label across Strata is mathematically
+     * centered horizontally and vertically regardless of font width.
+     */
+    fun drawActionButton(
+        canvas: UiCanvas,
+        rect: UiRect,
+        label: String,
+        bgArgb: Int,
+        borderArgb: Int,
+        textArgb: Int,
+        radius: Float = 5f,
+        scale: Float = 0.80f,
+        bold: Boolean = false,
+        drawBorder: Boolean = true,
+    ) {
+        fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, bgArgb)
+        if (drawBorder && ((borderArgb ushr 24) and 0xFF) > 0) {
+            strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, borderArgb, 1f)
+        }
+        val availW = (rect.w - 8).coerceAtLeast(8)
+        val clipped = UiTextUtils.truncate(label, availW) { canvas.measureStyledText(it, scale, bold) }
+        val textW = canvas.measureStyledText(clipped, scale, bold)
+        val tx = rect.x + (rect.w - textW) / 2f
+        val ty = rect.y + (rect.h - canvas.lineHeight(scale)) / 2f
+        canvas.drawStyledText(clipped, tx, ty, textArgb, scale, shadow = false, bold = bold)
+    }
+
+    /**
+     * Draws truncated text with inline query match highlighting (subtle accent pill + bright accent text).
+     */
+    fun drawTextTruncatedHighlighted(
+        canvas: UiCanvas,
+        text: String,
+        query: String,
+        x: Float,
+        y: Float,
+        maxWidth: Int,
+        argb: Int,
+        highlightArgb: Int,
+        scale: Float = 1f,
+        bold: Boolean = false,
+    ): String {
+        val clipped = UiTextUtils.truncate(text, maxWidth) { canvas.measureStyledText(it, scale, bold) }
+        if (clipped.isEmpty()) return clipped
+        val q = query.trim()
+        if (q.isEmpty()) {
+            canvas.drawStyledText(clipped, x, y, argb, scale, shadow = false, bold = bold)
+            return clipped
+        }
+        val idx = clipped.indexOf(q, ignoreCase = true)
+        if (idx < 0) {
+            canvas.drawStyledText(clipped, x, y, argb, scale, shadow = false, bold = bold)
+            return clipped
+        }
+        val before = clipped.substring(0, idx)
+        val match = clipped.substring(idx, (idx + q.length).coerceAtMost(clipped.length))
+        val after = clipped.substring((idx + q.length).coerceAtMost(clipped.length))
+        val beforeW = if (before.isEmpty()) 0 else canvas.measureStyledText(before, scale, bold)
+        val matchW = canvas.measureStyledText(match, scale, bold)
+        val lh = canvas.lineHeight(scale)
+        fillRoundedRect(
+            canvas,
+            x + beforeW - 1.5f,
+            y - 1f,
+            matchW + 3f,
+            lh + 2f,
+            2.5f,
+            multiplyAlpha(highlightArgb, 0.24),
+        )
+        if (before.isNotEmpty()) {
+            canvas.drawStyledText(before, x, y, argb, scale, shadow = false, bold = bold)
+        }
+        canvas.drawStyledText(match, x + beforeW, y, blendOver(highlightArgb, 0xFFFFFF, 0.35), scale, shadow = false, bold = true)
+        if (after.isNotEmpty()) {
+            canvas.drawStyledText(after, x + beforeW + matchW, y, argb, scale, shadow = false, bold = bold)
+        }
+        return clipped
+    }
+
     fun drawTextTruncated(
         canvas: UiCanvas,
         text: String,
@@ -575,20 +655,40 @@ object UiDrawPrimitives {
         if (!hint.isNullOrEmpty()) totalH += 6 + lineHBody
 
         val boxW = (contentW + padX * 2).coerceIn(112, maxContentW + padX * 2)
-        var tx = if (avoidRect != null) {
+        var tx: Int
+        var ty: Int
+        if (avoidRect != null) {
             val rightCandidate = avoidRect.right + 10
             val leftCandidate = avoidRect.x - boxW - 10
+            val belowCandidate = avoidRect.bottom + 8
+            val aboveCandidate = avoidRect.y - totalH - 8
             when {
-                rightCandidate + boxW <= viewportWidth - 8 -> rightCandidate
-                leftCandidate >= 8 -> leftCandidate
-                else -> (mouseX + 14).coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
+                rightCandidate + boxW <= viewportWidth - 8 -> {
+                    tx = rightCandidate
+                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                }
+                leftCandidate >= 8 -> {
+                    tx = leftCandidate
+                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                }
+                belowCandidate + totalH <= viewportHeight - 8 -> {
+                    tx = mouseX.coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
+                    ty = belowCandidate
+                }
+                aboveCandidate >= 8 -> {
+                    tx = mouseX.coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
+                    ty = aboveCandidate
+                }
+                else -> {
+                    tx = (mouseX + 14).coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
+                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                }
             }
         } else {
-            var x = mouseX + 14
-            if (x + boxW > viewportWidth - 8) x = (mouseX - boxW - 12).coerceAtLeast(8)
-            x
+            tx = mouseX + 14
+            if (tx + boxW > viewportWidth - 8) tx = (mouseX - boxW - 12).coerceAtLeast(8)
+            ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
         }
-        var ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
 
         drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x7A)
         fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFA1B2232.toInt())

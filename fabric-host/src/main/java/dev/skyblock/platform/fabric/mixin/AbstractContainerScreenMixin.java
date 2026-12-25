@@ -210,10 +210,12 @@ public abstract class AbstractContainerScreenMixin<T extends AbstractContainerMe
             graphics.fill(slot.x, slot.y, slot.x + 16, slot.y + 16, overlay.getBackgroundColor());
         }
         if (overlay.getOverlayItem() != null) {
-            Identifier itemId = Identifier.tryParse(overlay.getOverlayItem().getMinecraftId());
-            if (itemId != null) {
-                Item mcItem = BuiltInRegistries.ITEM.getValue(itemId);
-                graphics.item(new ItemStack(mcItem, Math.max(1, overlay.getOverlayItem().getCount())), slot.x, slot.y);
+            ItemStack overlayStack = dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.resolveCachedItemStack(
+                overlay.getOverlayItem().getMinecraftId(),
+                overlay.getOverlayItem().getCount()
+            );
+            if (!overlayStack.isEmpty()) {
+                graphics.item(overlayStack, slot.x, slot.y);
             }
         }
         if (overlay.getBorderColor() != null) {

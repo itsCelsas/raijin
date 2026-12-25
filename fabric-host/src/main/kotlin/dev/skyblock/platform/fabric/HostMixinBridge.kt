@@ -87,28 +87,45 @@ class HostMixinBridge(
 
     @Volatile
     private var cachedVisualEnv: VisualEnvironmentOverride? = null
+    private val visualEnvGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var clientThread: Thread? = null
 
     private var entityCacheFrameId: Long = 0L
-    private val entityOverrideFrameCache = HashMap<Int, EntityRenderOverride?>(128)
+    private val entityOverrideFrameCache = HashMap<Int, EntityRenderOverride?>(256)
     private var entityCacheThread: Thread? = null
 
     fun refreshVisualEnvironmentCache() {
+        clientThread = Thread.currentThread()
         val rt = runtimeProvider()
-        cachedVisualEnv = if (rt != null && rt.hooks.hasVisualEnvironmentHooks()) {
+        val gen = visualEnvGeneration.get()
+        val computed = if (rt != null && rt.hooks.hasVisualEnvironmentHooks()) {
             rt.hooks.dispatchVisualEnvironment()
         } else {
             NO_OP_VISUAL_ENV
         }
+        if (visualEnvGeneration.get() == gen) {
+            cachedVisualEnv = computed
+        }
     }
 
     fun invalidateVisualEnvironmentCache() {
+        visualEnvGeneration.incrementAndGet()
         cachedVisualEnv = null
+        if (entityCacheThread === Thread.currentThread()) {
+            entityOverrideFrameCache.clear()
+        } else {
+            entityCacheFrameId = 0L
+        }
     }
 
     fun beginRenderFrame() {
+        val current = Thread.currentThread()
+        clientThread = current
         entityCacheFrameId++
         entityOverrideFrameCache.clear()
-        entityCacheThread = Thread.currentThread()
+        entityCacheThread = current
     }
 
     fun hasEntityRenderHooks(): Boolean = runtimeProvider()?.hooks?.hasEntityRenderHooks() == true
@@ -162,8 +179,7 @@ class HostMixinBridge(
         if (!entityRenderGate.tryEnter()) return null
         return try {
             val result = rt.hooks.dispatchEntityRender(FabricSkyblockStateParser.parseEntity(entity))
-            if (onRenderThread) {
-                if (entityOverrideFrameCache.size > 1024) entityOverrideFrameCache.clear()
+            if (onRenderThread && entityOverrideFrameCache.size < 4096) {
                 entityOverrideFrameCache[entity.id] = result
             }
             result
@@ -324,8 +340,16 @@ class HostMixinBridge(
         val rt = runtimeProvider() ?: return NO_OP_VISUAL_ENV
         if (!rt.hooks.hasVisualEnvironmentHooks()) return NO_OP_VISUAL_ENV
         cachedVisualEnv?.let { return it }
+        // Never invoke module VisualEnvironmentHooks off the client thread (e.g. OpenAL sound thread)
+        val ct = clientThread
+        if (ct != null && Thread.currentThread() !== ct) {
+            return cachedVisualEnv ?: NO_OP_VISUAL_ENV
+        }
+        val gen = visualEnvGeneration.get()
         val fresh = rt.hooks.dispatchVisualEnvironment()
-        cachedVisualEnv = fresh
+        if (visualEnvGeneration.get() == gen) {
+            cachedVisualEnv = fresh
+        }
         return fresh
     }
 

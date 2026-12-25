@@ -144,8 +144,8 @@ object SkyblockPlatformMod : ClientModInitializer {
                 if (mc.isSameThread) task() else mc.execute(task)
             },
         )
-        runtime.hooks.onCustomImageDisposed = {
-            Minecraft.getInstance().execute { HubMapTextureCache.release() }
+        runtime.hooks.onCustomImageDisposed = { qualifiedKey ->
+            Minecraft.getInstance().execute { HubMapTextureCache.releaseIfMatches(qualifiedKey) }
         }
         runtime.hooks.onVisualEnvironmentHooksChanged = {
             mixinBridge.invalidateVisualEnvironmentCache()
@@ -250,10 +250,12 @@ object SkyblockPlatformMod : ClientModInitializer {
             runtime.tick(tickCounter)
 
             if (mc.gui.screen() == null && mc.isWindowActive) {
-                val activeCodes = runtime.activeKeybinds().map { it.defaultKeyCode }.toSet()
+                val activeCodes = runtime.activeEncodedKeybindCodes()
+                val mouseMask = if (activeCodes.any { it < 0 }) {
+                    runCatching { org.lwjgl.sdl.SDLMouse.SDL_GetMouseState(null, null) }.getOrDefault(0)
+                } else 0
                 for (code in activeCodes) {
-                    if (code <= 0) continue
-                    val down = InputConstants.isKeyDown(code)
+                    val down = isEncodedInputDown(code, { k -> InputConstants.isKeyDown(k) }, { mouseMask })
                     if (down && previouslyDownKeybinds.add(code)) {
                         runtime.dispatchKeybindPress(code)
                     } else if (!down) {
@@ -269,10 +271,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                 openClickGui()
             }
             while (hotReloadKey.consumeClick()) {
-                val ctrlDown = mc.hasControlDown()
-                if (ctrlDown) {
-                    devOverlayController.reloadActiveDevModule()
-                }
+                devOverlayController.reloadActiveDevModule()
             }
         }
 
@@ -313,9 +312,13 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
 
+        // Reset per-frame entity override cache at the start of world rendering (before entity extraction)
+        LevelRenderEvents.START_MAIN.register { _ ->
+            mixinBridge.beginRenderFrame()
+        }
+
         // 3D World render bridge (MC 26.3 SubmitNodeCollector + DrawableGizmoPrimitives)
         LevelRenderEvents.COLLECT_SUBMITS.register { context ->
-            mixinBridge.beginRenderFrame()
             val hasRenderers = runtime.hasWorldRenderers()
             val hasHighlights = runtime.hooks.hasBlockHighlightHooks()
             if (!hasRenderers && !hasHighlights) return@register
@@ -352,13 +355,21 @@ object SkyblockPlatformMod : ClientModInitializer {
                 argument = { name, type -> ClientCommands.argument(name, type) },
                 actions = StrataCommandActions(
                     openClickGui = {
+                        clickGuiController.endActiveDrag()
                         clickGuiController.modulesOverlayOpen = false
                         clickGuiController.devConsoleOpen = false
+                        clickGuiController.themeViewOpen = false
                         openClickGui()
                     },
-                    openHudEditor = { openHudEditor(returnToClickGui = false) },
+                    openHudEditor = {
+                        clickGuiController.endActiveDrag()
+                        clickGuiController.themeViewOpen = false
+                        openHudEditor(returnToClickGui = false)
+                    },
                     openModules = {
+                        clickGuiController.endActiveDrag()
                         clickGuiController.devConsoleOpen = false
+                        clickGuiController.themeViewOpen = false
                         clickGuiController.modulesOverlayOpen = true
                         openClickGui()
                     },
@@ -367,26 +378,28 @@ object SkyblockPlatformMod : ClientModInitializer {
                         clickGuiController.devOverlayVisible = next
                         devOverlayController.visible = next
                         runtime.setUiPreference("dev.hudOverlayVisible", next.toString())
-                        runtime.saveConfig()
+                        runtime.saveConfigAsync()
                         versionAdapter.displayLocalChat(
                             "${StrataBrand.CHAT_PREFIX} Dev HUD monitor ${if (next) "enabled" else "hidden"}."
                         )
                     },
                     openDevConsole = {
+                        clickGuiController.endActiveDrag()
                         clickGuiController.modulesOverlayOpen = false
+                        clickGuiController.themeViewOpen = false
                         clickGuiController.devConsoleOpen = true
                         openClickGui()
                     },
                     resetLayout = {
-                        clickGuiController.resetLayout(960, 540)
-                        runtime.saveConfig()
-                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Reset ClickGUI layout.")
+                        clickGuiController.resetUiState(960, 540)
+                        runtime.saveConfigAsync()
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Reset ClickGUI scale, filters, and layout.")
                     },
                     resetHud = {
                         for (reg in runtime.registeredHudWidgets()) {
                             runtime.resetHudAnchor(reg.widget.anchorKey)
                         }
-                        runtime.saveConfig()
+                        runtime.saveConfigAsync()
                         versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Reset all HUD positions.")
                     },
                     reloadActiveDevModule = {
@@ -404,7 +417,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                         val mods = runtime.loadedModules()
                         val featureMods = mods.count { it.featuresById.isNotEmpty() }
                         val libMods = mods.count { it.manifest.isLibraryModule && it.featuresById.isEmpty() }
-                        val totalFeatures = mods.sumOf { it.featuresById.size }
+                        val totalCatalogSlots = clickGuiController.totalCatalogSlotCount()
                         val enabledFeatures = mods.sumOf { m ->
                             m.featuresById.keys.count { fid ->
                                 runtime.featureState(m.manifest.id, fid) == dev.skyblock.platform.sdk.LifecycleState.ENABLED
@@ -418,7 +431,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                         val libPart = if (libMods > 0) "+$libMods lib" else ""
                         val crashPart = if (crashed > 0) " · $crashed crashed" else ""
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} ${runtime.activeProfileName} · ${featureMods}${libPart} mods · $enabledFeatures/$totalFeatures on$crashPart"
+                            "${StrataBrand.CHAT_PREFIX} ${runtime.activeProfileName} · ${featureMods}${libPart} mods · $enabledFeatures/$totalCatalogSlots on$crashPart"
                         )
                     },
                     saveConfig = {
@@ -441,7 +454,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                             )
                         } else {
                             runtime.switchProfile(name)
-                            runtime.saveConfig()
+                            runtime.saveConfigAsync()
                             versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched profile to '${runtime.activeProfileName}'.")
                         }
                     },
@@ -449,20 +462,23 @@ object SkyblockPlatformMod : ClientModInitializer {
                         val ok = runtime.createProfile(name, copyFromCurrent = true)
                         if (ok) {
                             runtime.switchProfile(name)
-                            runtime.saveConfig()
+                            runtime.saveConfigAsync()
                             versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Created & switched to profile '$name'.")
                         } else {
-                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Profile '$name' already exists or is invalid.")
+                            versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Profile '$name' already exists or is reserved/invalid.")
                         }
                     },
                     deleteProfile = { name ->
                         val ok = runtime.deleteProfile(name)
                         if (ok) {
-                            runtime.saveConfig()
+                            runtime.saveConfigAsync()
                             versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Deleted profile '$name'. Active: '${runtime.activeProfileName}'.")
                         } else {
                             versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Cannot delete profile '$name'.")
                         }
+                    },
+                    showProfileUsage = { usage ->
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} $usage")
                     },
                     reloadModuleById = { moduleId ->
                         val ok = devOverlayController.reloadModule(moduleId)
@@ -534,7 +550,23 @@ object SkyblockPlatformMod : ClientModInitializer {
         )
     }
 
+    fun isEncodedInputDown(
+        code: Int,
+        keyDownCheck: (Int) -> Boolean,
+        mouseMaskProvider: () -> Int,
+    ): Boolean = when {
+        code > 0 -> keyDownCheck(code)
+        code in -108..-101 -> {
+            val sdlButton = -100 - code
+            val mask = mouseMaskProvider()
+            (mask and (1 shl (sdlButton - 1))) != 0
+        }
+        else -> false
+    }
+
     fun openHudEditor(returnToClickGui: Boolean = false) {
+        clickGuiController.endActiveDrag()
+        clickGuiController.themeViewOpen = false
         versionAdapter.openScreen(
             HudEditorScreen(
                 controller = hudEditorController,
@@ -547,9 +579,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                 },
                 onOpenSettingsFor = { modId, featId ->
                     clickGuiController.searchQuery = ""
-                    clickGuiController.modulesOverlayOpen = false
-                    clickGuiController.devConsoleOpen = false
-                    clickGuiController.expandedFeatureKey = modId to featId
+                    clickGuiController.openFeatureInspector(modId, featId)
                     openClickGui()
                 },
             )

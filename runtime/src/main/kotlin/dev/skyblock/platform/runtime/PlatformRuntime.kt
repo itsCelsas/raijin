@@ -34,6 +34,7 @@ import dev.skyblock.platform.sdk.HudRenderContext2D
 import dev.skyblock.platform.sdk.HudWidget
 import dev.skyblock.platform.sdk.HypixelLocation
 import dev.skyblock.platform.sdk.KeybindCallback
+import dev.skyblock.platform.sdk.KeybindField
 import dev.skyblock.platform.sdk.KeybindHandle
 import dev.skyblock.platform.sdk.LifecycleState
 import dev.skyblock.platform.sdk.MapDataSnapshot
@@ -302,6 +303,10 @@ class PlatformRuntime(
     private val diagSeq = AtomicInteger(0)
     private val diagnosticEntries = CopyOnWriteArrayList<DiagnosticEntry>()
     private val asyncExecutor = HostScheduler.newDaemonExecutor()
+    private val configWriterExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "strata-config-writer").apply { isDaemon = true }
+    }
+    private val moduleTrackers = ConcurrentHashMap<String, FeatureResourceTracker>()
 
     val boundary = FeatureBoundary(
         onFeatureTrip = { key, error, swept ->
@@ -381,7 +386,7 @@ class PlatformRuntime(
     @Synchronized
     fun createProfile(profileName: String, copyFromCurrent: Boolean = false): Boolean {
         val clean = profileName.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty() || clean.lowercase() in RESERVED_PROFILE_NAMES) return false
         synchronized(profiles) {
             if (profiles.containsKey(clean)) return false
             profiles[clean] = if (copyFromCurrent) {
@@ -422,24 +427,25 @@ class PlatformRuntime(
         onConfigOrProfileMutated?.invoke()
     }
 
-    @Synchronized
-    fun saveConfig(): Boolean {
-        return try {
-            val profileSnapshots = synchronized(profiles) {
-                LinkedHashMap<String, ConfigProfile>().apply {
-                    for ((k, p) in profiles) {
-                        put(k, StrataConfigStore.snapshotProfile(p))
-                    }
+    private fun capturePersistedStateSnapshot(): PersistedStrataState {
+        val profileSnapshots = synchronized(profiles) {
+            LinkedHashMap<String, ConfigProfile>().apply {
+                for ((k, p) in profiles) {
+                    put(k, StrataConfigStore.snapshotProfile(p))
                 }
             }
-            val state = PersistedStrataState(
-                activeProfileName = activeProfileName,
-                uiTint = uiTintConfig,
-                profiles = profileSnapshots,
-                uiPreferences = synchronized(uiPreferences) { LinkedHashMap(uiPreferences) },
-            )
+        }
+        return PersistedStrataState(
+            activeProfileName = activeProfileName,
+            uiTint = uiTintConfig,
+            profiles = profileSnapshots,
+            uiPreferences = synchronized(uiPreferences) { LinkedHashMap(uiPreferences) },
+        )
+    }
+
+    private fun writePersistedState(state: PersistedStrataState): Boolean {
+        return try {
             StrataConfigStore.save(dataRoot, state)
-            configDirty = false
             lastConfigSaveMs = System.currentTimeMillis()
             true
         } catch (t: Throwable) {
@@ -455,6 +461,35 @@ class PlatformRuntime(
             )
             false
         }
+    }
+
+    /**
+     * Snapshots config synchronously on the caller's thread and offloads JSON encoding, disk write,
+     * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls.
+     */
+    fun saveConfigAsync() {
+        val state = capturePersistedStateSnapshot()
+        configDirty = false
+        lastConfigSaveMs = System.currentTimeMillis()
+        if (!configWriterExecutor.isShutdown) {
+            configWriterExecutor.execute {
+                if (!writePersistedState(state)) {
+                    configDirty = true
+                }
+            }
+        } else {
+            if (!writePersistedState(state)) {
+                configDirty = true
+            }
+        }
+    }
+
+    @Synchronized
+    fun saveConfig(): Boolean {
+        val state = capturePersistedStateSnapshot()
+        val ok = writePersistedState(state)
+        if (ok) configDirty = false
+        return ok
     }
 
     @Synchronized
@@ -687,20 +722,53 @@ class PlatformRuntime(
         }
 
         val duration = elapsedMs(startNs)
-        registerModuleInternal(
-            manifest = manifest,
-            instance = moduleInstance,
-            channel = channel,
-            archivePath = archivePath,
-            classLoader = loader,
-            commitSha = verifiedCommit,
-            reloadDurationMs = duration,
-        )
+        val registered = try {
+            registerModuleInternal(
+                manifest = manifest,
+                instance = moduleInstance,
+                channel = channel,
+                archivePath = archivePath,
+                classLoader = loader,
+                commitSha = verifiedCommit,
+                reloadDurationMs = duration,
+                skipAutoEnable = isReload,
+            )
+            true
+        } catch (t: Throwable) {
+            moduleTrackers.remove(manifest.id)?.sweepAll()
+            runCatching { loader.close() }
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = manifest.id,
+                    featureId = null,
+                    title = "Failed to load ${manifest.id} (${t::class.simpleName})",
+                    detail = t.message ?: "Unhandled exception in module onLoad",
+                )
+            )
+            return ModuleLoadResult(
+                false,
+                manifest.id,
+                elapsedMs(startNs),
+                "Module '${manifest.id}' failed during onLoad: ${t.message ?: t::class.simpleName}",
+            )
+        }
 
-        // Restore previously enabled features on hot reload (resets crashed circuit breakers too!)
-        for (fid in previouslyEnabled) {
-            if (loadedModules[manifest.id]?.featuresById?.containsKey(fid) == true) {
-                enableFeature(manifest.id, fid)
+        // Restore previously enabled features on hot reload (runs onEnable at most once per feature)
+        if (registered && isReload) {
+            val persisted = activeProfile.enabledFeatures.toSet()
+            val toRestore = linkedSetOf<String>()
+            toRestore.addAll(previouslyEnabled)
+            loadedModules[manifest.id]?.featuresById?.keys?.forEach { fid ->
+                if (FeatureKey(manifest.id, fid).toString() in persisted) {
+                    toRestore.add(fid)
+                }
+            }
+            for (fid in toRestore) {
+                if (loadedModules[manifest.id]?.featuresById?.containsKey(fid) == true) {
+                    enableFeature(manifest.id, fid)
+                }
             }
         }
 
@@ -816,6 +884,7 @@ class PlatformRuntime(
         classLoader: IsolatedModuleClassLoader?,
         commitSha: String,
         reloadDurationMs: Long,
+        skipAutoEnable: Boolean = false,
     ) {
         val modCtx = createModuleContext(manifest)
         instance.onLoad(modCtx)
@@ -842,12 +911,14 @@ class PlatformRuntime(
             boundary.setState(key, LifecycleState.DISABLED)
         }
 
-        // Auto-restore features persisted as enabled in the active profile
-        val persistedEnabled = activeProfile.enabledFeatures.toSet()
-        for (fid in features.keys) {
-            val keyStr = FeatureKey(manifest.id, fid).toString()
-            if (keyStr in persistedEnabled) {
-                enableFeature(manifest.id, fid)
+        if (!skipAutoEnable) {
+            // Auto-restore features persisted as enabled in the active profile
+            val persistedEnabled = activeProfile.enabledFeatures.toSet()
+            for (fid in features.keys) {
+                val keyStr = FeatureKey(manifest.id, fid).toString()
+                if (keyStr in persistedEnabled) {
+                    enableFeature(manifest.id, fid)
+                }
             }
         }
     }
@@ -866,6 +937,7 @@ class PlatformRuntime(
             featureContexts.remove(key)
             activeSchedulers.remove(key)
         }
+        moduleTrackers.remove(moduleId)?.sweepAll()
         loadedModules.remove(moduleId)
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
@@ -889,9 +961,11 @@ class PlatformRuntime(
         // Enforce mutual exclusion on canonical feature slots
         val canonicalSlot = CanonicalSlots.find(featureId)
         var previousProvider: String? = null
+        var previousWasEnabled = false
         if (canonicalSlot != null && canonicalSlot.mutuallyExclusive) {
             previousProvider = activeProfile.activeSlotProviders[canonicalSlot.id]
             if (previousProvider != null && previousProvider != moduleId) {
+                previousWasEnabled = featureState(previousProvider, canonicalSlot.id) == LifecycleState.ENABLED
                 disableFeature(previousProvider, canonicalSlot.id)
             }
             activeProfile.activeSlotProviders[canonicalSlot.id] = moduleId
@@ -906,6 +980,9 @@ class PlatformRuntime(
         } else if (canonicalSlot != null && canonicalSlot.mutuallyExclusive) {
             if (previousProvider != null && previousProvider != moduleId) {
                 activeProfile.activeSlotProviders[canonicalSlot.id] = previousProvider
+                if (previousWasEnabled) {
+                    enableFeature(previousProvider, canonicalSlot.id)
+                }
             } else {
                 activeProfile.activeSlotProviders.remove(canonicalSlot.id, moduleId)
             }
@@ -1078,7 +1155,7 @@ class PlatformRuntime(
         if (configDirty && tickCount % 40L == 0L) {
             val now = System.currentTimeMillis()
             if (now - lastConfigSaveMs >= 1500L) {
-                saveConfig()
+                saveConfigAsync()
             }
         }
     }
@@ -1190,15 +1267,66 @@ class PlatformRuntime(
 
     fun registeredClientCommands(): List<RegisteredClientCommand> = activeCommands.toList()
 
-    fun dispatchKeybindPress(keyCode: Int) {
+    fun resolveEffectiveKeybindCode(kb: RegisteredKeybind): Int {
+        val cfg = getFeatureConfig(kb.key.moduleId, kb.key.featureId)
+        val schema = getFeatureSchema(kb.key.moduleId, kb.key.featureId)
+        val matchingField = schema.fields.filterIsInstance<KeybindField>()
+            .firstOrNull { it.key == kb.keybindId }
+            ?: schema.fields.filterIsInstance<KeybindField>().firstOrNull()
+        if (matchingField != null && cfg != null) {
+            return cfg.getKeybind(matchingField.key, matchingField.defaultValue)
+        }
+        return kb.defaultKeyCode
+    }
+
+    /**
+     * Collects all currently bound input codes across registered feature keybinds AND
+     * universal feature-toggle keybinds (`_strata_toggle_keybind`), including negative
+     * encoded mouse button bindings (`-102` = Middle, `-104` = Mouse4, `-105` = Mouse5, etc.).
+     */
+    fun activeEncodedKeybindCodes(): Set<Int> {
+        val codes = linkedSetOf<Int>()
         for (kb in activeKeybinds) {
-            if (kb.defaultKeyCode == keyCode) {
+            val code = resolveEffectiveKeybindCode(kb)
+            if (isBindableCode(code)) codes.add(code)
+        }
+        for (mod in loadedModules.values.toList()) {
+            for (fid in mod.featuresById.keys) {
+                val cfg = getFeatureConfig(mod.manifest.id, fid) ?: continue
+                val toggleCode = cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, -1)
+                if (isBindableCode(toggleCode)) codes.add(toggleCode)
+            }
+        }
+        return codes
+    }
+
+    fun dispatchKeybindPress(keyCode: Int) {
+        if (!isBindableCode(keyCode)) return
+        val handledFeatures = hashSetOf<FeatureKey>()
+        for (kb in activeKeybinds) {
+            if (resolveEffectiveKeybindCode(kb) == keyCode) {
+                handledFeatures.add(kb.key)
                 boundary.execute(kb.key, "keybind:${kb.keybindId}") { kb.onPress() }
+            }
+        }
+        for (mod in loadedModules.values.toList()) {
+            for (fid in mod.featuresById.keys) {
+                val fKey = FeatureKey(mod.manifest.id, fid)
+                if (fKey in handledFeatures) continue
+                val cfg = getFeatureConfig(mod.manifest.id, fid) ?: continue
+                if (cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, -1) == keyCode) {
+                    toggleFeature(mod.manifest.id, fid)
+                }
             }
         }
     }
 
+    private fun isBindableCode(code: Int): Boolean =
+        code > 0 || (code in -108..-101)
+
     fun shutdown() {
+        configWriterExecutor.shutdown()
+        runCatching { configWriterExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
         if (configDirty) {
             saveConfig()
         }
@@ -1224,13 +1352,28 @@ class PlatformRuntime(
     private fun createModuleContext(manifest: ModuleManifest): ModuleContext {
         val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
+        val modTracker = moduleTrackers.computeIfAbsent(manifest.id) {
+            FeatureResourceTracker(FeatureKey(manifest.id, "_module"))
+        }
+        val scopedData = ModuleScopedSkyblockDataProvider(skyblockDataHub, manifest.id, modTracker) { op, err ->
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = manifest.id,
+                    featureId = null,
+                    title = "Module listener error ($op)",
+                    detail = err.message ?: err::class.simpleName ?: "Unhandled exception",
+                )
+            )
+        }
         return object : ModuleContext {
             override val moduleId: String = manifest.id
             override val moduleVersion: String = manifest.version.toString()
             override val storage = storage
             override val http = http
             override val theme: ThemeTintProvider = this@PlatformRuntime
-            override val skyblockData: SkyblockDataProvider = skyblockDataHub
+            override val skyblockData: SkyblockDataProvider = scopedData
             override fun logInfo(message: String) = localChatSink("[${manifest.id}] $message")
             override fun logWarn(message: String) = localChatSink("[${manifest.id} WARN] $message")
             override fun logError(message: String, cause: Throwable?) =
@@ -1243,7 +1386,13 @@ class PlatformRuntime(
         val tracker = boundary.trackerFor(key)
         val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
-        val webSocket = DomainPinnedWebSocketClient(manifest.id, manifest.permissions, tracker, webSocketTransport)
+        val webSocket = DomainPinnedWebSocketClient(
+            moduleId = manifest.id,
+            permissions = manifest.permissions,
+            tracker = tracker,
+            transport = webSocketTransport,
+            callbackDispatcher = { op, block -> boundary.execute(key, op) { block() } },
+        )
         val chat = TieredChatGateway(
             moduleId = manifest.id,
             permissions = manifest.permissions,
@@ -1292,6 +1441,76 @@ class PlatformRuntime(
             tracker = tracker,
             key = key,
         )
+    }
+
+    /**
+     * Module-scoped [SkyblockDataProvider] wrapper for [ModuleContext.skyblockData] so module-level
+     * subscriptions are automatically swept on module unload/reload and cannot crash host threads.
+     */
+    private class ModuleScopedSkyblockDataProvider(
+        private val delegate: SkyblockDataProvider,
+        private val moduleId: String,
+        private val tracker: FeatureResourceTracker,
+        private val onError: (String, Throwable) -> Unit,
+    ) : SkyblockDataProvider by delegate {
+
+        private inline fun safeRun(op: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                onError(op, t)
+            }
+        }
+
+        override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeLocation { loc -> safeRun("module-data:location") { listener(loc) } }
+            return tracker.track("module-data:$moduleId:location") { raw.dispose() }
+        }
+
+        override fun subscribeParty(listener: (PartyInfo) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeParty { party -> safeRun("module-data:party") { listener(party) } }
+            return tracker.track("module-data:$moduleId:party") { raw.dispose() }
+        }
+
+        override fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeChat { msg -> safeRun("module-data:chat") { listener(msg) } }
+            return tracker.track("module-data:$moduleId:chat") { raw.dispose() }
+        }
+
+        override fun subscribeWorldChange(listener: () -> Unit): ResourceHandle {
+            val raw = delegate.subscribeWorldChange { safeRun("module-data:world-change") { listener() } }
+            return tracker.track("module-data:$moduleId:world-change") { raw.dispose() }
+        }
+
+        override fun subscribeServerTick(listener: (Long) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeServerTick { tick -> safeRun("module-data:server-tick") { listener(tick) } }
+            return tracker.track("module-data:$moduleId:server-tick") { raw.dispose() }
+        }
+
+        override fun subscribeBlockChange(listener: (BlockChangeEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeBlockChange { ev -> safeRun("module-data:block-change") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:block-change") { raw.dispose() }
+        }
+
+        override fun subscribeMapData(listener: (MapDataSnapshot) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeMapData { data -> safeRun("module-data:map-data") { listener(data) } }
+            return tracker.track("module-data:$moduleId:map-data") { raw.dispose() }
+        }
+
+        override fun subscribeEntityDeath(listener: (EntityDeathEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityDeath { ev -> safeRun("module-data:entity-death") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:entity-death") { raw.dispose() }
+        }
+
+        override fun subscribePlayerTeleport(listener: (PlayerTeleportEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribePlayerTeleport { ev -> safeRun("module-data:player-teleport") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:player-teleport") { raw.dispose() }
+        }
+
+        override fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityMove { ev -> safeRun("module-data:entity-move") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:entity-move") { raw.dispose() }
+        }
     }
 
     /**
@@ -1482,18 +1701,24 @@ class PlatformRuntime(
         private val dispatchChange: (ConfigChangeListener, String, Any?) -> Unit = { l, k, v -> l.onChanged(k, v) },
     ) : ConfigValues {
         private val listeners = CopyOnWriteArrayList<ConfigChangeListener>()
+        private val swapLock = Any()
 
         fun rebind(newBacking: MutableMap<String, Any>) {
-            val oldSnapshot = backing.toMap()
-            backing = newBacking
-            if (listeners.isEmpty()) return
-            val keys = oldSnapshot.keys + newBacking.keys
-            for (k in keys) {
-                val oldVal = oldSnapshot[k]
-                val newVal = newBacking[k]
-                if (oldVal != newVal) {
-                    listeners.forEach { dispatchChange(it, k, newVal) }
+            val diffs = mutableListOf<Pair<String, Any?>>()
+            synchronized(swapLock) {
+                val oldSnapshot = backing.toMap()
+                backing = newBacking
+                if (listeners.isNotEmpty()) {
+                    val keys = oldSnapshot.keys + newBacking.keys
+                    for (k in keys) {
+                        val oldVal = oldSnapshot[k]
+                        val newVal = newBacking[k]
+                        if (oldVal != newVal) diffs.add(k to newVal)
+                    }
                 }
+            }
+            for ((k, newVal) in diffs) {
+                listeners.forEach { dispatchChange(it, k, newVal) }
             }
         }
 
@@ -1537,13 +1762,20 @@ class PlatformRuntime(
             (backing[key] as? DoubleRangeValue) ?: default
 
         override fun set(key: String, value: Any) {
-            backing[key] = value
+            synchronized(swapLock) {
+                backing[key] = value
+            }
             onMutate()
             listeners.forEach { dispatchChange(it, key, value) }
         }
 
-        override fun snapshot(): Map<String, Any> = backing.toMap()
+        override fun snapshot(): Map<String, Any> = synchronized(swapLock) { backing.toMap() }
     }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
+
+    companion object {
+        const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_strata_toggle_keybind"
+        val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete")
+    }
 }

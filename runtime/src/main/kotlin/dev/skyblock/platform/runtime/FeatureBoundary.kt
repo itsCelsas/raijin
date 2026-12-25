@@ -108,12 +108,20 @@ class FeatureBoundary(
     private val onFeatureTrip: (FeatureKey, Throwable, Int) -> Unit,
     private val onDiagnostic: (DiagnosticEntry) -> Unit,
 ) {
+    private data class MetricsSnapshot(
+        val lastMs: Double,
+        val emaMs: Double,
+        val peakMs: Double,
+        val calls: Long,
+        val crashes: Int,
+    )
+
     private class FeatureMetrics {
-        @Volatile var lastMs: Double = 0.0
-        @Volatile var emaMs: Double = 0.0
-        @Volatile var peakMs: Double = 0.0
-        @Volatile var calls: Long = 0L
-        @Volatile var crashes: Int = 0
+        private var lastMs: Double = 0.0
+        private var emaMs: Double = 0.0
+        private var peakMs: Double = 0.0
+        private var calls: Long = 0L
+        private var crashes: Int = 0
 
         @Synchronized
         fun record(elapsedMs: Double) {
@@ -125,9 +133,17 @@ class FeatureBoundary(
         }
 
         @Synchronized
+        fun recordLifecycle(elapsedMs: Double) {
+            lastMs = elapsedMs
+        }
+
+        @Synchronized
         fun recordCrash() {
             crashes += 1
         }
+
+        @Synchronized
+        fun snapshot(): MetricsSnapshot = MetricsSnapshot(lastMs, emaMs, peakMs, calls, crashes)
 
         @Synchronized
         fun reset() {
@@ -177,7 +193,7 @@ class FeatureBoundary(
         return try {
             block()
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-            metrics.computeIfAbsent(key) { FeatureMetrics() }.lastMs = elapsedMs
+            metrics.computeIfAbsent(key) { FeatureMetrics() }.recordLifecycle(elapsedMs)
             true
         } catch (t: Throwable) {
             tripBreaker(key, operation, t)
@@ -213,17 +229,17 @@ class FeatureBoundary(
     }
 
     fun healthSnapshot(key: FeatureKey): FeatureHealthSnapshot {
-        val m = metrics[key]
+        val snap = metrics[key]?.snapshot()
         return FeatureHealthSnapshot(
             key = key,
             state = stateOf(key),
-            lastExecutionMs = m?.lastMs ?: 0.0,
+            lastExecutionMs = snap?.lastMs ?: 0.0,
             trackedResources = trackerFor(key).activeCount(),
             lastErrorSummary = lastError[key],
-            avgExecutionMs = m?.emaMs ?: 0.0,
-            peakExecutionMs = m?.peakMs ?: 0.0,
-            totalCalls = m?.calls ?: 0L,
-            crashCount = m?.crashes ?: 0,
+            avgExecutionMs = snap?.emaMs ?: 0.0,
+            peakExecutionMs = snap?.peakMs ?: 0.0,
+            totalCalls = snap?.calls ?: 0L,
+            crashCount = snap?.crashes ?: 0,
         )
     }
 

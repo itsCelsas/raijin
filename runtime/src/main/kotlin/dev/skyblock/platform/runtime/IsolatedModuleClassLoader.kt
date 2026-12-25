@@ -172,6 +172,9 @@ class IsolatedModuleClassLoader(
             "java.util.concurrent.ThreadPoolExecutor",
             "java.util.concurrent.ScheduledThreadPoolExecutor",
             "java.util.concurrent.ForkJoinPool",
+            "java.util.concurrent.ForkJoinTask",
+            "java.util.concurrent.RecursiveTask",
+            "java.util.concurrent.RecursiveAction",
         )
     }
 }

@@ -175,7 +175,9 @@ fun interface WebSocketTransport {
     ): WebSocketConnection
 }
 
-class JdkWebSocketTransport : WebSocketTransport {
+class JdkWebSocketTransport(
+    private val maxInboundMessageChars: Int = DEFAULT_MAX_INBOUND_CHARS,
+) : WebSocketTransport {
     private val client: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .build()
@@ -200,6 +202,15 @@ class JdkWebSocketTransport : WebSocketTransport {
             }
 
             override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+                if (textBuffer.length + data.length > maxInboundMessageChars) {
+                    textBuffer.setLength(0)
+                    open.set(false)
+                    disposed.set(true)
+                    runCatching { webSocket.sendClose(1009, "Message too large") }
+                    runCatching { webSocket.abort() }
+                    listener.onError("Inbound WebSocket message exceeded max size ($maxInboundMessageChars chars)")
+                    return null
+                }
                 textBuffer.append(data)
                 if (last) {
                     val complete = textBuffer.toString()
@@ -211,6 +222,7 @@ class JdkWebSocketTransport : WebSocketTransport {
             }
 
             override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+                textBuffer.setLength(0)
                 open.set(false)
                 disposed.set(true)
                 listener.onClosed(statusCode, reason)
@@ -218,6 +230,7 @@ class JdkWebSocketTransport : WebSocketTransport {
             }
 
             override fun onError(webSocket: WebSocket, error: Throwable) {
+                textBuffer.setLength(0)
                 open.set(false)
                 listener.onError(error.message ?: error::class.simpleName.orEmpty())
             }
@@ -252,11 +265,16 @@ class JdkWebSocketTransport : WebSocketTransport {
             override fun dispose() = close()
         }
     }
+
+    companion object {
+        const val DEFAULT_MAX_INBOUND_CHARS: Int = 2 * 1024 * 1024
+    }
 }
 
 /**
  * Domain-pinned WebSocket client enforcing manifest `websocket_domains`, TLS scheme rules,
- * max outbound payload size, send rate limits, and automatic close on feature disable/crash.
+ * max outbound/inbound payload size, send rate limits, boundary-isolated callbacks, and automatic
+ * close on feature disable/crash.
  */
 class DomainPinnedWebSocketClient(
     private val moduleId: String,
@@ -267,6 +285,7 @@ class DomainPinnedWebSocketClient(
     private val maxMessageBytes: Int = DEFAULT_MAX_MESSAGE_BYTES,
     private val burstLimit: Int = DEFAULT_BURST_LIMIT,
     private val windowMs: Long = DEFAULT_WINDOW_MS,
+    private val callbackDispatcher: (String, () -> Unit) -> Unit = { _, block -> block() },
 ) : WebSocketApi {
 
     private val allowedDomains: Set<String> = permissions.websocketDomains.map { it.lowercase() }.toSet()
@@ -298,7 +317,13 @@ class DomainPinnedWebSocketClient(
             )
         }
 
-        val rawConn = transport.connect(url, headers, listener)
+        val guardedListener = object : WebSocketListener {
+            override fun onOpen() = callbackDispatcher("ws:onOpen:$host") { listener.onOpen() }
+            override fun onMessage(message: String) = callbackDispatcher("ws:onMessage:$host") { listener.onMessage(message) }
+            override fun onClosed(code: Int, reason: String) = callbackDispatcher("ws:onClosed:$host") { listener.onClosed(code, reason) }
+            override fun onError(message: String) = callbackDispatcher("ws:onError:$host") { listener.onError(message) }
+        }
+        val rawConn = transport.connect(url, headers, guardedListener)
         val sendTimestamps = ArrayDeque<Long>()
         val handle = tracker.track("websocket:$host") { rawConn.close() }
         return object : WebSocketConnection {

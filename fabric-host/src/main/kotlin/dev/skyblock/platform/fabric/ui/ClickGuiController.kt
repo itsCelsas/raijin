@@ -52,6 +52,8 @@ data class CatalogFeatureRow(
     val matchedByNestedField: Boolean = false,
     val matchedFieldLabels: List<String> = emptyList(),
     val category: FeatureCategory = FeatureCategory.GENERAL,
+    val searchMatchSnippet: String? = null,
+    val inactiveCanonicalProvider: Boolean = false,
 )
 
 data class DropdownPopoverState(
@@ -90,6 +92,7 @@ data class ActiveTextEdit(
     var buffer: String,
     val isStringListDraft: Boolean = false,
     val isNumericSlider: Boolean = false,
+    val isNewProfileDraft: Boolean = false,
 )
 
 sealed interface ActiveDragTarget {
@@ -114,6 +117,13 @@ sealed interface ActiveDragTarget {
     data class ColorPickerDrag(
         val channel: ColorPickerDragChannel,
         val rect: UiRect,
+    ) : ActiveDragTarget
+    data class ScrollbarDrag(
+        val trackY: Int,
+        val trackH: Int,
+        val thumbH: Int,
+        val maxScroll: Int,
+        val onSetOffset: (Int) -> Unit,
     ) : ActiveDragTarget
 }
 
@@ -172,6 +182,10 @@ class ClickGuiController(
     var mainMaxScroll: Int = 0
     var inspectorScrollOffset: Int = 0
     var inspectorMaxScroll: Int = 0
+    var themeScrollOffset: Int = 0
+    var themeMaxScroll: Int = 0
+    var profilePopoverScrollOffset: Int = 0
+    var profilePopoverMaxScroll: Int = 0
 
     var autoScale: Boolean = runtime.getUiPreference("clickgui.autoScale")?.toBooleanStrictOrNull() ?: true
         private set
@@ -228,6 +242,7 @@ class ClickGuiController(
     }
 
     fun openFeatureInspector(moduleId: String, featureId: String) {
+        endActiveDrag()
         closePopovers()
         cancelTransientEditors()
         modulesOverlayOpen = false
@@ -239,6 +254,7 @@ class ClickGuiController(
     }
 
     fun focusModuleFeatures(moduleId: String) {
+        endActiveDrag()
         closePopovers()
         cancelTransientEditors()
         modulesOverlayOpen = false
@@ -262,25 +278,72 @@ class ClickGuiController(
     }
 
     fun activeCatalogRows(): List<CatalogFeatureRow> {
-        val categories = if (selectedCategory != null && searchQuery.isBlank() && moduleFilterId == null) {
-            listOf(selectedCategory!!)
+        val modIdFilter = moduleFilterId
+        val all = if (modIdFilter != null) {
+            rowsForModule(modIdFilter)
         } else {
-            FeatureCategory.entries
-        }
-        val all = buildList {
-            for (cat in categories) {
-                addAll(rowsForCategory(cat))
+            val categories = if (selectedCategory != null) {
+                listOf(selectedCategory!!)
+            } else {
+                FeatureCategory.entries
+            }
+            buildList {
+                for (cat in categories) {
+                    addAll(rowsForCategory(cat))
+                }
             }
         }
         return all.filter { row ->
-            val modOk = moduleFilterId == null || row.installedModuleId == moduleFilterId
+            val catOk = selectedCategory == null || row.category == selectedCategory
             val filterOk = when (featureFilter) {
                 FeatureListFilter.ALL -> true
                 FeatureListFilter.ENABLED -> row.enabled
                 FeatureListFilter.HUD -> row.hasHudAnchor
             }
-            modOk && filterOk
+            catOk && filterOk
         }
+    }
+
+    private fun rowsForModule(moduleId: String): List<CatalogFeatureRow> {
+        val mod = runtime.getModule(moduleId) ?: return emptyList()
+        val query = searchQuery.trim().lowercase()
+        val out = mutableListOf<CatalogFeatureRow>()
+        for (feature in mod.featuresById.values) {
+            val fid = feature.descriptor.id
+            val canonicalSlot = CanonicalSlots.find(fid)
+            val isCanonical = feature.descriptor.canonical || canonicalSlot != null
+            val activeProvider = if (canonicalSlot != null) runtime.activeProviderForSlot(canonicalSlot.id) else null
+            val inactiveCanonical = canonicalSlot != null && activeProvider != null && activeProvider != moduleId
+            val enabled = runtime.featureState(moduleId, fid) == LifecycleState.ENABLED
+            val displayName = canonicalSlot?.displayName ?: feature.descriptor.name
+            val desc = feature.descriptor.description.ifBlank { canonicalSlot?.description.orEmpty() }
+            val hasSettings = runtime.getFeatureSchema(moduleId, fid).fields.isNotEmpty() ||
+                feature.descriptor.hudAnchors.isNotEmpty() ||
+                (canonicalSlot != null && availableProviderCount(canonicalSlot.id) > 1)
+            val matchedLabels = if (query.isNotEmpty()) matchingFieldLabels(moduleId, fid) else emptyList()
+            val row = CatalogFeatureRow(
+                featureId = fid,
+                displayName = displayName,
+                canonical = isCanonical,
+                installedModuleId = moduleId,
+                providerLabel = mod.manifest.name.substringBefore(' '),
+                enabled = enabled,
+                keybindLabel = liveKeybindLabel(moduleId, fid, feature.descriptor.defaultKeybind),
+                commitSha = mod.commitSha,
+                hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty() || (canonicalSlot?.sharedHudAnchors?.isNotEmpty() == true),
+                description = desc,
+                hasSettings = hasSettings,
+                matchedByNestedField = matchedLabels.isNotEmpty(),
+                matchedFieldLabels = matchedLabels,
+                category = feature.descriptor.category,
+                searchMatchSnippet = buildSearchSnippet(displayName, desc, fid, query),
+                inactiveCanonicalProvider = inactiveCanonical,
+            )
+            if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
+                out.add(row)
+            }
+        }
+        return out
     }
 
     fun scrollMain(deltaSteps: Double): Boolean {
@@ -299,6 +362,22 @@ class ClickGuiController(
         return inspectorScrollOffset != before
     }
 
+    fun scrollTheme(deltaSteps: Double): Boolean {
+        if (themeMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 24.0).roundToInt()
+        val before = themeScrollOffset
+        themeScrollOffset = (themeScrollOffset + stepPx).coerceIn(0, themeMaxScroll)
+        return themeScrollOffset != before
+    }
+
+    fun scrollProfilePopover(deltaSteps: Double): Boolean {
+        if (profilePopoverMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 20.0).roundToInt()
+        val before = profilePopoverScrollOffset
+        profilePopoverScrollOffset = (profilePopoverScrollOffset + stepPx).coerceIn(0, profilePopoverMaxScroll)
+        return profilePopoverScrollOffset != before
+    }
+
     fun scrollDropdown(deltaSteps: Double): Boolean {
         val drop = dropdownPopover ?: return false
         if (drop.maxScroll <= 0) return false
@@ -306,6 +385,25 @@ class ClickGuiController(
         val before = drop.scrollOffset
         drop.scrollOffset = (drop.scrollOffset + stepPx).coerceIn(0, drop.maxScroll)
         return drop.scrollOffset != before
+    }
+
+    fun resetUiState(viewportWidth: Int = 960, viewportHeight: Int = 540) {
+        endActiveDrag()
+        closePopovers()
+        cancelTransientEditors()
+        setAutoScale()
+        searchQuery = ""
+        selectedCategory = null
+        featureFilter = FeatureListFilter.ALL
+        moduleFilterId = null
+        expandedFeatureKey = null
+        themeViewOpen = false
+        modulesOverlayOpen = false
+        devConsoleOpen = false
+        mainScrollOffset = 0
+        inspectorScrollOffset = 0
+        themeScrollOffset = 0
+        resetLayout(viewportWidth, viewportHeight)
     }
 
     fun scaleDisplayLabel(): String = if (autoScale) "Auto" else String.format("%.2fx", clickGuiScale)
@@ -525,18 +623,55 @@ class ClickGuiController(
         return col.scrollOffset != before
     }
 
-    private fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String?): String? {
+    fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String? = null): String? {
         if (moduleId != null) {
+            val cfg = runtime.getFeatureConfig(moduleId, featureId)
             val schema = runtime.getFeatureSchema(moduleId, featureId)
             val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
             if (kbField != null) {
-                val cfg = runtime.getFeatureConfig(moduleId, featureId)
                 val code = cfg?.getKeybind(kbField.key, kbField.defaultValue) ?: kbField.defaultValue
                 val formatted = UiTextUtils.formatKeyCode(code)
                 return if (formatted == "None") null else formatted
             }
+            val customToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999)
+            if (customToggle != null && customToggle != -9999) {
+                val formatted = UiTextUtils.formatKeyCode(customToggle)
+                return if (formatted == "None") null else formatted
+            }
         }
         return defaultBind?.takeIf { it.isNotBlank() }
+    }
+
+    fun primaryKeybindConfigKey(moduleId: String, featureId: String): String {
+        val schema = runtime.getFeatureSchema(moduleId, featureId)
+        val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
+        return kbField?.key ?: FEATURE_TOGGLE_KEYBIND_CONFIG_KEY
+    }
+
+    fun beginFeatureToggleKeybindCapture(moduleId: String, featureId: String) {
+        activeTextEdit = null
+        capturingKeybind = Triple(moduleId, featureId, primaryKeybindConfigKey(moduleId, featureId))
+    }
+
+    private fun buildSearchSnippet(displayName: String, description: String, featureId: String, query: String): String? {
+        if (query.isEmpty()) return null
+        if (displayName.lowercase().contains(query)) return null
+        val descIdx = description.lowercase().indexOf(query)
+        if (descIdx >= 0) {
+            // If match appears far along in description (likely past truncation), surface a contextual snippet
+            if (descIdx >= 38) {
+                val start = (descIdx - 14).coerceAtLeast(0)
+                val end = (descIdx + query.length + 20).coerceAtMost(description.length)
+                val prefix = if (start > 0) "..." else ""
+                val suffix = if (end < description.length) "..." else ""
+                return "$prefix${description.substring(start, end).trim()}$suffix"
+            }
+            return null
+        }
+        if (featureId.lowercase().contains(query)) {
+            return "ID: $featureId"
+        }
+        return null
     }
 
     private fun matchingFieldLabels(moduleId: String, featureId: String): List<String> {
@@ -594,6 +729,7 @@ class ClickGuiController(
                 matchedByNestedField = matchedLabels.isNotEmpty(),
                 matchedFieldLabels = matchedLabels,
                 category = category,
+                searchMatchSnippet = buildSearchSnippet(slot.displayName, featureDesc, slot.id, query),
             )
             if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
                 rows[slot.id] = row
@@ -624,6 +760,7 @@ class ClickGuiController(
                     matchedByNestedField = matchedLabels.isNotEmpty(),
                     matchedFieldLabels = matchedLabels,
                     category = category,
+                    searchMatchSnippet = buildSearchSnippet(feature.descriptor.name, feature.descriptor.description, feature.descriptor.id, query),
                 )
                 if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
                     rows["${mod.manifest.id}:${feature.descriptor.id}"] = row
@@ -655,19 +792,29 @@ class ClickGuiController(
         return FeatureCategory.entries.sumOf { rowsForCategory(it).size }
     }
 
-    fun expandFirstSearchMatch(): Boolean {
-        if (searchQuery.trim().isEmpty()) return false
-        for (col in visibleColumns()) {
-            val match = rowsForCategory(col.category).firstOrNull { it.installedModuleId != null }
-            if (match != null) {
-                col.collapsed = false
-                col.scrollOffset = 0
-                expandedFeatureKey = match.installedModuleId!! to match.featureId
-                inspectorScrollOffset = 0
-                return true
+    fun totalCatalogSlotCount(): Int =
+        FeatureCategory.entries.sumOf { cat ->
+            val saved = searchQuery
+            if (saved.isEmpty()) {
+                rowsForCategory(cat).size
+            } else {
+                // Count canonical + non-canonical without query filtering
+                val canonicalCount = CanonicalSlots.byCategory(cat).count { slot ->
+                    runtime.activeProviderForSlot(slot.id) != null ||
+                        registry.providersForSlot(slot.id, includeAlpha = false).isNotEmpty()
+                }
+                val customCount = runtime.loadedModules().sumOf { mod ->
+                    mod.featuresById.values.count { !it.descriptor.canonical && it.descriptor.category == cat }
+                }
+                canonicalCount + customCount
             }
         }
-        return false
+
+    fun expandFirstSearchMatch(): Boolean {
+        if (searchQuery.trim().isEmpty()) return false
+        val match = activeCatalogRows().firstOrNull { it.installedModuleId != null } ?: return false
+        openFeatureInspector(match.installedModuleId!!, match.featureId)
+        return true
     }
 
     private fun matchesSearch(row: CatalogFeatureRow, query: String): Boolean {
@@ -1004,7 +1151,27 @@ class ClickGuiController(
         cancelTransientEditors()
         val target = ActiveDragTarget.ThemeOpacitySlider(trackX, trackWidth.coerceAtLeast(1))
         activeDrag = target
-        setPanelOpacity(0.25 + normalizedFor(mouseX, trackX, trackWidth) * 0.75)
+        setPanelOpacity(0.55 + normalizedFor(mouseX, trackX, trackWidth) * 0.45)
+    }
+
+    fun beginScrollbarDrag(
+        trackY: Int,
+        trackH: Int,
+        thumbH: Int,
+        maxScroll: Int,
+        mouseY: Double,
+        onSetOffset: (Int) -> Unit,
+    ) {
+        if (maxScroll <= 0 || trackH <= 0) return
+        val target = ActiveDragTarget.ScrollbarDrag(trackY, trackH, thumbH.coerceAtMost(trackH), maxScroll, onSetOffset)
+        activeDrag = target
+        applyScrollbarDrag(target, mouseY)
+    }
+
+    private fun applyScrollbarDrag(target: ActiveDragTarget.ScrollbarDrag, mouseY: Double) {
+        val travel = (target.trackH - target.thumbH).coerceAtLeast(1)
+        val frac = ((mouseY - target.trackY - target.thumbH / 2.0) / travel.toDouble()).coerceIn(0.0, 1.0)
+        target.onSetOffset((frac * target.maxScroll).roundToInt().coerceIn(0, target.maxScroll))
     }
 
     fun updateActiveDrag(mouseX: Double, mouseY: Double, viewportWidth: Int, viewportHeight: Int): Boolean {
@@ -1014,7 +1181,8 @@ class ClickGuiController(
             is ActiveDragTarget.FeatureSlider -> applySliderNormalized(target, normalizedFor(mouseX, target.trackX, target.trackWidth))
             is ActiveDragTarget.FeatureRangeSlider -> applyRangeNormalized(target, normalizedFor(mouseX, target.trackX, target.trackWidth))
             is ActiveDragTarget.ThemeSurfaceSlider -> setSurfaceTintIntensity(normalizedFor(mouseX, target.trackX, target.trackWidth))
-            is ActiveDragTarget.ThemeOpacitySlider -> setPanelOpacity(0.25 + normalizedFor(mouseX, target.trackX, target.trackWidth) * 0.75)
+            is ActiveDragTarget.ThemeOpacitySlider -> setPanelOpacity(0.55 + normalizedFor(mouseX, target.trackX, target.trackWidth) * 0.45)
+            is ActiveDragTarget.ScrollbarDrag -> applyScrollbarDrag(target, mouseY)
             is ActiveDragTarget.ColorPickerDrag -> {
                 val picker = colorPickerPopover ?: return false
                 val argb = when (target.channel) {
@@ -1161,8 +1329,29 @@ class ClickGuiController(
         return true
     }
 
+    fun beginNewProfileEdit() {
+        capturingKeybind = null
+        activeTextEdit = ActiveTextEdit(
+            moduleId = "_strata",
+            featureId = "_profile",
+            fieldKey = "_new_profile",
+            maxLength = 24,
+            buffer = "",
+            isNewProfileDraft = true,
+        )
+    }
+
     fun commitTextEdit(): Boolean {
         val edit = activeTextEdit ?: return false
+        if (edit.isNewProfileDraft) {
+            val name = edit.buffer.trim()
+            if (name.isNotEmpty() && runtime.createProfile(name)) {
+                runtime.switchProfile(name)
+                profilePopoverOpen = false
+            }
+            activeTextEdit = null
+            return true
+        }
         val config = runtime.getFeatureConfig(edit.moduleId, edit.featureId)
         if (config != null) {
             when {
@@ -1293,7 +1482,7 @@ class ClickGuiController(
 
     fun setPanelOpacity(value: Double) {
         val cur = runtime.currentConfig()
-        runtime.updateUiTint(cur.copy(panelOpacity = value.coerceIn(0.25, 1.0)))
+        runtime.updateUiTint(cur.copy(panelOpacity = value.coerceIn(0.55, 1.0)))
     }
 
     fun toggleTintModuleHuds() {
@@ -1310,6 +1499,7 @@ class ClickGuiController(
     }
 
     companion object {
+        const val FEATURE_TOGGLE_KEYBIND_CONFIG_KEY: String = "_strata_toggle_keybind"
         val SCALE_PRESETS: List<Double> = listOf(0.65, 0.75, 0.85, 1.0, 1.15)
         val SOUND_PRESETS: List<String> = listOf(
             "minecraft:entity.experience_orb.pickup",

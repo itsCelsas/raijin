@@ -34,6 +34,7 @@ import net.minecraft.network.protocol.game.VecDeltaCodec;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -111,6 +112,7 @@ public abstract class ClientPacketListenerMixin {
     @Inject(method = "handleCommandSuggestions", at = @At("HEAD"), cancellable = true)
     private void skyblockPlatform$onCommandSuggestions(ClientboundCommandSuggestionsPacket packet, CallbackInfo ci) {
         if (packet == null || !SkyblockPlatformMod.INSTANCE.hasTabCompletionHooks()) return;
+        if (!Minecraft.getInstance().isSameThread()) return;
         ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getCommandSuggestionsGate();
         if (gate.isActive()) return;
         List<CommandSuggestionEntry> entries = new ArrayList<>(packet.suggestions().size());
@@ -167,7 +169,7 @@ public abstract class ClientPacketListenerMixin {
 
     @Inject(method = "handleEntityEvent", at = @At("HEAD"))
     private void skyblockPlatform$onEntityEvent(ClientboundEntityEventPacket packet, CallbackInfo ci) {
-        if (packet == null || this.level == null || packet.getEventId() != 3) return;
+        if (packet == null || this.level == null || packet.getEventId() != EntityEvent.DEATH) return;
         if (!SkyblockPlatformMod.INSTANCE.hasEntityDeathListeners()) return;
         if (!Minecraft.getInstance().isSameThread()) return;
         Entity entity = packet.getEntity(this.level);

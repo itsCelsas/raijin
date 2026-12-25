@@ -120,7 +120,7 @@ class ModulesDevAndCommandsOverhaulTest {
             assertEquals(1, dispatcher.execute("$root help", Unit))
             assertEquals(1, dispatcher.execute("$root status", Unit))
             assertEquals(1, dispatcher.execute("$root save", Unit))
-            assertEquals(1, dispatcher.execute("$root profile Kuudra", Unit))
+            assertEquals(1, dispatcher.execute("$root profile use Kuudra", Unit))
             assertEquals(1, dispatcher.execute("$root reload noammaddons", Unit))
             assertEquals(
                 listOf("help", "status", "save", "profile:Kuudra", "reload:noammaddons"),

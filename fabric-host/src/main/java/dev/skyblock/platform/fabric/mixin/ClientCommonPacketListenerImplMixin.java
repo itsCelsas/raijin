@@ -1,6 +1,7 @@
 package dev.skyblock.platform.fabric.mixin;
 
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
 import net.minecraft.network.protocol.common.ClientboundPingPacket;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,6 +18,7 @@ public abstract class ClientCommonPacketListenerImplMixin {
     @Inject(method = "handlePing", at = @At("HEAD"))
     private void skyblockPlatform$onPing(ClientboundPingPacket packet, CallbackInfo ci) {
         if (packet == null) return;
+        if (!Minecraft.getInstance().isSameThread()) return;
         int id = packet.getId();
         if (id != 0) {
             SkyblockPlatformMod.INSTANCE.emitServerTick(id);
