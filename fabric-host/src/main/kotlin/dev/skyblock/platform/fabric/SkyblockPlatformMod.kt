@@ -275,17 +275,32 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
 
-        // Incoming chat rewrite/cancel intercept hooks
+        // Incoming chat rewrite/cancel intercept hooks (evaluate once per message so ALLOW_GAME + MODIFY_GAME never double-fire hooks)
+        var lastChatComponent: Component? = null
+        var lastChatResult: ChatInterceptResult? = null
         ClientReceiveMessageEvents.ALLOW_GAME.register { message, overlay ->
+            lastChatComponent = null
+            lastChatResult = null
             if (!runtime.hasIncomingChatListeners()) return@register true
             val plain = FabricSkyblockStateParser.stripFormatting(message.string)
             val result = runtime.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
-            result !is ChatInterceptResult.Cancel
+            if (result !is ChatInterceptResult.Cancel) {
+                lastChatComponent = message
+                lastChatResult = result
+                true
+            } else {
+                false
+            }
         }
         ClientReceiveMessageEvents.MODIFY_GAME.register { message, overlay ->
+            val cached = if (lastChatComponent === message) lastChatResult else null
+            lastChatComponent = null
+            lastChatResult = null
             if (!runtime.hooks.hasIncomingChatHooks()) return@register message
-            val plain = FabricSkyblockStateParser.stripFormatting(message.string)
-            val result = runtime.hooks.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
+            val result = cached ?: run {
+                val plain = FabricSkyblockStateParser.stripFormatting(message.string)
+                runtime.hooks.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
+            }
             if (result is ChatInterceptResult.Rewrite) Component.literal(result.replacementText) else message
         }
 
@@ -454,12 +469,13 @@ object SkyblockPlatformMod : ClientModInitializer {
                     },
                     switchProfile = { name ->
                         val existing = runtime.availableProfiles()
-                        if (name !in existing) {
+                        val matched = existing.firstOrNull { it.equals(name, ignoreCase = true) }
+                        if (matched == null) {
                             versionAdapter.displayLocalChat(
                                 "${StrataBrand.CHAT_PREFIX} Profile '$name' not found. Use '/strata profile create $name' to create it."
                             )
                         } else {
-                            runtime.switchProfile(name)
+                            runtime.switchProfile(matched)
                             runtime.saveConfigAsync()
                             versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched profile to '${runtime.activeProfileName}'.")
                         }

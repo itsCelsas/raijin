@@ -49,6 +49,13 @@ class BytecodeSandboxVerifier {
         "java/lang/runtime/SwitchBootstraps",
     )
 
+    private val allowedBootstrapSignatureOwners = setOf(
+        "java/lang/invoke/MethodHandles\$Lookup",
+        "java/lang/invoke/MethodType",
+        "java/lang/invoke/MethodHandle",
+        "java/lang/invoke/CallSite",
+    )
+
     fun verifyArchive(archivePath: Path): SandboxVerificationResult {
         val violations = mutableListOf<SandboxViolation>()
         var scanned = 0
@@ -125,13 +132,22 @@ class BytecodeSandboxVerifier {
             return true
         }
 
-        fun checkType(type: Type, methodName: String, lineNumber: Int?) {
+        fun checkType(
+            type: Type,
+            methodName: String,
+            lineNumber: Int?,
+            allowBootstrapSignatureTypes: Boolean = false,
+        ) {
             when (type.sort) {
-                Type.OBJECT -> reportIfForbidden(methodName, lineNumber, type.internalName)
-                Type.ARRAY -> checkType(type.elementType, methodName, lineNumber)
+                Type.OBJECT -> {
+                    if (!allowBootstrapSignatureTypes || type.internalName !in allowedBootstrapSignatureOwners) {
+                        reportIfForbidden(methodName, lineNumber, type.internalName)
+                    }
+                }
+                Type.ARRAY -> checkType(type.elementType, methodName, lineNumber, allowBootstrapSignatureTypes)
                 Type.METHOD -> {
-                    checkType(type.returnType, methodName, lineNumber)
-                    type.argumentTypes.forEach { checkType(it, methodName, lineNumber) }
+                    checkType(type.returnType, methodName, lineNumber, allowBootstrapSignatureTypes)
+                    type.argumentTypes.forEach { checkType(it, methodName, lineNumber, allowBootstrapSignatureTypes) }
                 }
             }
         }
@@ -208,19 +224,30 @@ class BytecodeSandboxVerifier {
                         checkType(Type.getMethodType(desc), name, currentLine)
                     }
 
-                    private fun inspectBootstrapArg(arg: Any?) {
+                    private fun inspectBootstrapArg(
+                        arg: Any?,
+                        visited: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap(),
+                    ) {
+                        if (arg == null) return
                         when (arg) {
                             is Handle -> {
-                                if (arg.owner !in allowedBootstrapOwners) {
+                                val isAllowedBootstrap = arg.owner in allowedBootstrapOwners
+                                if (!isAllowedBootstrap) {
                                     reportIfForbidden(name, currentLine, arg.owner, arg.name)
+                                }
+                                if (arg.desc.startsWith("(")) {
+                                    checkType(Type.getMethodType(arg.desc), name, currentLine, allowBootstrapSignatureTypes = isAllowedBootstrap)
+                                } else {
+                                    checkType(Type.getType(arg.desc), name, currentLine, allowBootstrapSignatureTypes = isAllowedBootstrap)
                                 }
                             }
                             is Type -> checkType(arg, name, currentLine)
                             is org.objectweb.asm.ConstantDynamic -> {
+                                if (visited.put(arg, java.lang.Boolean.TRUE) != null) return
                                 checkType(Type.getType(arg.descriptor), name, currentLine)
-                                inspectBootstrapArg(arg.bootstrapMethod)
+                                inspectBootstrapArg(arg.bootstrapMethod, visited)
                                 for (i in 0 until arg.bootstrapMethodArgumentCount) {
-                                    inspectBootstrapArg(arg.getBootstrapMethodArgument(i))
+                                    inspectBootstrapArg(arg.getBootstrapMethodArgument(i), visited)
                                 }
                             }
                         }
@@ -232,12 +259,11 @@ class BytecodeSandboxVerifier {
                         bootstrapMethodHandle: Handle,
                         vararg bootstrapMethodArguments: Any,
                     ) {
-                        if (bootstrapMethodHandle.owner !in allowedBootstrapOwners) {
-                            reportIfForbidden(name, currentLine, bootstrapMethodHandle.owner, bootstrapMethodHandle.name)
-                        }
+                        val visited = java.util.IdentityHashMap<Any, Boolean>()
+                        inspectBootstrapArg(bootstrapMethodHandle, visited)
                         checkType(Type.getMethodType(desc), name, currentLine)
                         for (arg in bootstrapMethodArguments) {
-                            inspectBootstrapArg(arg)
+                            inspectBootstrapArg(arg, visited)
                         }
                     }
 
@@ -294,12 +320,19 @@ class BytecodeSandboxVerifier {
             return "System.$member is blocked by the sandbox" to "Use sdk.storage or host APIs instead of System.$member."
         }
 
-        // Raw filesystem & IO
+        // Raw filesystem, archive IO, logging file handlers, SPI loaders, & stack walking
         if (owner.startsWith("java/nio/file/") ||
             owner == "java/io/File" ||
             owner.startsWith("java/io/File") ||
             owner == "java/io/RandomAccessFile" ||
-            owner.startsWith("java/nio/channels/")
+            owner.startsWith("java/nio/channels/") ||
+            owner == "java/util/Formatter" ||
+            owner.startsWith("java/util/Formatter\$") ||
+            owner == "java/util/zip/ZipFile" ||
+            owner.startsWith("java/util/zip/ZipFile\$") ||
+            owner == "java/util/jar/JarFile" ||
+            owner.startsWith("java/util/jar/JarFile\$") ||
+            owner.startsWith("java/util/logging/")
         ) {
             val fix = when {
                 owner == "java/nio/file/Files" && member == "readString" -> "sdk.storage.readText(\"file.json\")"
@@ -307,6 +340,13 @@ class BytecodeSandboxVerifier {
                 else -> "sdk.storage.readText(...) / sdk.storage.writeText(...)"
             }
             return "Raw filesystem IO is blocked by the sandbox" to fix
+        }
+        if (owner == "java/util/ServiceLoader" ||
+            owner.startsWith("java/util/ServiceLoader\$") ||
+            owner == "java/lang/StackWalker" ||
+            owner.startsWith("java/lang/StackWalker\$")
+        ) {
+            return "Host classloader SPI loading and stack walking are blocked by the sandbox" to "Use typed SDK interfaces instead of ServiceLoader or StackWalker."
         }
 
         // Raw network sockets & HTTP

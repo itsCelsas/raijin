@@ -128,11 +128,10 @@ class ResponsiveUiAndInteractivityTest {
         runtime.registerInMemoryModule(makeRichConfigModule(), ModuleChannel.STANDARD_VERIFIED)
         val gui = ClickGuiController(runtime, registry)
 
-        // Auto-scale preserves distinct visual sizing between MC GUI Scale 2 and 3 while keeping 1080p roomy
+        // Auto-scale snaps guiScale * resolvedScale to exact 2.0 (1:1 native-DPI font rendering at Scale 2, 3, and 4)
         assertEquals(960 to 540, gui.effectiveViewport(960, 540, mcGuiScale = 2))
-        val (s3w, s3h) = gui.effectiveViewport(640, 360, mcGuiScale = 3)
-        assertTrue(s3w in 780..920 && s3h in 440..520, "Scale 3 should be visibly distinct from Scale 2: ${s3w}x$s3h")
-        assertNotEquals(960 to 540, s3w to s3h)
+        assertEquals(960 to 540, gui.effectiveViewport(640, 360, mcGuiScale = 3))
+        assertEquals(960 to 540, gui.effectiveViewport(480, 270, mcGuiScale = 4))
 
         val viewports = listOf(
             640 to 360,

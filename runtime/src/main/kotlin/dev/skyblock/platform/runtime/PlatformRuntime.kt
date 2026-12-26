@@ -380,9 +380,6 @@ class PlatformRuntime(
     var unsafeAlphaEnabled: Boolean = false
 
     @Volatile
-    private var configDirty: Boolean = false
-
-    @Volatile
     private var lastConfigSaveMs: Long = 0L
 
     init {
@@ -416,12 +413,14 @@ class PlatformRuntime(
     fun deleteProfile(profileName: String): Boolean {
         val clean = profileName.trim()
         if (clean.isEmpty() || clean.equals(StrataConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
+        val actualKey: String
         val remaining = synchronized(profiles) {
-            if (profiles.size <= 1 || !profiles.containsKey(clean)) return false
-            profiles.remove(clean)
+            actualKey = profiles.keys.firstOrNull { it.equals(clean, ignoreCase = true) } ?: return false
+            if (profiles.size <= 1) return false
+            profiles.remove(actualKey)
             profiles.keys.first()
         }
-        if (activeProfileName == clean) {
+        if (activeProfileName == actualKey) {
             switchProfile(remaining)
         }
         markConfigDirty()
@@ -437,7 +436,6 @@ class PlatformRuntime(
 
     fun markConfigDirty() {
         configMutationSeq.incrementAndGet()
-        configDirty = true
         onConfigOrProfileMutated?.invoke()
     }
 
@@ -490,9 +488,6 @@ class PlatformRuntime(
                 if (snapshotMutationSeq > lastWrittenMutationSeq) {
                     lastWrittenMutationSeq = snapshotMutationSeq
                 }
-                synchronized(configSaveLock) {
-                    configDirty = configMutationSeq.get() > lastWrittenMutationSeq
-                }
             }
             return ok
         }
@@ -502,7 +497,7 @@ class PlatformRuntime(
      * Snapshots config synchronously under a serialized lock and offloads JSON encoding, disk write,
      * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls,
      * out-of-order snapshots never overwrite newer writes, and concurrent mutations during save never lose
-     * the dirty flag.
+     * pending writes.
      */
     fun saveConfigAsync() {
         if (configReadOnlyFutureSchema) return
@@ -522,7 +517,6 @@ class PlatformRuntime(
                         if (!writePersistedStateGuarded(seq, snapshotMutation, state)) {
                             synchronized(configSaveLock) {
                                 lastQueuedMutationSeq = lastWrittenMutationSeq
-                                configDirty = true
                             }
                         }
                     }
@@ -535,7 +529,6 @@ class PlatformRuntime(
         if (!writePersistedStateGuarded(seq, snapshotMutation, state)) {
             synchronized(configSaveLock) {
                 lastQueuedMutationSeq = lastWrittenMutationSeq
-                configDirty = true
             }
         }
     }
@@ -555,7 +548,6 @@ class PlatformRuntime(
         if (!ok) {
             synchronized(configSaveLock) {
                 lastQueuedMutationSeq = lastWrittenMutationSeq
-                configDirty = true
             }
         }
         return ok
@@ -607,12 +599,14 @@ class PlatformRuntime(
 
     @Synchronized
     fun switchProfile(profileName: String) {
-        val targetName = profileName.trim().ifEmpty { return }
+        val rawName = profileName.trim().ifEmpty { return }
+        val resolvedName: String
         val newProfile = synchronized(profiles) {
-            if (targetName == activeProfileName && profiles.containsKey(targetName)) return
-            profiles.computeIfAbsent(targetName) { StrataConfigStore.newThreadSafeProfile(targetName) }
+            resolvedName = profiles.keys.firstOrNull { it.equals(rawName, ignoreCase = true) } ?: rawName
+            if (resolvedName == activeProfileName && profiles.containsKey(resolvedName)) return
+            profiles.computeIfAbsent(resolvedName) { StrataConfigStore.newThreadSafeProfile(resolvedName) }
         }
-        activeProfileName = targetName
+        activeProfileName = resolvedName
 
         // Rebind live feature ConfigValues to target profile maps and notify changed keys
         for ((key, ctx) in featureContexts) {
@@ -628,16 +622,26 @@ class PlatformRuntime(
             ctx.config.rebind(newMap)
         }
 
-        // Always reconcile enabled features against the target profile (including empty profiles)
-        for (mod in loadedModules()) {
+        // Reconcile enabled features in TWO passes: disable outgoing features first so mutually
+        // exclusive canonical providers are NEVER simultaneously enabled during a profile switch!
+        val modsSnapshot = loadedModules()
+        for (mod in modsSnapshot) {
+            for (fid in mod.featuresById.keys) {
+                val keyStr = FeatureKey(mod.manifest.id, fid).toString()
+                val shouldBeOn = keyStr in newProfile.enabledFeatures
+                val isOn = featureState(mod.manifest.id, fid) == LifecycleState.ENABLED
+                if (!shouldBeOn && isOn) {
+                    disableFeature(mod.manifest.id, fid)
+                }
+            }
+        }
+        for (mod in modsSnapshot) {
             for (fid in mod.featuresById.keys) {
                 val keyStr = FeatureKey(mod.manifest.id, fid).toString()
                 val shouldBeOn = keyStr in newProfile.enabledFeatures
                 val isOn = featureState(mod.manifest.id, fid) == LifecycleState.ENABLED
                 if (shouldBeOn && !isOn) {
                     enableFeature(mod.manifest.id, fid)
-                } else if (!shouldBeOn && isOn) {
-                    disableFeature(mod.manifest.id, fid)
                 }
             }
         }
@@ -946,6 +950,7 @@ class PlatformRuntime(
         commitSha: String = "builtin",
         exportedPackages: List<String> = emptyList(),
     ) {
+        val featureList = module.features()
         val manifest = ModuleManifest(
             id = module.id,
             name = module.name,
@@ -956,12 +961,15 @@ class PlatformRuntime(
             entrypoint = module::class.java.name,
             exportedPackages = exportedPackages,
             permissions = permissions,
-            features = module.features().map { it.descriptor },
+            features = featureList.map { it.descriptor },
         )
+        val hadExisting = getModule(manifest.id) != null
         try {
-            registerModuleInternal(manifest, module, channel, null, null, commitSha, 0L)
+            registerModuleInternal(manifest, module, channel, null, null, commitSha, 0L, precomputedFeatures = featureList)
         } catch (t: Throwable) {
-            rollbackFailedModuleRegistration(manifest.id, null)
+            if (!hadExisting) {
+                rollbackFailedModuleRegistration(manifest.id, null)
+            }
             throw t
         }
     }
@@ -999,10 +1007,11 @@ class PlatformRuntime(
         commitSha: String,
         reloadDurationMs: Long,
         skipAutoEnable: Boolean = false,
+        precomputedFeatures: List<SkyblockFeature>? = null,
     ) {
         val modCtx = createModuleContext(manifest)
         instance.onLoad(modCtx)
-        val features = instance.features().associateBy { it.descriptor.id }
+        val features = (precomputedFeatures ?: instance.features()).associateBy { it.descriptor.id }
         val record = LoadedModuleRecord(
             manifest = manifest,
             instance = instance,
@@ -1057,6 +1066,9 @@ class PlatformRuntime(
         moduleTrackers.remove(moduleId)?.sweepAll()
         synchronized(loadedModules) {
             loadedModules.remove(moduleId)
+        }
+        if (!preserveEnabledState) {
+            activeProfile.activeSlotProviders.entries.removeIf { it.value == moduleId }
         }
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
@@ -1185,7 +1197,11 @@ class PlatformRuntime(
 
     fun activeProviderForSlot(canonicalSlotId: String): String? {
         val resolved = CanonicalSlots.resolveCanonicalId(canonicalSlotId)
-        activeProfile.activeSlotProviders[resolved]?.let { return it }
+        activeProfile.activeSlotProviders[resolved]?.let { savedModId ->
+            if (getModule(savedModId)?.featuresById?.containsKey(resolved) == true) {
+                return savedModId
+            }
+        }
         val candidates = loadedModules().filter { mod -> mod.featuresById.containsKey(resolved) }
         return candidates.firstOrNull { mod ->
             featureState(mod.manifest.id, resolved) == LifecycleState.ENABLED

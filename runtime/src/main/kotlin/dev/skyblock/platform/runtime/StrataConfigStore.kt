@@ -114,7 +114,19 @@ object StrataConfigStore {
             val parsed = JsonParser.parseString(raw)
             if (!parsed.isJsonObject) throw JsonParseException("Root JSON must be an object")
             val root = parsed.asJsonObject
-            val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asLong ?: SCHEMA_VERSION.toLong()
+            val versionElem = root.get("schemaVersion")?.takeIf { !it.isJsonNull }
+            val version = if (versionElem != null) {
+                if (!versionElem.isJsonPrimitive || !versionElem.asJsonPrimitive.isNumber) {
+                    throw JsonParseException("schemaVersion must be an integer")
+                }
+                val bd = versionElem.asBigDecimal.stripTrailingZeros()
+                if (bd.scale() > 0) {
+                    throw JsonParseException("schemaVersion must be a whole integer, got $versionElem")
+                }
+                bd.longValueExact()
+            } else {
+                SCHEMA_VERSION.toLong()
+            }
             if (version > SCHEMA_VERSION.toLong()) {
                 // Newer schema version from a future Strata build: do NOT quarantine or overwrite user config
                 return ConfigLoadOutcome(state = null, unsupportedFutureSchemaVersion = version)

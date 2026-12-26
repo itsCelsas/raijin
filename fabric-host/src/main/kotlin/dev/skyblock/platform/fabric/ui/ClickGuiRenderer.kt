@@ -438,16 +438,17 @@ class ClickGuiRenderer(
             }
         }
 
-        // Always commit any active inline text edit if clicking outside its own edit box,
+        // Always commit any active inline text edit if clicking outside its own edit box (or on right-click reset!),
         // EXCEPT "+ New Profile" draft which cancels cleanly on outside click (never creates half-typed profiles!)
-        if (prevTextEdit != null && clickedRegion?.keepsActiveTextEdit != true) {
+        val keepEdit = button == 0 && clickedRegion?.keepsActiveTextEdit == true
+        if (prevTextEdit != null && !keepEdit) {
             if (prevTextEdit.isNewProfileDraft) {
                 controller.cancelTextEdit()
             } else {
                 controller.commitTextEdit()
             }
         }
-        if (prevHexFocused && clickedRegion?.keepsActiveTextEdit != true) {
+        if (prevHexFocused && !keepEdit) {
             controller.commitColorPickerHex()
         }
         if (clickedRegion?.keepsModuleConfirm != true) {
@@ -517,20 +518,26 @@ class ClickGuiRenderer(
         val pad = 12
         val innerX = railRect.x + pad
         val innerW = railRect.w - pad * 2
+        val compactRail = railRect.h < 360
+        val rowH = if (railRect.h < 300) 20 else if (compactRail) 22 else 24
+        val rowStride = rowH + 2
 
-        // 1. Brand header
-        val brandY = railRect.y + 14
-        UiDrawPrimitives.drawStrataEmblem(canvas, innerX.toFloat(), brandY.toFloat(), 20f)
-        canvas.drawStyledText("Strata", (innerX + 26).toFloat(), (brandY + 2).toFloat(), 0xFFF8FAFC.toInt(), 1.10f, bold = true)
+        // 1. Brand header (24x24 virtual = exact 48x48 physical 1:1 logo)
+        val brandY = railRect.y + if (compactRail) 8 else 12
+        val logoSize = 24
+        UiDrawPrimitives.drawStrataEmblem(canvas, innerX.toFloat(), brandY.toFloat(), logoSize.toFloat())
+        canvas.drawStyledText("Strata", (innerX + logoSize + 6).toFloat(), (brandY + (logoSize - canvas.lineHeight(1.10f)) / 2f + 1f), 0xFFF8FAFC.toInt(), 1.10f, bold = true)
         val verW = canvas.measureText(runningMcVersion, 0.78f) + 8
         val verX = innerX + innerW - verW
-        UiDrawPrimitives.fillRoundedRect(canvas, verX.toFloat(), (brandY + 2).toFloat(), verW.toFloat(), 14f, 4f, 0xFF171D2B.toInt())
-        UiDrawPrimitives.strokeRoundedRect(canvas, verX.toFloat(), (brandY + 2).toFloat(), verW.toFloat(), 14f, 4f, 0xFF28334A.toInt(), 1f)
-        canvas.drawText(runningMcVersion, (verX + 4).toFloat(), (brandY + 5).toFloat(), 0xFF8C9BB5.toInt(), 0.78f)
+        val verY = brandY + (logoSize - 14) / 2
+        UiDrawPrimitives.fillRoundedRect(canvas, verX.toFloat(), verY.toFloat(), verW.toFloat(), 14f, 4f, 0xFF171D2B.toInt())
+        UiDrawPrimitives.strokeRoundedRect(canvas, verX.toFloat(), verY.toFloat(), verW.toFloat(), 14f, 4f, 0xFF28334A.toInt(), 1f)
+        canvas.drawText(runningMcVersion, (verX + 4).toFloat(), (verY + (14 - canvas.lineHeight(0.78f)) / 2f), 0xFF8C9BB5.toInt(), 0.78f)
 
         // 2. Profile selector card
-        val profY = railRect.y + 44
-        val profRect = UiRect(innerX, profY, innerW, 24)
+        val profY = brandY + if (compactRail) 28 else 32
+        val profH = if (compactRail) 22 else 24
+        val profRect = UiRect(innerX, profY, innerW, profH)
         val profHov = interactive && profRect.contains(mouseX.toDouble(), mouseY.toDouble())
         val profBg = if (controller.profilePopoverOpen || profHov) 0xFF1A2233.toInt() else 0xFF131824.toInt()
         UiDrawPrimitives.fillRoundedRect(canvas, profRect.x.toFloat(), profRect.y.toFloat(), profRect.w.toFloat(), profRect.h.toFloat(), 6f, profBg)
@@ -538,11 +545,11 @@ class ClickGuiRenderer(
             canvas, profRect.x.toFloat(), profRect.y.toFloat(), profRect.w.toFloat(), profRect.h.toFloat(), 6f,
             if (controller.profilePopoverOpen) tokens.accentColor else 0xFF263046.toInt(), 1f,
         )
-        canvas.drawText("Profile", (profRect.x + 8).toFloat(), (profRect.y + 8).toFloat(), 0xFF7B88A1.toInt(), 0.80f)
+        canvas.drawText("Profile", (profRect.x + 8).toFloat(), profRect.y + (profRect.h - canvas.lineHeight(0.80f)) / 2f, 0xFF7B88A1.toInt(), 0.80f)
         val profName = controller.runtime.activeProfileName
         val profNameW = canvas.measureStyledText(profName, 0.88f, bold = true)
         UiDrawPrimitives.drawTextTruncated(
-            canvas, profName, (profRect.right - 20 - min(profNameW, innerW - 60)).toFloat(), (profRect.y + 7).toFloat(),
+            canvas, profName, (profRect.right - 20 - min(profNameW, innerW - 60)).toFloat(), profRect.y + (profRect.h - canvas.lineHeight(0.88f)) / 2f,
             (innerW - 60).coerceAtLeast(32), 0xFFF1F5FB.toInt(), 0.88f, bold = true,
         )
         UiDrawPrimitives.drawChevron(canvas, (profRect.right - 10).toFloat(), profRect.centerY.toFloat(), controller.profilePopoverOpen, 0xFF8D9AB2.toInt())
@@ -556,21 +563,53 @@ class ClickGuiRenderer(
             }))
         }
 
-        UiDrawPrimitives.drawHorizontalDivider(canvas, innerX, profY + 32, innerW, 0xFF1C2333.toInt())
+        val dividerY = profRect.bottom + if (compactRail) 6 else 8
+        UiDrawPrimitives.drawHorizontalDivider(canvas, innerX, dividerY, innerW, 0xFF1C2333.toInt())
 
-        // 3. Categories section
-        var cy = profY + 40
-        canvas.drawStyledText("CATEGORIES", (innerX + 4).toFloat(), cy.toFloat(), 0xFF66738C.toInt(), 0.74f, bold = true)
-        cy += 14
+        // 3. Pin bottom Workspace footer FIRST so it NEVER overflows off-screen on 720p, 854x480, or 7-category layouts!
+        val bottomToolsH = 4 * rowStride + 14
+        val toolsTopY = (railRect.bottom - bottomToolsH - 8).coerceAtLeast(dividerY + 34)
+
+        // 4. Scrollable Categories section bounded cleanly above the pinned Workspace footer
+        val catHeaderY = dividerY + if (compactRail) 6 else 8
+        canvas.drawStyledText("CATEGORIES", (innerX + 4).toFloat(), catHeaderY.toFloat(), 0xFF66738C.toInt(), 0.74f, bold = true)
+        val catListTop = catHeaderY + 13
+        val catListBottom = (toolsTopY - 10).coerceAtLeast(catListTop + rowH)
+        val catListRect = UiRect(innerX, catListTop, innerW, catListBottom - catListTop)
 
         val inFeatureBrowser = !controller.modulesOverlayOpen && !controller.devConsoleOpen && !controller.themeViewOpen
         val totalFeatures = rowsByCat.values.sumOf { it.size }
         val totalEnabled = rowsByCat.values.sumOf { list -> list.count { it.enabled } }
 
+        val catOrder = listOf(
+            FeatureCategory.GENERAL,
+            FeatureCategory.DUNGEONS,
+            FeatureCategory.KUUDRA,
+            FeatureCategory.SLAYERS,
+            FeatureCategory.ECONOMY_HUD,
+            FeatureCategory.FARMING,
+            FeatureCategory.MINING,
+        )
+        val visibleCats = catOrder.filter { cat ->
+            val rows = rowsByCat[cat].orEmpty()
+            rows.isNotEmpty() || controller.selectedCategory == cat
+        }
+        val catContentH = (1 + visibleCats.size) * rowStride
+        controller.sidebarMaxScroll = (catContentH - catListRect.h).coerceAtLeast(0)
+        controller.sidebarScrollOffset = controller.sidebarScrollOffset.coerceIn(0, controller.sidebarMaxScroll)
+        val catItemW = if (controller.sidebarMaxScroll > 0) innerW - 7 else innerW
+        if (interactive && controller.sidebarMaxScroll > 0) {
+            scrollZones.add(ScrollZone(catListRect) { delta -> controller.scrollSidebar(delta) })
+        }
+
+        canvas.pushScissor(railRect.x + 2, catListRect.y, railRect.w - 4, catListRect.h)
+        var cy = catListRect.y - controller.sidebarScrollOffset
+
         // "All Features" item
         renderRailNavItem(
             canvas = canvas,
-            rect = UiRect(innerX, cy, innerW, 24),
+            rect = UiRect(innerX, cy, catItemW, rowH),
+            clipRect = catListRect,
             label = "All Features",
             badge = "$totalEnabled/$totalFeatures",
             selected = inFeatureBrowser && controller.selectedCategory == null && controller.moduleFilterId == null,
@@ -588,25 +627,16 @@ class ClickGuiRenderer(
                 controller.mainScrollOffset = 0
             },
         )
-        cy += 27
+        cy += rowStride
 
-        val catOrder = listOf(
-            FeatureCategory.GENERAL,
-            FeatureCategory.DUNGEONS,
-            FeatureCategory.KUUDRA,
-            FeatureCategory.SLAYERS,
-            FeatureCategory.ECONOMY_HUD,
-            FeatureCategory.FARMING,
-            FeatureCategory.MINING,
-        )
-        for (cat in catOrder) {
+        for (cat in visibleCats) {
             val rows = rowsByCat[cat].orEmpty()
-            if (rows.isEmpty() && controller.selectedCategory != cat) continue
             val enabledCnt = rows.count { it.enabled }
             val selected = inFeatureBrowser && controller.selectedCategory == cat && controller.moduleFilterId == null
             renderRailNavItem(
                 canvas = canvas,
-                rect = UiRect(innerX, cy, innerW, 24),
+                rect = UiRect(innerX, cy, catItemW, rowH),
+                clipRect = catListRect,
                 label = categoryDisplayName(cat),
                 badge = "$enabledCnt/${rows.size}",
                 selected = selected,
@@ -624,20 +654,33 @@ class ClickGuiRenderer(
                     controller.mainScrollOffset = 0
                 },
             )
-            cy += 26
+            cy += rowStride
+        }
+        canvas.popScissor()
+
+        if (controller.sidebarMaxScroll > 0) {
+            renderInteractiveScrollbar(
+                canvas = canvas,
+                x = catListRect.right - 3,
+                y = catListRect.y + 1,
+                trackHeight = catListRect.h - 2,
+                scrollOffset = controller.sidebarScrollOffset,
+                maxScroll = controller.sidebarMaxScroll,
+                contentHeight = catContentH,
+                accentArgb = tokens.accentColor,
+                interactive = interactive,
+            ) { next -> controller.sidebarScrollOffset = next }
         }
 
-        // 4. Bottom Workspace tools
-        val bottomToolsH = 4 * 26 + 22
-        val toolsTopY = (railRect.bottom - bottomToolsH - 10).coerceAtLeast(cy + 8)
-        UiDrawPrimitives.drawHorizontalDivider(canvas, innerX, toolsTopY - 8, innerW, 0xFF1C2333.toInt())
+        // 5. Pinned Bottom Workspace tools
+        UiDrawPrimitives.drawHorizontalDivider(canvas, innerX, toolsTopY - 7, innerW, 0xFF1C2333.toInt())
         canvas.drawStyledText("WORKSPACE", (innerX + 4).toFloat(), toolsTopY.toFloat(), 0xFF66738C.toInt(), 0.74f, bold = true)
 
-        var ty = toolsTopY + 14
+        var ty = toolsTopY + 13
         val installedCount = modulesController.totalInstalledCount()
         renderRailNavItem(
             canvas = canvas,
-            rect = UiRect(innerX, ty, innerW, 24),
+            rect = UiRect(innerX, ty, innerW, rowH),
             label = "Modules",
             badge = "$installedCount",
             selected = controller.modulesOverlayOpen,
@@ -653,11 +696,11 @@ class ClickGuiRenderer(
                 modulesController.searchFocused = false
             },
         )
-        ty += 26
+        ty += rowStride
 
         renderRailNavItem(
             canvas = canvas,
-            rect = UiRect(innerX, ty, innerW, 24),
+            rect = UiRect(innerX, ty, innerW, rowH),
             label = "HUD Editor",
             badge = "${controller.runtime.registeredHudWidgets().size}",
             selected = false,
@@ -671,11 +714,11 @@ class ClickGuiRenderer(
                 onOpenHudEditor()
             },
         )
-        ty += 26
+        ty += rowStride
 
         renderRailNavItem(
             canvas = canvas,
-            rect = UiRect(innerX, ty, innerW, 24),
+            rect = UiRect(innerX, ty, innerW, rowH),
             label = "Theme & Scale",
             badge = controller.scaleDisplayLabel(),
             selected = controller.themeViewOpen,
@@ -691,14 +734,14 @@ class ClickGuiRenderer(
                 controller.themeViewOpen = !controller.themeViewOpen
             },
         )
-        ty += 26
+        ty += rowStride
 
         val crashedTotal = controller.runtime.loadedModules().sumOf { mod ->
             mod.featuresById.keys.count { fid -> controller.runtime.featureState(mod.manifest.id, fid) == LifecycleState.CRASHED_PAUSED }
         }
         renderRailNavItem(
             canvas = canvas,
-            rect = UiRect(innerX, ty, innerW, 24),
+            rect = UiRect(innerX, ty, innerW, rowH),
             label = "Dev & Profiler",
             badge = if (crashedTotal > 0) "$crashedTotal err" else if (controller.devOverlayVisible) "HUD on" else null,
             badgeAlert = crashedTotal > 0,
@@ -727,9 +770,12 @@ class ClickGuiRenderer(
         mouseY: Int,
         interactive: Boolean,
         badgeAlert: Boolean = false,
+        clipRect: UiRect? = null,
         onClick: () -> Unit,
     ) {
-        val hovered = interactive && rect.contains(mouseX.toDouble(), mouseY.toDouble())
+        val hitRect = if (clipRect != null) intersectRect(rect, clipRect) else rect
+        if (clipRect != null && hitRect == null) return
+        val hovered = interactive && hitRect != null && hitRect.contains(mouseX.toDouble(), mouseY.toDouble())
         val bg = when {
             selected -> UiDrawPrimitives.blendOver(0xFF182235.toInt(), tokens.accentColor and 0x00FFFFFF, 0.20)
             hovered -> 0xFF151C2A.toInt()
@@ -739,13 +785,13 @@ class ClickGuiRenderer(
             UiDrawPrimitives.fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), 6f, bg)
         }
         if (selected) {
-            UiDrawPrimitives.fillRoundedRect(canvas, (rect.x + 1).toFloat(), (rect.y + 5).toFloat(), 2.5f, (rect.h - 10).toFloat(), 1.25f, tokens.accentColor)
+            UiDrawPrimitives.fillRoundedRect(canvas, (rect.x + 1).toFloat(), (rect.y + 4).toFloat(), 2.5f, (rect.h - 8).coerceAtLeast(6).toFloat(), 1.25f, tokens.accentColor)
         }
 
         val badgeW = if (badge != null) canvas.measureText(badge, 0.78f) + 10 else 0
         if (badge != null) {
             val bx = rect.right - badgeW - 4
-            val by = rect.y + 5
+            val by = rect.y + (rect.h - 14) / 2
             val bBg = when {
                 badgeAlert -> 0x38F85149
                 selected -> UiDrawPrimitives.multiplyAlpha(tokens.accentColor, 0.24)
@@ -758,7 +804,7 @@ class ClickGuiRenderer(
             }
             UiDrawPrimitives.fillRoundedRect(canvas, bx.toFloat(), by.toFloat(), badgeW.toFloat(), 14f, 4f, bBg)
             val tw = canvas.measureText(badge, 0.78f)
-            canvas.drawText(badge, (bx + (badgeW - tw) / 2).toFloat(), (by + 3).toFloat(), bFg, 0.78f)
+            canvas.drawText(badge, (bx + (badgeW - tw) / 2).toFloat(), by + (14 - canvas.lineHeight(0.78f)) / 2f, bFg, 0.78f)
         }
 
         val textY = rect.y + (rect.h - canvas.lineHeight(0.92f)) / 2f
@@ -773,8 +819,8 @@ class ClickGuiRenderer(
             bold = selected,
         )
 
-        if (interactive) {
-            clickRegions.add(ClickRegion(rect, onLeft = onClick))
+        if (interactive && hitRect != null) {
+            clickRegions.add(ClickRegion(hitRect, onLeft = onClick))
         }
     }
 
@@ -1271,7 +1317,7 @@ class ClickGuiRenderer(
         val hasMultiProv = feature.descriptor.canonical && controller.availableProviderCount(featureId) > 1
         val provName = mod.manifest.name.substringBefore(' ')
         val provW = if (hasMultiProv) (canvas.measureText(provName, 0.80f) + 26).coerceAtLeast(68) else 0
-        val hasCustomToggleBind = config?.getKeybind(ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999) != -9999
+        val hasCustomToggleBind = config != null && config.getKeybind(ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999) != -9999
         val showReset = schema.fields.isNotEmpty() || hasCustomToggleBind
         val actionClusterW = 32 + 8 + (if (showReset) 54 else 0) + (kbW + 6) + (if (hasHud) 70 else 0) + (if (hasMultiProv) provW + 8 else 0)
         val titleX = backRect.right + 12
@@ -1901,7 +1947,7 @@ class ClickGuiRenderer(
         val cfg = controller.runtime.currentConfig()
 
         canvas.drawStyledText("Theme & Interface", innerX.toFloat(), (pane.y + 16).toFloat(), 0xFFF8FAFC.toInt(), 1.08f, bold = true)
-        canvas.drawText("Customize Strata's accent color, glass depth, and display scaling.", innerX.toFloat(), (pane.y + 34).toFloat(), 0xFF8C9AB3.toInt(), 0.84f)
+        UiDrawPrimitives.drawTextTruncated(canvas, "Customize Strata's accent color, glass depth, and display scaling.", innerX.toFloat(), (pane.y + 34).toFloat(), innerW, 0xFF8C9AB3.toInt(), 0.84f)
         UiDrawPrimitives.drawHorizontalDivider(canvas, innerX, pane.y + 50, innerW, 0xFF1E2638.toInt())
 
         val bodyTop = pane.y + 58
@@ -2003,7 +2049,7 @@ class ClickGuiRenderer(
             val tintHudRow = UiRect(surfCard.x + 12, surfCard.y + 92, surfCard.w - 24, 22)
             val thVis = intersectRect(tintHudRow, bodyRect)
             val thHov = interactive && thVis != null && thVis.contains(mouseX.toDouble(), mouseY.toDouble())
-            canvas.drawText("Propagate Accent Tint to Module HUDs", (tintHudRow.x + 4).toFloat(), tintHudRow.y + (tintHudRow.h - canvas.lineHeight(0.86f)) / 2f, 0xFFE2E8F4.toInt(), 0.86f)
+            UiDrawPrimitives.drawTextTruncated(canvas, "Propagate Accent Tint to Module HUDs", (tintHudRow.x + 4).toFloat(), tintHudRow.y + (tintHudRow.h - canvas.lineHeight(0.86f)) / 2f, (tintHudRow.w - 38).coerceAtLeast(40), 0xFFE2E8F4.toInt(), 0.86f)
             UiDrawPrimitives.drawToggleSwitch(canvas, (tintHudRow.right - 28).toFloat(), (tintHudRow.y + 4).toFloat(), 26f, 14f, cfg.tintModuleHuds, tokens.accentColor, thHov)
             if (interactive && thVis != null) {
                 clickRegions.add(ClickRegion(thVis, onLeft = { controller.toggleTintModuleHuds() }))
@@ -2053,11 +2099,13 @@ class ClickGuiRenderer(
         interactive: Boolean,
         onDragStart: (Int, Int) -> Unit,
     ) {
-        val labelW = (rect.w * 0.36f).roundToInt().coerceIn(96, 172)
-        val valPillW = 54
+        val valPillW = 50
         val valPillRect = UiRect(rect.right - valPillW - 2, rect.y + 4, valPillW, 20)
+        val minTrackW = 48
+        val maxLabelW = (valPillRect.x - rect.x - minTrackW - 20).coerceAtLeast(40)
+        val labelW = (rect.w * 0.36f).roundToInt().coerceIn(40, min(172, maxLabelW))
         val trackX = rect.x + labelW + 8
-        val trackW = (valPillRect.x - trackX - 10).coerceAtLeast(52)
+        val trackW = (valPillRect.x - trackX - 10).coerceAtLeast(28)
         val trackRect = UiRect(trackX, rect.y + 11, trackW, 6)
         UiDrawPrimitives.drawTextTruncated(canvas, label, (rect.x + 4).toFloat(), rect.y + (rect.h - canvas.lineHeight(0.86f)) / 2f, labelW, 0xFFE2E8F4.toInt(), 0.86f)
         UiDrawPrimitives.fillRoundedRect(canvas, trackRect.x.toFloat(), trackRect.y.toFloat(), trackRect.w.toFloat(), 6f, 3f, 0xFF232B3E.toInt())
@@ -2181,15 +2229,17 @@ class ClickGuiRenderer(
             clickRegions.add(ClickRegion(UiRect(searchRect.x, searchRect.y, (searchRect.w - if (mq.isNotEmpty()) 24 else 0).coerceAtLeast(20), searchRect.h), onLeft = { modulesController.searchFocused = true }))
         }
 
-        // Legend bar explaining status pills cleanly (Reviewer 1 P2 #9!)
+        // Legend bar explaining status pills cleanly (dynamically bounds status width so it never overlaps legend at 720p!)
         val legY = searchY + 30
         UiDrawPrimitives.fillCircle(canvas, (innerX + 4).toFloat(), (legY + 4).toFloat(), 3f, tokens.semanticVerifiedGreen)
         canvas.drawText("Verified", (innerX + 11).toFloat(), legY.toFloat(), 0xFF8C9AB3.toInt(), 0.78f)
         UiDrawPrimitives.fillCircle(canvas, (innerX + 64).toFloat(), (legY + 4).toFloat(), 3f, tokens.accentColor)
         canvas.drawText("Local Sandboxed", (innerX + 71).toFloat(), legY.toFloat(), 0xFF8C9AB3.toInt(), 0.78f)
+        val legendRightX = innerX + 71 + canvas.measureText("Local Sandboxed", 0.78f) + 12
         modulesController.lastStatusMessage?.let { status ->
+            val maxStatusW = (innerX + innerW - legendRightX).coerceAtLeast(48)
             val sw = canvas.measureText(status, 0.78f)
-            UiDrawPrimitives.drawTextTruncated(canvas, status, (innerX + innerW - min(sw, 260)).toFloat(), legY.toFloat(), 260, tokens.accentColor, 0.78f)
+            UiDrawPrimitives.drawTextTruncated(canvas, status, (innerX + innerW - min(sw, maxStatusW)).toFloat(), legY.toFloat(), maxStatusW, tokens.accentColor, 0.78f)
         }
 
         // Body (only reserve scrollbar gutter when overflowing!)

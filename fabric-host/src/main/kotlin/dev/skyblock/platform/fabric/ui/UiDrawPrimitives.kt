@@ -55,6 +55,7 @@ interface UiCanvas {
 
     fun fillSmoothCircle(cx: Float, cy: Float, radius: Float, argb: Int): Boolean = false
     fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean = false
+    fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean = false
     fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean = false
     fun drawHsvHueStrip(x: Int, y: Int, w: Int, h: Int): Boolean = false
     fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean = false
@@ -328,6 +329,7 @@ object UiDrawPrimitives {
      * in 10 batched physical-pixel quads so it stays crisp and ultra-fast.
      */
     fun drawStrataEmblem(canvas: UiCanvas, x: Float, y: Float, size: Float) {
+        if (canvas.drawStrataLogo(x, y, size)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val px = (x * d).roundToInt()
         val py = (y * d).roundToInt()
@@ -667,7 +669,7 @@ object UiDrawPrimitives {
         if (wrappedBody.isNotEmpty()) totalH += 4 + wrappedBody.size * lineHBody
         if (!hint.isNullOrEmpty()) totalH += 6 + lineHBody
 
-        val boxW = (contentW + padX * 2).coerceIn(112, maxContentW + padX * 2)
+        val boxW = (contentW + padX * 2 + 4).coerceIn(112, maxContentW + padX * 2 + 4)
         var tx: Int
         var ty: Int
         if (avoidRect != null) {

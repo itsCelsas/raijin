@@ -59,7 +59,11 @@ object UiSurfaceTextureAtlas {
         } catch (_: Throwable) {
             return false
         }
-        val tm = mc.textureManager
+        val tm = try {
+            mc.textureManager
+        } catch (_: NullPointerException) {
+            return false
+        }
 
         try {
             register(tm, ID_ROUNDED_FILL, "strata-ui-rounded-fill", buildRoundedFillImage())

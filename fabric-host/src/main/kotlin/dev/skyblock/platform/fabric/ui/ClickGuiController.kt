@@ -200,6 +200,8 @@ class ClickGuiController(
     var moduleFilterId: String? = null
     var mainScrollOffset: Int = 0
     var mainMaxScroll: Int = 0
+    var sidebarScrollOffset: Int = 0
+    var sidebarMaxScroll: Int = 0
     var inspectorScrollOffset: Int = 0
     var inspectorMaxScroll: Int = 0
     var themeScrollOffset: Int = 0
@@ -251,14 +253,29 @@ class ClickGuiController(
         columns.firstOrNull { it.category == category }
 
     fun resolvedScale(mcGuiScale: Int = 2): Double = if (autoScale) {
+        // Auto-normalize to exact integer 2.0 physical px/virtual px across Scale 2, 3, and 4
+        // so native-DPI 2x FreeType fonts map 1.000:1 to physical monitor pixels with zero aliasing!
         when (mcGuiScale.coerceAtLeast(1)) {
             1 -> 1.0
             2 -> 1.0
-            3 -> 0.78
-            else -> (2.2 / mcGuiScale.toDouble()).coerceIn(0.45, 0.72)
+            3 -> 2.0 / 3.0
+            else -> (2.0 / mcGuiScale.toDouble()).coerceIn(0.45, 0.72)
         }
     } else {
         clickGuiScale.coerceIn(0.55, 1.25)
+    }
+
+    /**
+     * Effective scale capped so the rendered virtual surface NEVER exceeds the real screen bounds
+     * (e.g. when a player selects 1.15x on 720p/Scale 3 or 1080p/Scale 4).
+     */
+    fun effectiveScale(rawWidth: Int, rawHeight: Int, mcGuiScale: Int = 2): Double {
+        val base = resolvedScale(mcGuiScale)
+        if (rawWidth <= 0 || rawHeight <= 0) return base
+        val maxScaleW = rawWidth.toDouble() / 320.0
+        val maxScaleH = rawHeight.toDouble() / 240.0
+        val maxAllowed = minOf(maxScaleW, maxScaleH).coerceAtLeast(0.45)
+        return base.coerceAtMost(maxAllowed)
     }
 
     fun openFeatureInspector(moduleId: String, featureId: String) {
@@ -374,6 +391,14 @@ class ClickGuiController(
         return mainScrollOffset != before
     }
 
+    fun scrollSidebar(deltaSteps: Double): Boolean {
+        if (sidebarMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 20.0).roundToInt()
+        val before = sidebarScrollOffset
+        sidebarScrollOffset = (sidebarScrollOffset + stepPx).coerceIn(0, sidebarMaxScroll)
+        return sidebarScrollOffset != before
+    }
+
     fun scrollInspector(deltaSteps: Double): Boolean {
         if (inspectorMaxScroll <= 0) return false
         val stepPx = (-deltaSteps * 24.0).roundToInt()
@@ -456,7 +481,7 @@ class ClickGuiController(
     }
 
     fun effectiveViewport(rawWidth: Int, rawHeight: Int, mcGuiScale: Int = 2): Pair<Int, Int> {
-        val s = resolvedScale(mcGuiScale)
+        val s = effectiveScale(rawWidth, rawHeight, mcGuiScale)
         val vw = (rawWidth / s).roundToInt().coerceAtLeast(320)
         val vh = (rawHeight / s).roundToInt().coerceAtLeast(240)
         return vw to vh
@@ -464,6 +489,9 @@ class ClickGuiController(
 
     fun toVirtualCoord(rawCoord: Double, mcGuiScale: Int = 2): Double =
         rawCoord / resolvedScale(mcGuiScale)
+
+    fun toVirtualCoord(rawCoord: Double, rawWidth: Int, rawHeight: Int, mcGuiScale: Int = 2): Double =
+        rawCoord / effectiveScale(rawWidth, rawHeight, mcGuiScale)
 
     fun activeInputLayer(modalActive: Boolean): UiClickLayer = when {
         modalActive -> UiClickLayer.SECURITY_MODAL
@@ -1041,11 +1069,23 @@ class ClickGuiController(
         )
     }
 
-    fun resetFeatureField(moduleId: String, featureId: String, fieldKey: String): Boolean =
-        runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
+    fun resetFeatureField(moduleId: String, featureId: String, fieldKey: String): Boolean {
+        activeTextEdit?.let { edit ->
+            if (edit.moduleId == moduleId && edit.featureId == featureId && edit.fieldKey == fieldKey) {
+                cancelTextEdit()
+            }
+        }
+        return runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
+    }
 
-    fun resetAllFeatureFields(moduleId: String, featureId: String): Int =
-        runtime.resetFeatureConfig(moduleId, featureId)
+    fun resetAllFeatureFields(moduleId: String, featureId: String): Int {
+        activeTextEdit?.let { edit ->
+            if (edit.moduleId == moduleId && edit.featureId == featureId) {
+                cancelTextEdit()
+            }
+        }
+        return runtime.resetFeatureConfig(moduleId, featureId)
+    }
 
     fun openProviderSwap(canonicalSlotId: String, anchorX: Int, anchorY: Int) {
         cancelTransientEditors()
@@ -1352,6 +1392,7 @@ class ClickGuiController(
         val remaining = (edit.maxLength - edit.buffer.length).coerceAtLeast(0)
         if (remaining <= 0) return true
         edit.buffer += filtered.take(remaining)
+        if (edit.isNewProfileDraft) newProfileError = null
         return true
     }
 
@@ -1360,6 +1401,7 @@ class ClickGuiController(
         if (edit.buffer.isNotEmpty()) {
             edit.buffer = edit.buffer.dropLast(1)
         }
+        if (edit.isNewProfileDraft) newProfileError = null
         return true
     }
 

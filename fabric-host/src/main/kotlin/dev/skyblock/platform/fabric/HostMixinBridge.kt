@@ -351,16 +351,16 @@ class HostMixinBridge(
         val onClientThread = if (ct != null) {
             Thread.currentThread() === ct
         } else {
-            try {
-                // In headless JUnit tests, Minecraft.getInstance() returns null (throwing NPE) or fails class init
-                net.minecraft.client.Minecraft.getInstance().isSameThread
+            val mcInstance: net.minecraft.client.Minecraft? = try {
+                net.minecraft.client.Minecraft.getInstance()
             } catch (_: NullPointerException) {
-                true
+                null // Headless JUnit JVM where Minecraft.getInstance() returns null
             } catch (_: NoClassDefFoundError) {
-                true
+                null
             } catch (_: ExceptionInInitializerError) {
-                true
+                null
             }
+            mcInstance?.isSameThread ?: true
         }
         if (!onClientThread) {
             return visualEnvSlot.get().value ?: NO_OP_VISUAL_ENV

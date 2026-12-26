@@ -86,10 +86,10 @@ class ClickGuiScreen(
     override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
         val font = Minecraft.getInstance().font
         val guiScale = mcGuiScale()
-        val scale = controller.resolvedScale(guiScale).toFloat()
+        val scale = controller.effectiveScale(width, height, guiScale).toFloat()
         val (vw, vh) = controller.effectiveViewport(width, height, guiScale)
-        val vmx = controller.toVirtualCoord(mouseX.toDouble(), guiScale)
-        val vmy = controller.toVirtualCoord(mouseY.toDouble(), guiScale)
+        val vmx = controller.toVirtualCoord(mouseX.toDouble(), width, height, guiScale)
+        val vmy = controller.toVirtualCoord(mouseY.toDouble(), width, height, guiScale)
 
         if (controller.activeDrag != null) {
             controller.updateActiveDrag(vmx, vmy, vw, vh)
@@ -119,8 +119,8 @@ class ClickGuiScreen(
         }
 
         val guiScale = mcGuiScale()
-        val vmx = controller.toVirtualCoord(event.x(), guiScale)
-        val vmy = controller.toVirtualCoord(event.y(), guiScale)
+        val vmx = controller.toVirtualCoord(event.x(), width, height, guiScale)
+        val vmy = controller.toVirtualCoord(event.y(), width, height, guiScale)
         val logicalButton = UiInputMapping.normalizeSdlMouseButton(event.button())
         if (logicalButton >= 0 && renderer.handleMouseClicked(vmx, vmy, logicalButton)) {
             setTextInputActive(controller.capturingKeybind == null)
@@ -131,8 +131,8 @@ class ClickGuiScreen(
 
     override fun mouseDragged(event: MouseButtonEvent, dx: Double, dy: Double): Boolean {
         val guiScale = mcGuiScale()
-        val vmx = controller.toVirtualCoord(event.x(), guiScale)
-        val vmy = controller.toVirtualCoord(event.y(), guiScale)
+        val vmx = controller.toVirtualCoord(event.x(), width, height, guiScale)
+        val vmy = controller.toVirtualCoord(event.y(), width, height, guiScale)
         val (vw, vh) = controller.effectiveViewport(width, height, guiScale)
         if (renderer.handleMouseDragged(vmx, vmy, vw, vh)) {
             return true
@@ -150,8 +150,8 @@ class ClickGuiScreen(
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double): Boolean {
         val guiScale = mcGuiScale()
-        val vmx = controller.toVirtualCoord(mouseX, guiScale)
-        val vmy = controller.toVirtualCoord(mouseY, guiScale)
+        val vmx = controller.toVirtualCoord(mouseX, width, height, guiScale)
+        val vmy = controller.toVirtualCoord(mouseY, width, height, guiScale)
         if (renderer.handleMouseScrolled(vmx, vmy, verticalAmount)) {
             return true
         }
@@ -439,6 +439,8 @@ class ClickGuiScreen(
         if (modalController.activeModal != null) return true
         controller.colorPickerPopover?.let { picker ->
             if (picker.hexFocused) {
+                val hasHexChar = ch.any { it == '#' || it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+                if (!hasHexChar) return true
                 if (selectAllArmed) {
                     picker.hexBuffer = ""
                     selectAllArmed = false

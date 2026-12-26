@@ -354,7 +354,7 @@ class HudEditorRenderer(
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 8f, 0xF8111622.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 8f, 0xFF2B364F.toInt(), 1f)
 
-        val emblemSize = (r.h - 12).coerceIn(14, 18).toFloat()
+        val emblemSize = 16f
         UiDrawPrimitives.drawStrataEmblem(canvas, (r.x + 8).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
 
         var hoveredDockTooltip: Pair<UiRect, Pair<String, String>>? = null

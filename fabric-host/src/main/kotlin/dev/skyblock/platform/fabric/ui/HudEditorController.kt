@@ -187,7 +187,7 @@ class HudEditorController(
         for (prev in batch) {
             runtime.updateHudAnchor(prev)
         }
-        selectedAnchorKey = batch.firstOrNull()?.anchorKey
+        selectedAnchorKey = batch.firstOrNull { it.visible }?.anchorKey
         return true
     }
 
@@ -199,7 +199,7 @@ class HudEditorController(
         for (next in batch) {
             runtime.updateHudAnchor(next)
         }
-        selectedAnchorKey = batch.firstOrNull()?.anchorKey
+        selectedAnchorKey = batch.firstOrNull { it.visible }?.anchorKey
         return true
     }
 

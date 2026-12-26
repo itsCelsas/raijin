@@ -3,11 +3,11 @@ package dev.skyblock.platform.fabric.ui
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.FontDescription
 import net.minecraft.network.chat.Style
 import net.minecraft.resources.Identifier
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -122,6 +122,30 @@ class GuiGraphicsUiCanvas(
     override fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean =
         UiSurfaceTextureAtlas.drawChevron(graphics, cx, cy, expanded, argb)
 
+    override fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean {
+        val s = size.roundToInt().coerceAtLeast(8)
+        val physPx = s * pixelDensity.coerceIn(1, 4)
+        val use32 = physPx <= 36
+        val tex = if (use32) STRATA_MARK_32_TEXTURE else STRATA_MARK_TEXTURE
+        val texSize = if (use32) 32 else 48
+        graphics.blit(
+            RenderPipelines.GUI_TEXTURED,
+            tex,
+            x.roundToInt(),
+            y.roundToInt(),
+            0f,
+            0f,
+            s,
+            s,
+            texSize,
+            texSize,
+            texSize,
+            texSize,
+            0xFFFFFFFF.toInt(),
+        )
+        return true
+    }
+
     override fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean =
         UiSurfaceTextureAtlas.drawHsvSvSquare(graphics, x, y, w, h, hue)
 
@@ -143,11 +167,25 @@ class GuiGraphicsUiCanvas(
         }
     }
 
-    private fun styledComponent(text: String, bold: Boolean): Component {
-        val cache = if (bold) BOLD_COMPONENT_CACHE else REGULAR_COMPONENT_CACHE
+    private fun fontTierIndex(scale: Float): Int = when {
+        scale <= 0.77f -> 0 // xs (7.5pt @ 2x = 15px, 7pt @ 3x = 21px)
+        scale <= 0.86f -> 1 // sm (8.5pt @ 2x = 17px, 8pt @ 3x = 24px)
+        scale <= 0.98f -> 2 // md (9.5pt @ 2x = 19px, 9pt @ 3x = 27px)
+        else -> 3           // lg (11.0pt @ 2x = 22px, 10.5pt @ 3x = 31.5px)
+    }
+
+    private fun styleKey(tier: Int, bold: Boolean): Int {
+        val densityBucket = if (pixelDensity >= 3) 1 else 0
+        return (densityBucket shl 3) or ((if (bold) 1 else 0) shl 2) or tier
+    }
+
+    private fun styledComponent(text: String, scale: Float, bold: Boolean): Component {
+        val key = styleKey(fontTierIndex(scale), bold)
+        val cache = COMPONENT_CACHES[key]
+        val style = FONT_STYLES[key]
         return synchronized(cache) {
             cache.getOrPut(text) {
-                Component.literal(text).withStyle(if (bold) STRATA_BOLD_STYLE else STRATA_REGULAR_STYLE)
+                Component.literal(text).withStyle(style)
             }
         }
     }
@@ -161,6 +199,11 @@ class GuiGraphicsUiCanvas(
         drawStyledText(text, x, y, argb, scale, shadow, bold = false)
     }
 
+    /**
+     * Renders every glyph at an exact 1:1 FreeType physical-pixel ratio using discrete native-DPI font
+     * tiers and ZERO matrix scaling (`pose.scale` is never applied to text), eliminating nearest-neighbor
+     * decimation and uneven stroke widths across all UI scales.
+     */
     override fun drawStyledText(
         text: String,
         x: Float,
@@ -171,15 +214,16 @@ class GuiGraphicsUiCanvas(
         bold: Boolean,
     ) {
         if (text.isEmpty()) return
-        val comp = styledComponent(text, bold)
+        val comp = styledComponent(text, scale, bold)
         val sx = snapCoord(x)
         val sy = snapCoord(y)
-        if (abs(scale - 1f) < 0.005f) {
-            graphics.text(font, comp, sx.roundToInt(), sy.roundToInt(), argb, shadow)
+        val ix = sx.roundToInt()
+        val iy = sy.roundToInt()
+        if (kotlin.math.abs(sx - ix) < 0.001f && kotlin.math.abs(sy - iy) < 0.001f) {
+            graphics.text(font, comp, ix, iy, argb, shadow)
         } else {
             graphics.pose().pushMatrix()
             graphics.pose().translate(sx, sy)
-            graphics.pose().scale(scale, scale)
             graphics.text(font, comp, 0, 0, argb, shadow)
             graphics.pose().popMatrix()
         }
@@ -190,15 +234,19 @@ class GuiGraphicsUiCanvas(
 
     override fun measureStyledText(text: String, scale: Float, bold: Boolean): Int {
         if (text.isEmpty()) return 0
-        val cache = if (bold) BOLD_WIDTH_CACHE else REGULAR_WIDTH_CACHE
-        val baseWidth = synchronized(cache) {
-            cache.getOrPut(text) { font.width(styledComponent(text, bold)) }
+        val key = styleKey(fontTierIndex(scale), bold)
+        val cache = WIDTH_CACHES[key]
+        return synchronized(cache) {
+            cache.getOrPut(text) { font.width(styledComponent(text, scale, bold)) }
         }
-        return (baseWidth * scale).roundToInt()
     }
 
-    override fun lineHeight(scale: Float): Int =
-        (9.5f * scale).roundToInt().coerceAtLeast(6)
+    override fun lineHeight(scale: Float): Int = when (fontTierIndex(scale)) {
+        0 -> 7
+        1 -> 8
+        2 -> 9
+        else -> 11
+    }
 
     override fun pushScissor(x: Int, y: Int, w: Int, h: Int) {
         val rw = w.coerceAtLeast(0)
@@ -211,24 +259,49 @@ class GuiGraphicsUiCanvas(
     }
 
     companion object {
-        private val STRATA_REGULAR_STYLE: Style = Style.EMPTY.withFont(
-            FontDescription.Resource(Identifier.fromNamespaceAndPath("skyblock-platform", "strata_ui"))
+        private const val NS = "skyblock-platform"
+        private val STRATA_MARK_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark.png")
+        private val STRATA_MARK_32_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_32.png")
+        private const val MAX_TEXT_CACHE = 384
+
+        private fun fontStyle(name: String): Style = Style.EMPTY.withFont(
+            FontDescription.Resource(Identifier.fromNamespaceAndPath(NS, name))
         )
-        private val STRATA_BOLD_STYLE: Style = Style.EMPTY.withFont(
-            FontDescription.Resource(Identifier.fromNamespaceAndPath("skyblock-platform", "strata_ui_bold"))
+
+        // Indexed by (densityBucket << 3) | (bold << 2) | tier (16 exact native-DPI FreeType styles)
+        private val FONT_STYLES: Array<Style> = arrayOf(
+            // 2x regular (xs, sm, md, lg)
+            fontStyle("strata_ui_xs"),
+            fontStyle("strata_ui_sm"),
+            fontStyle("strata_ui_md"),
+            fontStyle("strata_ui_lg"),
+            // 2x bold (xs, sm, md, lg)
+            fontStyle("strata_ui_xs_bold"),
+            fontStyle("strata_ui_sm_bold"),
+            fontStyle("strata_ui_md_bold"),
+            fontStyle("strata_ui_lg_bold"),
+            // 3x regular (xs, sm, md, lg)
+            fontStyle("strata_ui_xs_3x"),
+            fontStyle("strata_ui_sm_3x"),
+            fontStyle("strata_ui_md_3x"),
+            fontStyle("strata_ui_lg_3x"),
+            // 3x bold (xs, sm, md, lg)
+            fontStyle("strata_ui_xs_3x_bold"),
+            fontStyle("strata_ui_sm_3x_bold"),
+            fontStyle("strata_ui_md_3x_bold"),
+            fontStyle("strata_ui_lg_3x_bold"),
         )
-        private const val MAX_TEXT_CACHE = 512
-        private val REGULAR_COMPONENT_CACHE = object : LinkedHashMap<String, Component>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
+
+        private val COMPONENT_CACHES: Array<LinkedHashMap<String, Component>> = Array(16) {
+            object : LinkedHashMap<String, Component>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
+            }
         }
-        private val BOLD_COMPONENT_CACHE = object : LinkedHashMap<String, Component>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
-        }
-        private val REGULAR_WIDTH_CACHE = object : LinkedHashMap<String, Int>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
-        }
-        private val BOLD_WIDTH_CACHE = object : LinkedHashMap<String, Int>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
+
+        private val WIDTH_CACHES: Array<LinkedHashMap<String, Int>> = Array(16) {
+            object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
+            }
         }
 
         fun resolveGuiScale(): Int = try {
