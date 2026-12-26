@@ -23,6 +23,7 @@ internal object ClickGuiOverlaysRenderer {
         controller.dropdownPopover?.let { renderDropdownPopover(ctx, canvas, it) }
         controller.colorPickerPopover?.let { renderColorPicker(ctx, canvas, it) }
         if (controller.commandPaletteOpen) renderCommandPalette(ctx, canvas)
+        controller.keybindCaptureModal()?.let { KeybindCaptureDialog.render(ctx, canvas, it) }
         ctx.modalController.activeModal?.let { renderSecurityModal(ctx, canvas, it) }
         renderToasts(ctx, canvas)
     }

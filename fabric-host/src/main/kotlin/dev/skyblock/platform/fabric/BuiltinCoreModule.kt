@@ -2,8 +2,10 @@ package dev.skyblock.platform.fabric
 
 import dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D
 import dev.skyblock.platform.fabric.ui.UiDrawPrimitives
+import dev.skyblock.platform.fabric.ui.UiFontFamily
 import dev.skyblock.platform.fabric.ui.UiIcon
 import dev.skyblock.platform.sdk.ConfigSchema
+import dev.skyblock.platform.sdk.DropdownField
 import dev.skyblock.platform.sdk.FeatureCategory
 import dev.skyblock.platform.sdk.FeatureContext
 import dev.skyblock.platform.sdk.FeatureDescriptor
@@ -45,6 +47,7 @@ class BuiltinCoreModule : SkyblockModule {
                 ToggleField("show_hp", "Show Health (HP)", true),
                 ToggleField("show_mid", "Show Defense / FPS", true),
                 ToggleField("show_right", "Show Mana / TPS", true),
+                DropdownField("style", "Surface Style", SURFACE_STYLES, "Glass"),
             )
         )
 
@@ -74,46 +77,51 @@ class BuiltinCoreModule : SkyblockModule {
                     val showHp = context.config.getBoolean("show_hp", true)
                     val showMid = context.config.getBoolean("show_mid", true)
                     val showRight = context.config.getBoolean("show_right", true)
+                    val surfaceStyle = context.config.getString("style", "Glass")
                     val snap = context.skyblockData.snapshot()
                     val bar = snap.player.actionBarText
 
-                    val segments = ArrayList<Triple<String, Int, Float>>(3)
+                    data class StatSegment(val valueText: String, val unitText: String, val accentColor: Int, val frac: Float)
+                    val segments = ArrayList<StatSegment>(3)
                     if (showHp) {
                         val hpVal: String
                         val hpFrac: Float
                         if (!previewMode && bar.isNotBlank()) {
                             val m = HP_FRAC_REGEX.find(bar)
                             if (m != null) {
-                                hpVal = "${m.groupValues[1]} HP"
+                                hpVal = m.groupValues[1]
                                 val cur = m.groupValues[1].replace(",", "").toFloatOrNull() ?: 1f
                                 val maxV = m.groupValues[2].replace(",", "").toFloatOrNull()?.coerceAtLeast(1f) ?: 1f
                                 hpFrac = (cur / maxV).coerceIn(0.08f, 1f)
                             } else {
-                                hpVal = "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()} HP"
+                                hpVal = "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()}"
                                 hpFrac = (snap.player.health / snap.player.maxHealth.coerceAtLeast(1f)).coerceIn(0.08f, 1f)
                             }
                         } else if (!previewMode && snap.player.maxHealth > 0f && !snap.location.inSkyBlock) {
-                            hpVal = "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()} HP"
+                            hpVal = "${snap.player.health.toInt()}/${snap.player.maxHealth.toInt()}"
                             hpFrac = (snap.player.health / snap.player.maxHealth.coerceAtLeast(1f)).coerceIn(0.08f, 1f)
                         } else {
-                            hpVal = "14,200 HP"
+                            hpVal = "14,200"
                             hpFrac = 0.86f
                         }
-                        segments.add(Triple(hpVal, 0xFFFF6B6B.toInt(), hpFrac))
+                        segments.add(StatSegment(hpVal, "HP", 0xFFF87171.toInt(), hpFrac))
                     }
 
                     if (showMid) {
                         val midVal: String
+                        val midUnit: String
                         val midFrac: Float
                         var midColor = 0xFF4ADE80.toInt()
                         if (!previewMode && bar.isNotBlank()) {
                             val def = DEF_REGEX.find(bar)?.groupValues?.getOrNull(1)
                             if (def != null) {
-                                midVal = "$def DEF"
+                                midVal = def
+                                midUnit = "DEF"
                                 midFrac = 0.72f
                             } else {
                                 val fps = snap.player.fps.coerceAtLeast(0)
-                                midVal = "$fps FPS"
+                                midVal = "$fps"
+                                midUnit = "FPS"
                                 midFrac = (fps / 60f).coerceIn(0.12f, 1f)
                                 midColor = when {
                                     fps >= 50 -> 0xFF4ADE80.toInt()
@@ -123,7 +131,8 @@ class BuiltinCoreModule : SkyblockModule {
                             }
                         } else if (!previewMode && !snap.location.inSkyBlock) {
                             val fps = snap.player.fps.coerceAtLeast(0)
-                            midVal = "$fps FPS"
+                            midVal = "$fps"
+                            midUnit = "FPS"
                             midFrac = (fps / 60f).coerceIn(0.12f, 1f)
                             midColor = when {
                                 fps >= 50 -> 0xFF4ADE80.toInt()
@@ -131,39 +140,45 @@ class BuiltinCoreModule : SkyblockModule {
                                 else -> 0xFFF87171.toInt()
                             }
                         } else {
-                            midVal = "2,410 DEF"
+                            midVal = "2,410"
+                            midUnit = "DEF"
                             midFrac = 0.74f
                         }
-                        segments.add(Triple(midVal, midColor, midFrac))
+                        segments.add(StatSegment(midVal, midUnit, midColor, midFrac))
                     }
 
                     if (showRight) {
                         val rightVal: String
+                        val rightUnit: String
                         val rightFrac: Float
                         if (!previewMode && bar.isNotBlank()) {
                             val m = MANA_FRAC_REGEX.find(bar)
                             if (m != null) {
-                                rightVal = "${m.groupValues[1]} MANA"
+                                rightVal = m.groupValues[1]
+                                rightUnit = "MANA"
                                 val cur = m.groupValues[1].replace(",", "").toFloatOrNull() ?: 1f
                                 val maxV = m.groupValues[2].replace(",", "").toFloatOrNull()?.coerceAtLeast(1f) ?: 1f
                                 rightFrac = (cur / maxV).coerceIn(0.08f, 1f)
                             } else {
-                                rightVal = String.format("%.1f TPS", snap.player.serverTps)
+                                rightVal = String.format("%.1f", snap.player.serverTps)
+                                rightUnit = "TPS"
                                 rightFrac = (snap.player.serverTps / 20.0).toFloat().coerceIn(0.1f, 1f)
                             }
                         } else if (!previewMode && !snap.location.inSkyBlock) {
-                            rightVal = String.format("%.1f TPS", snap.player.serverTps)
+                            rightVal = String.format("%.1f", snap.player.serverTps)
+                            rightUnit = "TPS"
                             rightFrac = (snap.player.serverTps / 20.0).toFloat().coerceIn(0.1f, 1f)
                         } else {
-                            rightVal = "6,840 MANA"
+                            rightVal = "6,840"
+                            rightUnit = "MANA"
                             rightFrac = 0.92f
                         }
-                        segments.add(Triple(rightVal, ctx.theme.hudAccentOrNeutral, rightFrac))
+                        segments.add(StatSegment(rightVal, rightUnit, ctx.theme.hudAccentOrNeutral, rightFrac))
                     }
 
                     if (segments.isEmpty()) {
                         if (!previewMode) return
-                        segments.add(Triple("Stats Off", 0xFF94A3B8.toInt(), 0.25f))
+                        segments.add(StatSegment("Stats", "OFF", 0xFF94A3B8.toInt(), 0.25f))
                     }
 
                     val segW = 72
@@ -171,35 +186,44 @@ class BuiltinCoreModule : SkyblockModule {
                     val startX = 6
                     val w = 12 + segments.size * segW + (segments.size - 1) * segGap
 
-                    val bg = 0xD8111622.toInt()
-                    val border = 0x55475569
                     val fabricCtx = ctx as? FabricHudRenderContext2D
-                    if (fabricCtx != null) {
-                        fabricCtx.drawGlassHudCard(0, 0, w, baseHeight, 7, bg, border)
-                    } else {
-                        ctx.fillRoundedRect(0, 0, w, baseHeight, 7, bg)
+                    val noBg = surfaceStyle == "No Background"
+                    if (!noBg) {
+                        if (fabricCtx != null) {
+                            if (surfaceStyle == "Minimal") {
+                                fabricCtx.drawMinimalHudCard(0, 0, w, baseHeight, 6)
+                            } else {
+                                fabricCtx.drawGlassHudCard(0, 0, w, baseHeight, 7, 0xDF0C111C.toInt(), 0x525B6B85)
+                            }
+                        } else {
+                            ctx.fillRoundedRect(0, 0, w, baseHeight, 7, if (surfaceStyle == "Minimal") 0x7A0A0F18 else 0xDF0C111C.toInt())
+                        }
                     }
 
                     for ((idx, seg) in segments.withIndex()) {
-                        val (label, col, frac) = seg
                         val sx = startX + idx * (segW + segGap)
-                        if (idx > 0) {
-                            ctx.fillRect(sx - 2, 6, 1, baseHeight - 12, 0x26FFFFFF)
+                        if (idx > 0 && !noBg) {
+                            ctx.fillRect(sx - 2, 6, 1, baseHeight - 12, 0x1EFFFFFF)
                         }
                         if (fabricCtx != null) {
-                            val tw = fabricCtx.measureMonoText(label, 0.80f)
-                            val tx = sx + ((segW - tw) / 2).coerceAtLeast(0)
-                            fabricCtx.drawMonoText(label, tx, 6, col, 0.80f)
+                            val valW = fabricCtx.measureMonoText(seg.valueText, 0.80f)
+                            val unitW = fabricCtx.uiCanvas.measureFontText(seg.unitText, 0.68f, UiFontFamily.SEMIBOLD)
+                            val gapW = 3
+                            val totalW = valW + gapW + unitW
+                            val tx = sx + ((segW - totalW) / 2).coerceAtLeast(1)
+                            fabricCtx.uiCanvas.drawFontText(seg.valueText, tx.toFloat(), 6f, 0xFFF8FAFC.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MONO)
+                            fabricCtx.uiCanvas.drawFontText(seg.unitText, (tx + valW + gapW).toFloat(), 7f, seg.accentColor, scale = 0.68f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
                         } else {
-                            val tx = sx + ((segW - ctx.textWidth(label)) / 2).coerceAtLeast(0)
-                            ctx.drawText(label, tx, 6, col, shadow = false)
+                            val combined = "${seg.valueText} ${seg.unitText}"
+                            val tx = sx + ((segW - ctx.textWidth(combined)) / 2).coerceAtLeast(0)
+                            ctx.drawText(combined, tx, 6, seg.accentColor, shadow = noBg)
                         }
-                        val trackX = sx + 4
-                        val trackY = baseHeight - 7
-                        val trackW = segW - 8
-                        ctx.fillRoundedRect(trackX, trackY, trackW, 3, 2, 0x28FFFFFF)
-                        val fillW = (trackW * frac).toInt().coerceIn(4, trackW)
-                        ctx.fillRoundedRect(trackX, trackY, fillW, 3, 2, col)
+                        val trackX = sx + 5
+                        val trackY = baseHeight - 6
+                        val trackW = segW - 10
+                        ctx.fillRoundedRect(trackX, trackY, trackW, 2, 1, 0x24FFFFFF)
+                        val fillW = (trackW * seg.frac).toInt().coerceIn(4, trackW)
+                        ctx.fillRoundedRect(trackX, trackY, fillW, 2, 1, seg.accentColor)
                     }
                 }
             })
@@ -242,6 +266,12 @@ class BuiltinCoreModule : SkyblockModule {
             hudAnchors = listOf("hud.scoreboard.main"),
         )
 
+        override fun configSchema(): ConfigSchema = ConfigSchema(
+            listOf(
+                DropdownField("style", "Surface Style", SURFACE_STYLES, "Glass"),
+            )
+        )
+
         override fun onEnable(context: FeatureContext) {
             context.hooks.onVanillaHud { element ->
                 if (element == VanillaHudElement.SCOREBOARD) VanillaHudOverride(hide = true) else null
@@ -263,43 +293,71 @@ class BuiltinCoreModule : SkyblockModule {
                 override fun render(ctx: HudRenderContext2D, previewMode: Boolean) {
                     val sb = context.skyblockData.snapshot().scoreboard
                     if (!previewMode && sb.lines.isEmpty()) return
+                    val surfaceStyle = context.config.getString("style", "Glass")
+                    val noBg = surfaceStyle == "No Background"
                     val title = sb.title.ifBlank { "SKYBLOCK" }
                     val lines = if (sb.lines.isNotEmpty()) sb.lines.take(7) else PREVIEW_SCOREBOARD_LINES
                     val cardH = (32 + lines.size * 16 + 8).coerceAtLeast(56)
-                    val bg = 0xEB0D121D.toInt()
-                    val border = 0x66475569
                     val fabricCtx = ctx as? FabricHudRenderContext2D
+                    val accent = ctx.theme.hudAccentOrNeutral
+                    if (!noBg) {
+                        if (fabricCtx != null) {
+                            if (surfaceStyle == "Minimal") {
+                                fabricCtx.drawMinimalHudCard(0, 0, baseWidth, cardH, 7)
+                            } else {
+                                fabricCtx.drawGlassHudCard(0, 0, baseWidth, cardH, 8, 0xE60C111C.toInt(), 0x565B6B85)
+                            }
+                        } else {
+                            ctx.fillRoundedRect(0, 0, baseWidth, cardH, 8, if (surfaceStyle == "Minimal") 0x7A0A0F18 else 0xE60C111C.toInt())
+                        }
+                    }
                     if (fabricCtx != null) {
-                        fabricCtx.drawGlassHudCard(0, 0, baseWidth, cardH, 8, bg, border)
-                        UiDrawPrimitives.drawAccentBar(fabricCtx.uiCanvas, 8f, 9f, 2.5f, 11f, ctx.theme.hudAccentOrNeutral)
-                        fabricCtx.drawHudIcon(UiIcon.CAT_HUD, 15f, 9f, 10f, ctx.theme.hudAccentOrNeutral)
-                        fabricCtx.uiCanvas.drawFontText(title, 29f, 9.5f, 0xFFF8FAFC.toInt(), scale = 0.90f, shadow = false, family = dev.skyblock.platform.fabric.ui.UiFontFamily.SEMIBOLD)
-                        ctx.fillRect(10, 25, baseWidth - 20, 1, 0x24FFFFFF)
+                        UiDrawPrimitives.drawAccentBar(fabricCtx.uiCanvas, 9f, 8.5f, 2f, 11f, accent)
+                        fabricCtx.drawHudIcon(UiIcon.CAT_HUD, 15f, 9f, 10f, accent)
+                        fabricCtx.uiCanvas.drawFontText(title, 29f, 9.5f, 0xFFF8FAFC.toInt(), scale = 0.88f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
+                        if (!noBg) {
+                            ctx.fillRect(10, 25, baseWidth - 20, 1, 0x1EFFFFFF)
+                        }
                     } else {
-                        ctx.fillRoundedRect(0, 0, baseWidth, cardH, 8, bg)
-                        ctx.drawText(title, 12, 10, 0xFFF8FAFC.toInt(), shadow = false)
+                        ctx.drawText(title, 12, 10, 0xFFF8FAFC.toInt(), shadow = noBg)
                     }
                     var y = 32
                     for (line in lines) {
-                        if (fabricCtx != null && !line.contains('§')) {
+                        if (!line.contains('§')) {
                             val colonSplit = if (line.any { it.isDigit() } && line.contains(":")) line.split(":", limit = 2) else null
                             val spaceSplit = if (colonSplit == null) DOUBLE_SPACE_NUM_REGEX.matchEntire(line) else null
                             if (colonSplit != null) {
-                                fabricCtx.uiCanvas.drawFontText(colonSplit[0] + ":", 10f, y.toFloat(), 0xFFA3B1C6.toInt(), scale = 0.82f, shadow = false, family = dev.skyblock.platform.fabric.ui.UiFontFamily.MEDIUM)
+                                val cleanKey = colonSplit[0].trim()
                                 val valStr = colonSplit[1].trim()
-                                val vw = fabricCtx.measureMonoText(valStr, 0.80f)
-                                fabricCtx.drawMonoText(valStr, (baseWidth - 10 - vw).coerceAtLeast(70), y, 0xFFF1F5F9.toInt(), 0.80f)
+                                val valColor = if (valStr == "100%" || valStr.matches(FULL_RATIO_REGEX)) 0xFF4ADE80.toInt() else 0xFFF8FAFC.toInt()
+                                if (fabricCtx != null) {
+                                    fabricCtx.uiCanvas.drawFontText(cleanKey, 10f, y.toFloat(), 0xFF94A3B8.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                    val vw = fabricCtx.measureMonoText(valStr, 0.78f)
+                                    fabricCtx.uiCanvas.drawFontText(valStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), valColor, scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
+                                } else {
+                                    ctx.drawText(cleanKey, 10, y, 0xFF94A3B8.toInt(), shadow = noBg)
+                                    ctx.drawText(valStr, (baseWidth - 10 - ctx.textWidth(valStr)).coerceAtLeast(70), y, valColor, shadow = noBg)
+                                }
                             } else if (spaceSplit != null) {
                                 val leftStr = spaceSplit.groupValues[1].trim()
                                 val rightStr = spaceSplit.groupValues[2].trim()
-                                fabricCtx.uiCanvas.drawFontText(leftStr, 10f, y.toFloat(), 0xFFDCE1EA.toInt(), scale = 0.82f, shadow = false, family = dev.skyblock.platform.fabric.ui.UiFontFamily.MEDIUM)
-                                val vw = fabricCtx.measureMonoText(rightStr, 0.80f)
-                                fabricCtx.drawMonoText(rightStr, (baseWidth - 10 - vw).coerceAtLeast(70), y, 0xFFF1F5F9.toInt(), 0.80f)
+                                if (fabricCtx != null) {
+                                    fabricCtx.uiCanvas.drawFontText(leftStr, 10f, y.toFloat(), 0xFFE2E8F0.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                    val vw = fabricCtx.measureMonoText(rightStr, 0.78f)
+                                    fabricCtx.uiCanvas.drawFontText(rightStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), 0xFFF8FAFC.toInt(), scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
+                                } else {
+                                    ctx.drawText(leftStr, 10, y, 0xFFE2E8F0.toInt(), shadow = noBg)
+                                    ctx.drawText(rightStr, (baseWidth - 10 - ctx.textWidth(rightStr)).coerceAtLeast(70), y, 0xFFF8FAFC.toInt(), shadow = noBg)
+                                }
                             } else {
-                                fabricCtx.uiCanvas.drawFontText(line, 10f, y.toFloat(), 0xFFDCE1EA.toInt(), scale = 0.82f, shadow = false, family = dev.skyblock.platform.fabric.ui.UiFontFamily.MEDIUM)
+                                if (fabricCtx != null) {
+                                    fabricCtx.uiCanvas.drawFontText(line, 10f, y.toFloat(), 0xFFCBD5E1.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                } else {
+                                    ctx.drawText(line, 10, y, 0xFFCBD5E1.toInt(), shadow = noBg)
+                                }
                             }
                         } else {
-                            ctx.drawText(line, 10, y, 0xFFDCE1EA.toInt(), shadow = false)
+                            ctx.drawText(line, 10, y, 0xFFE2E8F0.toInt(), shadow = noBg)
                         }
                         y += 16
                     }
@@ -309,10 +367,12 @@ class BuiltinCoreModule : SkyblockModule {
     }
 
     companion object {
+        private val SURFACE_STYLES = listOf("Glass", "Minimal", "No Background")
         private val HP_FRAC_REGEX = Regex("""([0-9,]+)/([0-9,]+)❤""")
         private val DEF_REGEX = Regex("""([0-9,]+)❈\s*Defense""")
         private val MANA_FRAC_REGEX = Regex("""([0-9,]+)/([0-9,]+)✎\s*Mana""")
         private val DOUBLE_SPACE_NUM_REGEX = Regex("""^(.*\S)\s{2,}([0-9,./:%+-]+)$""")
+        private val FULL_RATIO_REGEX = Regex("""^(\d+)/\1$""")
         private val PREVIEW_SCOREBOARD_LINES = listOf(
             "The Catacombs (M7)",
             "Cleared: 100%",

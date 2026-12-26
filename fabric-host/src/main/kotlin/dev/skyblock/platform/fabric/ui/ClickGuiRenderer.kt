@@ -74,6 +74,7 @@ class ClickGuiRenderer(
 
     private fun currentActiveLayer(): UiClickLayer {
         if (controller.commandPaletteOpen || modalController.activeModal != null) return UiClickLayer.SECURITY_MODAL
+        if (controller.capturingKeybind != null) return UiClickLayer.KEYBIND_MODAL
         return controller.activeInputLayer(modalActive = false)
     }
 

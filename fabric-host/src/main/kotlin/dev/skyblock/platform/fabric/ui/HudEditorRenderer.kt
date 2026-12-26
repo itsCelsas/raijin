@@ -118,14 +118,25 @@ class HudEditorRenderer(
             val hovered = hoveredWidget?.widget?.anchorKey == anchor.anchorKey
 
             if (selected) {
+                // Subtle outer selection glow halo + crisp cobalt high-DPI frame
+                UiDrawPrimitives.strokeRoundedRect(
+                    canvas,
+                    rect.x - 1.5f,
+                    rect.y - 1.5f,
+                    rect.w + 3f,
+                    rect.h + 3f,
+                    7.5f,
+                    UiDrawPrimitives.multiplyAlpha(pal.accent, 0.32),
+                    2f,
+                )
                 UiDrawPrimitives.strokeRoundedRect(
                     canvas,
                     rect.x.toFloat(),
                     rect.y.toFloat(),
                     rect.w.toFloat(),
                     rect.h.toFloat(),
-                    5f,
-                    tokens.hudSelectionOutline,
+                    6.5f,
+                    pal.accent,
                     1.5f,
                 )
                 val corners = listOf(
@@ -136,11 +147,39 @@ class HudEditorRenderer(
                 )
                 for ((corner, pt) in corners) {
                     val active = controller.resizingCorner == corner || hoveredHandle?.second == corner
-                    drawCornerHandle(canvas, pt.first, pt.second, tokens.hudSelectionOutline, active)
+                    drawCornerHandle(canvas, pt.first, pt.second, pal.accent, active)
                 }
+            } else if (hovered) {
+                UiDrawPrimitives.strokeRoundedRect(
+                    canvas,
+                    rect.x - 0.5f,
+                    rect.y - 0.5f,
+                    rect.w + 1f,
+                    rect.h + 1f,
+                    6.5f,
+                    UiDrawPrimitives.multiplyAlpha(pal.accent, 0.72),
+                    1.2f,
+                )
+                // Sleek floating widget name badge on hover
+                val tagW = (canvas.measureFontText(reg.widget.displayName, 0.70f, UiFontFamily.MEDIUM) + 10).coerceAtLeast(36)
+                val tagH = 14
+                val tx = rect.x.coerceIn(6, (viewportWidth - tagW - 6).coerceAtLeast(6))
+                val ty = if (rect.y - tagH - 4 >= 6) rect.y - tagH - 4 else rect.bottom + 4
+                UiDrawPrimitives.fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), tagW.toFloat(), tagH.toFloat(), 4f, 0xEC0D1320.toInt())
+                UiDrawPrimitives.strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), tagW.toFloat(), tagH.toFloat(), 4f, UiDrawPrimitives.multiplyAlpha(pal.accent, 0.55), 1f)
+                canvas.drawFontText(reg.widget.displayName, (tx + 5).toFloat(), ty + 2.5f, pal.textPrimary, 0.70f, shadow = false, family = UiFontFamily.MEDIUM)
             } else {
-                val borderCol = if (hovered) 0xCC94A3B8.toInt() else 0x88424D66.toInt()
-                UiDrawPrimitives.drawDashedRoundedRect(canvas, rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2, borderCol, 3, 3)
+                // Clean subtle hairline guide for unselected widgets
+                UiDrawPrimitives.strokeRoundedRect(
+                    canvas,
+                    rect.x - 0.5f,
+                    rect.y - 0.5f,
+                    rect.w + 1f,
+                    rect.h + 1f,
+                    6.5f,
+                    0x4464748B,
+                    1f,
+                )
             }
         }
 
@@ -300,6 +339,26 @@ class HudEditorRenderer(
         canvas.drawFontText("Scale", (sr.x + 8).toFloat(), sr.y + (sr.h - canvas.lineHeight(0.80f)) / 2f, pal.textPrimary, 0.80f, shadow = false, family = UiFontFamily.MEDIUM)
         UiDrawPrimitives.drawMonoText(canvas, scText, (sr.right - 8 - scW).toFloat(), sr.y + (sr.h - canvas.lineHeight(0.76f)) / 2f, pal.textPrimary, 0.76f)
 
+        // Quick Anchor Alignment Row (Center H / Center V)
+        val chR = layout.centerHRowRect
+        val cvR = layout.centerVRowRect
+        val chHov = chR.contains(mouseX.toDouble(), mouseY.toDouble())
+        val cvHov = cvR.contains(mouseX.toDouble(), mouseY.toDouble())
+        UiDrawPrimitives.drawActionButton(
+            canvas, chR, "Center H",
+            if (chHov) pal.accentSoft else pal.inputBg,
+            if (chHov) pal.accentBorder else pal.borderSubtle,
+            if (chHov) pal.textPrimary else pal.textSecondary,
+            4f, 0.72f, icon = UiIcon.ALIGN_H,
+        )
+        UiDrawPrimitives.drawActionButton(
+            canvas, cvR, "Center V",
+            if (cvHov) pal.accentSoft else pal.inputBg,
+            if (cvHov) pal.accentBorder else pal.borderSubtle,
+            if (cvHov) pal.textPrimary else pal.textSecondary,
+            4f, 0.72f, icon = UiIcon.ALIGN_V,
+        )
+
         // Provider row (ONLY rendered when >1 provider exists!)
         layout.providerRowRect?.let { pr ->
             val provHov = pr.contains(mouseX.toDouble(), mouseY.toDouble()) || menu.providerPickerOpen
@@ -431,20 +490,20 @@ class HudEditorRenderer(
     ) {
         val bar = controller.computeBottomBarLayout(viewportWidth, viewportHeight)
         val r = bar.barRect
-        val scale = if (r.h <= 26) 0.74f else 0.80f
+        val scale = if (r.h <= 26) 0.72f else 0.78f
 
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 9f, offsetY = 5f, spread = 12f, maxAlpha = 0x88)
-        UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 9f, pal.popoverBg, pal.borderStrong, sheenAlpha = 0x10, rimAlpha = 0x24)
+        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 10f, offsetY = 4f, spread = 10f, maxAlpha = 0x7A)
+        UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 10f, pal.popoverBg, pal.borderStrong, sheenAlpha = 0x10, rimAlpha = 0x24)
 
-        val emblemSize = if (r.h <= 26) 13f else 16f
+        val emblemSize = if (r.h <= 26) 13f else 15f
         UiDrawPrimitives.drawStrataEmblem(canvas, (r.x + 7).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
         if (bar.showBrandLabel) {
             canvas.drawFontText(
                 "Strata HUD",
-                (r.x + 27).toFloat(),
-                r.y + (r.h - canvas.lineHeight(0.82f)) / 2f,
+                (r.x + 25).toFloat(),
+                r.y + (r.h - canvas.lineHeight(0.78f)) / 2f,
                 pal.textPrimary,
-                0.82f,
+                0.78f,
                 shadow = false,
                 family = UiFontFamily.SEMIBOLD,
             )
@@ -452,104 +511,152 @@ class HudEditorRenderer(
 
         var hoveredDockTooltip: Pair<UiRect, Pair<String, String>>? = null
 
-        fun drawBarBtn(
+        fun drawIconToggle(
             rect: UiRect,
-            label: String,
+            icon: UiIcon,
             active: Boolean,
             enabled: Boolean = true,
             danger: Boolean = false,
-            icon: UiIcon? = null,
-            tipTitle: String? = null,
-            tipBody: String? = null,
+            tipTitle: String,
+            tipBody: String,
+            textOverride: String? = null,
         ) {
             val hov = enabled && rect.contains(mouseX.toDouble(), mouseY.toDouble())
-            if (hov && tipTitle != null && tipBody != null) {
-                hoveredDockTooltip = rect to (tipTitle to tipBody)
-            }
+            if (hov) hoveredDockTooltip = rect to (tipTitle to tipBody)
             val bg = when {
                 danger -> 0xFF991B1B.toInt()
                 active -> pal.accentSoft
                 hov -> pal.cardHoverBg
-                else -> pal.inputBg
+                else -> 0x00000000
             }
             val border = when {
                 danger -> 0xFFF85149.toInt()
                 active -> pal.accentBorder
-                hov -> pal.borderStrong
-                else -> pal.borderSubtle
+                hov -> pal.borderSubtle
+                else -> 0x00000000
             }
             val fg = when {
                 danger -> 0xFFFFFFFF.toInt()
                 !enabled -> pal.textDisabled
-                active -> pal.textPrimary
+                active -> pal.accent
                 hov -> pal.textPrimary
                 else -> pal.textSecondary
             }
-            UiDrawPrimitives.drawActionButton(
-                canvas = canvas,
-                rect = rect,
-                label = label,
-                bgArgb = bg,
-                borderArgb = border,
-                textArgb = fg,
-                radius = 5f,
-                scale = scale,
-                bold = active || danger,
-                icon = if (rect.w >= 46) icon else null,
-            )
+            if ((bg ushr 24) > 0) {
+                UiDrawPrimitives.fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), 5.5f, bg)
+            }
+            if ((border ushr 24) > 0) {
+                UiDrawPrimitives.strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), 5.5f, border, 1f)
+            }
+            if (textOverride != null) {
+                val tw = canvas.measureFontText(textOverride, scale, UiFontFamily.SEMIBOLD)
+                canvas.drawFontText(
+                    textOverride,
+                    rect.x + (rect.w - tw) / 2f,
+                    rect.y + (rect.h - canvas.lineHeight(scale)) / 2f,
+                    fg,
+                    scale,
+                    shadow = false,
+                    family = UiFontFamily.SEMIBOLD,
+                )
+            } else {
+                val iconSz = if (rect.h <= 18) 9.5f else 11f
+                UiDrawPrimitives.drawIcon(canvas, icon, rect.x + (rect.w - iconSz) / 2f, rect.y + (rect.h - iconSz) / 2f, iconSz, fg)
+            }
         }
 
-        val divY = r.y + 6
-        val divH = (r.h - 12).coerceAtLeast(8)
-        drawBarBtn(bar.snapRect, "Snap", active = controller.snapEnabled, icon = UiIcon.MAGNET, tipTitle = "Magnetic Snap", tipBody = "Snap widgets to edges, centers, siblings, and grid lines.")
-        drawBarBtn(bar.gridRect, "Grid", active = controller.showGrid, icon = UiIcon.GRID, tipTitle = "Alignment Grid (G)", tipBody = "Toggle visual alignment grid and grid snapping.")
+        // Subtle unified pill container behind Snap + Grid canvas toggles
+        val segPillX = bar.snapRect.x - 2
+        val segPillW = (bar.gridRect.right - bar.snapRect.x) + 4
+        UiDrawPrimitives.fillRoundedRect(canvas, segPillX.toFloat(), (bar.snapRect.y - 1).toFloat(), segPillW.toFloat(), (bar.snapRect.h + 2).toFloat(), 6f, pal.inputBg)
+        UiDrawPrimitives.strokeRoundedRect(canvas, segPillX.toFloat(), (bar.snapRect.y - 1).toFloat(), segPillW.toFloat(), (bar.snapRect.h + 2).toFloat(), 6f, pal.borderSubtle, 1f)
+
+        val divY = r.y + 7
+        val divH = (r.h - 14).coerceAtLeast(8)
+        drawIconToggle(bar.snapRect, UiIcon.MAGNET, active = controller.snapEnabled, tipTitle = "Magnetic Snap", tipBody = "Snap widgets to edges, centers, siblings, and grid lines.")
+        drawIconToggle(bar.gridRect, UiIcon.GRID, active = controller.showGrid, tipTitle = "Alignment Grid (G)", tipBody = "Toggle alignment grid overlay and grid snapping.")
         UiDrawPrimitives.drawVerticalDivider(canvas, bar.gridRect.right + ((bar.hiddenRect.x - bar.gridRect.right) / 2), divY, divH, pal.borderSubtle)
 
-        val hiddenLbl = if (bar.hiddenRect.w < 54) "H(${controller.hiddenCount()})" else "Hidden (${controller.hiddenCount()})"
-        drawBarBtn(bar.hiddenRect, hiddenLbl, active = controller.hiddenDrawerOpen, tipTitle = "Hidden Widgets", tipBody = "Show or restore hidden HUD widgets.")
-        val profLbl = if (bar.profileRect.w < 68) runtime.activeProfileName else "Profile: ${runtime.activeProfileName}"
-        drawBarBtn(bar.profileRect, profLbl, active = false, tipTitle = "Profile: ${runtime.activeProfileName}", tipBody = "Click to cycle active Strata profile.")
+        // Compact Hidden widgets pill (Eye icon + numeric count)
+        val hiddenCount = controller.hiddenCount()
+        val hiddenHov = bar.hiddenRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (hiddenHov) hoveredDockTooltip = bar.hiddenRect to ("Hidden Widgets ($hiddenCount)" to "Show or restore hidden HUD widgets.")
+        val hiddenActive = controller.hiddenDrawerOpen || hiddenCount > 0
+        UiDrawPrimitives.fillRoundedRect(
+            canvas, bar.hiddenRect.x.toFloat(), bar.hiddenRect.y.toFloat(), bar.hiddenRect.w.toFloat(), bar.hiddenRect.h.toFloat(), 5.5f,
+            if (controller.hiddenDrawerOpen) pal.accentSoft else if (hiddenHov) pal.cardHoverBg else pal.inputBg,
+        )
+        UiDrawPrimitives.strokeRoundedRect(
+            canvas, bar.hiddenRect.x.toFloat(), bar.hiddenRect.y.toFloat(), bar.hiddenRect.w.toFloat(), bar.hiddenRect.h.toFloat(), 5.5f,
+            if (controller.hiddenDrawerOpen) pal.accentBorder else pal.borderSubtle, 1f,
+        )
+        val eyeIcon = if (hiddenCount > 0) UiIcon.EYE_OFF else UiIcon.EYE
+        val countStr = hiddenCount.toString()
+        val countW = canvas.measureFontText(countStr, 0.72f, UiFontFamily.MONO)
+        val eyeSz = 10f
+        val innerTotal = eyeSz + 3f + countW
+        val hx0 = bar.hiddenRect.x + (bar.hiddenRect.w - innerTotal) / 2f
+        UiDrawPrimitives.drawIcon(canvas, eyeIcon, hx0, bar.hiddenRect.y + (bar.hiddenRect.h - eyeSz) / 2f, eyeSz, if (hiddenActive) pal.accent else pal.textSecondary)
+        UiDrawPrimitives.drawMonoText(canvas, countStr, hx0 + eyeSz + 3f, bar.hiddenRect.y + (bar.hiddenRect.h - canvas.lineHeight(0.72f)) / 2f, if (hiddenActive) pal.textPrimary else pal.textMuted, 0.72f)
+
+        // Compact Profile chip
+        val profHov = bar.profileRect.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (profHov) hoveredDockTooltip = bar.profileRect to ("Profile: ${runtime.activeProfileName}" to "Click to cycle active Strata profile.")
+        UiDrawPrimitives.fillRoundedRect(
+            canvas, bar.profileRect.x.toFloat(), bar.profileRect.y.toFloat(), bar.profileRect.w.toFloat(), bar.profileRect.h.toFloat(), 5.5f,
+            if (profHov) pal.cardHoverBg else pal.inputBg,
+        )
+        UiDrawPrimitives.strokeRoundedRect(
+            canvas, bar.profileRect.x.toFloat(), bar.profileRect.y.toFloat(), bar.profileRect.w.toFloat(), bar.profileRect.h.toFloat(), 5.5f,
+            if (profHov) pal.borderStrong else pal.borderSubtle, 1f,
+        )
+        val profAvail = (bar.profileRect.w - 16).coerceAtLeast(14)
+        val profClip = UiTextUtils.truncate(runtime.activeProfileName, profAvail) { canvas.measureFontText(it, scale, UiFontFamily.MEDIUM) }
+        canvas.drawFontText(profClip, (bar.profileRect.x + 6).toFloat(), bar.profileRect.y + (bar.profileRect.h - canvas.lineHeight(scale)) / 2f, pal.textPrimary, scale, shadow = false, family = UiFontFamily.MEDIUM)
+        UiDrawPrimitives.drawIcon(canvas, UiIcon.CHEVRON_DOWN, (bar.profileRect.right - 12).toFloat(), bar.profileRect.y + (bar.profileRect.h - 8f) / 2f, 8f, pal.textMuted)
 
         if (bar.undoRect != null || bar.redoRect != null || bar.resetAllRect != null || bar.flipRect != null || bar.helpRect != null) {
             UiDrawPrimitives.drawVerticalDivider(canvas, bar.profileRect.right + 4, divY, divH, pal.borderSubtle)
         }
-        bar.undoRect?.let { drawBarBtn(it, "Undo", active = false, enabled = controller.canUndo, icon = UiIcon.UNDO, tipTitle = "Undo (Ctrl+Z)", tipBody = "Revert last HUD move, scale, or reset.") }
-        bar.redoRect?.let { drawBarBtn(it, "Redo", active = false, enabled = controller.canRedo, icon = UiIcon.REDO, tipTitle = "Redo (Ctrl+Y)", tipBody = "Re-apply undone HUD layout change.") }
+        bar.undoRect?.let { drawIconToggle(it, UiIcon.UNDO, active = false, enabled = controller.canUndo, tipTitle = "Undo (Ctrl+Z)", tipBody = "Revert last HUD move, scale, or reset.") }
+        bar.redoRect?.let { drawIconToggle(it, UiIcon.REDO, active = false, enabled = controller.canRedo, tipTitle = "Redo (Ctrl+Y)", tipBody = "Re-apply undone HUD layout change.") }
         val resetArmed = controller.isResetConfirmArmed()
         bar.resetAllRect?.let {
-            drawBarBtn(
+            drawIconToggle(
                 it,
-                if (resetArmed) "Confirm?" else "Reset",
+                UiIcon.RESET,
                 active = false,
                 danger = resetArmed,
                 tipTitle = "Reset All HUDs",
-                tipBody = if (resetArmed) "Click again to reset all widget positions." else "Reset all HUD widgets to default anchors.",
-            )
-        }
-        bar.flipRect?.let {
-            drawBarBtn(
-                it,
-                if (bar.atTop) "Bot" else "Top",
-                active = bar.atTop,
-                tipTitle = if (bar.atTop) "Dock at Bottom" else "Dock at Top",
-                tipBody = "Move the HUD editor toolbar to the ${if (bar.atTop) "bottom" else "top"} edge.",
+                tipBody = if (resetArmed) "Click again to confirm resetting all widgets." else "Reset all HUD widgets to default anchors.",
+                textOverride = if (resetArmed) "Confirm?" else null,
             )
         }
         bar.helpRect?.let {
-            drawBarBtn(
+            drawIconToggle(
                 it,
-                "?",
+                UiIcon.SPARKLES,
                 active = controller.shortcutsHelpOpen,
                 tipTitle = "HUD Shortcuts",
                 tipBody = "View keyboard and mouse shortcuts.",
+                textOverride = "?",
+            )
+        }
+        bar.flipRect?.let {
+            drawIconToggle(
+                it,
+                UiIcon.DOCK_FLIP,
+                active = bar.atTop,
+                tipTitle = if (bar.atTop) "Dock at Bottom" else "Dock at Top",
+                tipBody = "Move the Studio dock to the ${if (bar.atTop) "bottom" else "top"} edge.",
             )
         }
         UiDrawPrimitives.drawVerticalDivider(canvas, bar.doneRect.x - 4, divY, divH, pal.borderSubtle)
 
-        // WCAG AA accessible Done button (guaranteed >= 4.5:1 text contrast on any accent!)
+        // WCAG AA accessible Done CTA
         val dr = bar.doneRect
         val doneHov = dr.contains(mouseX.toDouble(), mouseY.toDouble())
-        UiDrawPrimitives.drawAccessibleAccentButton(canvas, dr, "Done", tokens.accentColor, doneHov, radius = 5.5f, scale = scale)
+        UiDrawPrimitives.drawAccessibleAccentButton(canvas, dr, "Done", tokens.accentColor, doneHov, radius = 6f, scale = scale)
 
         hoveredDockTooltip?.let { (_, pair) ->
             UiDrawPrimitives.drawTooltip(

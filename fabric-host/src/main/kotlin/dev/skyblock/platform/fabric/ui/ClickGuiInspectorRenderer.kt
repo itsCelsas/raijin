@@ -57,7 +57,8 @@ internal object ClickGuiInspectorRenderer {
         val hasHud = feature.descriptor.hudAnchors.isNotEmpty() || (canonicalSlot?.sharedHudAnchors?.isNotEmpty() == true)
         val multiProvider = canonicalSlot != null && controller.availableProviderCount(canonicalSlot.id) > 1
         val toggleBindCode = runtime.resolveFeatureToggleKeyCode(moduleId, featureId)
-        val toggleBindLabel = if (toggleBindCode > 0 || toggleBindCode in -108..-101) UiTextUtils.formatKeyCode(toggleBindCode) else "Bind"
+        val toggleBindLabel = if (UiTextUtils.isBoundKeyCode(toggleBindCode)) UiTextUtils.formatKeybindChipLabel(toggleBindCode) else "Bind"
+        val toggleBindConflict = controller.conflictsForKeybind(moduleId, featureId, ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, toggleBindCode).isNotEmpty()
         val capturingToggle = controller.isCapturingKeybind(moduleId, featureId, ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY)
         val resetArmed = controller.isConfirmResetFeatureArmed(moduleId, featureId)
 
@@ -138,16 +139,21 @@ internal object ClickGuiInspectorRenderer {
                 ctx.addClick(r, UiClickLayer.COLUMNS, onLeft = { ctx.onOpenHudEditor() })
             })
         }
-        val bindText = if (capturingToggle) "Press key..." else "Toggle: $toggleBindLabel"
-        val bindW = (canvas.measureFontText(bindText, 0.76f, UiFontFamily.MONO) + 22).coerceIn(74, innerW)
+        val bindText = if (capturingToggle) "Listening..." else "Toggle: $toggleBindLabel"
+        val mouseExtraW = if (UiTextUtils.isMouseKeyCode(toggleBindCode) && !capturingToggle) 12 else 0
+        val bindW = (canvas.measureFontText(bindText, 0.76f, UiFontFamily.MONO) + 18 + mouseExtraW).coerceIn(78, innerW)
         actions.add(HeaderAction(bindW) { r ->
             val h = ctx.hoveredInLayer(r, UiClickLayer.COLUMNS)
-            val bg = if (capturingToggle) pal.accentSoft else if (h) pal.cardHoverBg else pal.inputBg
-            val border = if (capturingToggle) pal.accent else if (h) pal.borderStrong else pal.borderSubtle
-            UiDrawPrimitives.drawActionButton(
-                canvas, r, bindText, bg, border,
-                if (capturingToggle) pal.accent else pal.textSecondary,
-                5f, 0.76f, icon = UiIcon.KEYBIND, family = UiFontFamily.MONO,
+            UiDrawPrimitives.drawKeybindChip(
+                canvas = canvas,
+                rect = r,
+                keyCode = toggleBindCode,
+                pal = pal,
+                hovered = h,
+                capturing = capturingToggle,
+                conflict = toggleBindConflict,
+                prefix = "Toggle: ",
+                textScale = 0.74f,
             )
             ctx.addClick(
                 r,
@@ -158,10 +164,11 @@ internal object ClickGuiInspectorRenderer {
                 },
             )
             if (h) {
+                val longCur = if (UiTextUtils.isMouseKeyCode(toggleBindCode)) UiTextUtils.formatMouseLongLabel(toggleBindCode) else toggleBindLabel
                 ctx.requestTooltip(
                     "Feature Toggle Keybind",
-                    "Currently: $toggleBindLabel",
-                    listOf("Press this key in-game to toggle $displayName on or off."),
+                    "Currently: $longCur",
+                    listOf("Press this key or mouse button in-game to toggle $displayName."),
                     "L-Click bind · R-Click clear",
                     r,
                 )
@@ -787,20 +794,24 @@ internal object ClickGuiInspectorRenderer {
                 val canonicalDefault = dev.skyblock.platform.runtime.PlatformRuntime.normalizeLegacyKeybindDefault(field.label, field.defaultValue)
                 val cur = config?.getKeybind(field.key, canonicalDefault) ?: canonicalDefault
                 val capturing = controller.isCapturingKeybind(moduleId, featureId, field.key)
-                val kbText = if (capturing) "Press key..." else UiTextUtils.formatKeyCode(cur)
-                val btnW = 78
+                val hasConflict = controller.conflictsForKeybind(moduleId, featureId, field.key, cur).isNotEmpty()
+                val kbText = if (capturing) "Listening..." else UiTextUtils.formatKeybindChipLabel(cur)
+                val btnW = 82
                 val btnRect = UiRect(rect.right - btnW - 8, rect.y + 4, btnW, 20)
                 val cleanLabel = dev.skyblock.platform.runtime.PlatformRuntime.cleanKeybindLabel(field.label)
                 val clipped = UiTextUtils.truncate(cleanLabel, (btnRect.x - labelX - 8).coerceAtLeast(36)) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
                 canvas.drawFontText(clipped, labelX.toFloat(), labelY, textCol, 0.82f, shadow = false, family = UiFontFamily.MEDIUM)
 
                 val bHov = ctx.hoveredInLayer(btnRect, UiClickLayer.COLUMNS)
-                UiDrawPrimitives.drawActionButton(
-                    canvas, btnRect, kbText,
-                    if (capturing) pal.accentSoft else if (bHov) pal.cardHoverBg else pal.inputBg,
-                    if (capturing) pal.accent else pal.borderSubtle,
-                    if (capturing) pal.accent else pal.textPrimary,
-                    5f, 0.76f, icon = UiIcon.KEYBIND, family = UiFontFamily.MONO,
+                UiDrawPrimitives.drawKeybindChip(
+                    canvas = canvas,
+                    rect = btnRect,
+                    keyCode = cur,
+                    pal = pal,
+                    hovered = bHov,
+                    capturing = capturing,
+                    conflict = hasConflict,
+                    textScale = 0.76f,
                 )
                 val btnHit = clipHit(btnRect, bodyTop, bodyBottom)
                 if (btnHit.h > 0) {

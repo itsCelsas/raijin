@@ -780,16 +780,32 @@ internal object ClickGuiWorkspacePanesRenderer {
         var curY = pane.y + (if (compact) 8 else 14)
         canvas.drawFontText("Keybinds", innerX.toFloat(), curY.toFloat(), pal.textPrimary, if (compact) 1.05f else 1.24f, shadow = false, family = UiFontFamily.SEMIBOLD)
         val allEntries = controller.allKeybindEntries()
+        val boundCount = allEntries.count { UiTextUtils.isBoundKeyCode(it.keyCode) }
+        val mouseCount = allEntries.count { UiTextUtils.isMouseKeyCode(it.keyCode) }
         val conflicts = allEntries.count { it.conflictsWith.isNotEmpty() }
-        if (conflicts > 0) {
-            val badgeText = "$conflicts conflict${if (conflicts == 1) "" else "s"}"
-            val bw = canvas.measureFontText(badgeText, 0.76f, UiFontFamily.MONO)
-            UiDrawPrimitives.drawMonoText(canvas, badgeText, (innerX + innerW - bw).toFloat(), (curY + 3).toFloat(), 0xFFF85149.toInt(), 0.76f)
-        }
-        curY += (if (compact) 20 else 24)
 
-        // Search bar
-        val sRect = UiRect(innerX, curY, innerW, 22)
+        val summaryText = if (conflicts > 0) {
+            "$conflicts conflict${if (conflicts == 1) "" else "s"}"
+        } else if (mouseCount > 0) {
+            "$boundCount bound · $mouseCount mouse"
+        } else {
+            "$boundCount bound"
+        }
+        val sumW = canvas.measureFontText(summaryText, 0.72f, UiFontFamily.MONO) + 12
+        val sumRect = UiRect(innerX + innerW - sumW, curY + 1, sumW, 17)
+        val sumBg = if (conflicts > 0) 0x2AF85149 else pal.inputBg
+        val sumBorder = if (conflicts > 0) 0xCCF85149.toInt() else pal.borderSubtle
+        val sumFg = if (conflicts > 0) 0xFFFCA5A5.toInt() else pal.textSecondary
+        UiDrawPrimitives.fillRoundedRect(canvas, sumRect.x.toFloat(), sumRect.y.toFloat(), sumRect.w.toFloat(), sumRect.h.toFloat(), 5f, sumBg)
+        UiDrawPrimitives.strokeRoundedRect(canvas, sumRect.x.toFloat(), sumRect.y.toFloat(), sumRect.w.toFloat(), sumRect.h.toFloat(), 5f, sumBorder, 1f)
+        UiDrawPrimitives.drawMonoText(canvas, summaryText, sumRect.x + 6f, sumRect.y + (sumRect.h - canvas.lineHeight(0.72f)) / 2f, sumFg, 0.72f)
+        curY += (if (compact) 21 else 26)
+
+        // Search bar + Segmented Filter Pills (All | Keyboard | Mouse | Conflicts)
+        val showFilters = innerW >= 340
+        val filterW = if (showFilters) 196 else 0
+        val searchW = if (showFilters) (innerW - filterW - 8).coerceAtLeast(110) else innerW
+        val sRect = UiRect(innerX, curY, searchW, 22)
         UiDrawPrimitives.drawGlassSurface(canvas, sRect.x.toFloat(), sRect.y.toFloat(), sRect.w.toFloat(), sRect.h.toFloat(), 5.5f, pal.inputBg, if (controller.keybindsSearchFocused) pal.accent else pal.borderSubtle)
         UiDrawPrimitives.drawIcon(canvas, UiIcon.SEARCH, sRect.x + 7f, sRect.y + 6f, 10f, if (controller.keybindsSearchFocused) pal.accent else pal.textMuted)
         ClickGuiLayoutMath.drawEditableText(
@@ -799,7 +815,7 @@ internal object ClickGuiWorkspacePanesRenderer {
             controller.keybindsSearchCaret.clamp(controller.keybindsSearchQuery),
             controller.keybindsSearchCaret.selectAll,
             controller.keybindsSearchFocused,
-            "Filter by feature or key (e.g. M, Mouse4)...",
+            "Filter by feature or key (e.g. M, M4, Mouse4)...",
             pal,
             0.78f,
             padLeft = 2,
@@ -809,14 +825,64 @@ internal object ClickGuiWorkspacePanesRenderer {
             controller.keybindsSearchFocused = true
             controller.keybindsSearchCaret.syncToEnd(controller.keybindsSearchQuery)
         })
-        curY += 28
+
+        if (showFilters) {
+            val fGroupRect = UiRect(sRect.right + 8, curY, filterW, 22)
+            UiDrawPrimitives.fillRoundedRect(canvas, fGroupRect.x.toFloat(), fGroupRect.y.toFloat(), fGroupRect.w.toFloat(), fGroupRect.h.toFloat(), 5.5f, pal.inputBg)
+            UiDrawPrimitives.strokeRoundedRect(canvas, fGroupRect.x.toFloat(), fGroupRect.y.toFloat(), fGroupRect.w.toFloat(), fGroupRect.h.toFloat(), 5.5f, pal.borderSubtle, 1f)
+            val modes = KeybindFilterMode.entries
+            val segW = (fGroupRect.w - 4) / modes.size
+            for ((i, mode) in modes.withIndex()) {
+                val segR = UiRect(
+                    fGroupRect.x + 2 + i * segW,
+                    fGroupRect.y + 2,
+                    if (i == modes.lastIndex) (fGroupRect.right - 2 - (fGroupRect.x + 2 + i * segW)) else segW,
+                    fGroupRect.h - 4,
+                )
+                val active = controller.keybindsFilter == mode
+                val hov = ctx.hoveredInLayer(segR, UiClickLayer.COLUMNS)
+                if (active) {
+                    UiDrawPrimitives.fillRoundedRect(canvas, segR.x.toFloat(), segR.y.toFloat(), segR.w.toFloat(), segR.h.toFloat(), 4f, pal.accent)
+                } else if (hov) {
+                    UiDrawPrimitives.fillRoundedRect(canvas, segR.x.toFloat(), segR.y.toFloat(), segR.w.toFloat(), segR.h.toFloat(), 4f, pal.cardHoverBg)
+                }
+                val lbl = when (mode) {
+                    KeybindFilterMode.ALL -> "All"
+                    KeybindFilterMode.KEYBOARD -> "Keys"
+                    KeybindFilterMode.MOUSE -> "Mouse"
+                    KeybindFilterMode.CONFLICTS -> "Warn"
+                }
+                val lw = canvas.measureFontText(lbl, 0.72f, if (active) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM)
+                val ink = when {
+                    active -> ColorMath.accessibleAccentButton(pal.accent).second
+                    mode == KeybindFilterMode.CONFLICTS && conflicts > 0 -> 0xFFF87171.toInt()
+                    hov -> pal.textPrimary
+                    else -> pal.textSecondary
+                }
+                canvas.drawFontText(lbl, segR.x + (segR.w - lw) / 2f, segR.y + (segR.h - canvas.lineHeight(0.72f)) / 2f, ink, 0.72f, shadow = false, family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM)
+                ctx.addClick(segR, UiClickLayer.COLUMNS, onLeft = {
+                    controller.keybindsFilter = mode
+                    controller.keybindsScrollOffset = 0
+                })
+            }
+        }
+        curY += 29
 
         val q = controller.keybindsSearchQuery.trim().lowercase()
         val shown = allEntries.filter { e ->
-            q.isEmpty() ||
+            val filterOk = when (controller.keybindsFilter) {
+                KeybindFilterMode.ALL -> true
+                KeybindFilterMode.KEYBOARD -> e.keyCode > 0
+                KeybindFilterMode.MOUSE -> UiTextUtils.isMouseKeyCode(e.keyCode)
+                KeybindFilterMode.CONFLICTS -> e.conflictsWith.isNotEmpty()
+            }
+            val queryOk = q.isEmpty() ||
                 e.featureName.lowercase().contains(q) ||
                 e.bindLabel.lowercase().contains(q) ||
-                UiTextUtils.formatKeyCode(e.keyCode).lowercase().contains(q)
+                UiTextUtils.formatKeyCode(e.keyCode).lowercase().contains(q) ||
+                UiTextUtils.formatMouseChipLabel(e.keyCode).lowercase().contains(q) ||
+                UiTextUtils.formatMouseLongLabel(e.keyCode).lowercase().contains(q)
+            filterOk && queryOk
         }
 
         val bodyTop = curY
@@ -826,13 +892,18 @@ internal object ClickGuiWorkspacePanesRenderer {
         val contentW = (innerW - 10).coerceAtLeast(100)
 
         if (shown.isEmpty()) {
-            canvas.drawFontText("No keybinds match your filter.", (innerX + 8).toFloat(), (bodyTop + 14).toFloat(), pal.textMuted, 0.84f, shadow = false, family = UiFontFamily.REGULAR)
+            val emptyMsg = when (controller.keybindsFilter) {
+                KeybindFilterMode.MOUSE -> "No mouse keybinds configured yet. Click any keybind chip to assign a mouse button."
+                KeybindFilterMode.CONFLICTS -> "No keybind conflicts detected."
+                else -> "No keybinds match your filter."
+            }
+            canvas.drawFontText(emptyMsg, (innerX + 8).toFloat(), (bodyTop + 14).toFloat(), pal.textMuted, 0.80f, shadow = false, family = UiFontFamily.REGULAR)
             controller.keybindsMaxScroll = 0
             return
         }
 
-        val rowH = 38
-        val totalH = shown.size * (rowH + 5)
+        val rowH = 42
+        val totalH = shown.size * (rowH + 6)
         controller.keybindsMaxScroll = (totalH - bodyH).coerceAtLeast(0)
         controller.keybindsScrollOffset = controller.keybindsScrollOffset.coerceIn(0, controller.keybindsMaxScroll)
         ctx.addScroll(bodyRect, UiClickLayer.COLUMNS) { delta -> controller.scrollKeybinds(delta) }
@@ -845,44 +916,51 @@ internal object ClickGuiWorkspacePanesRenderer {
                 if (r.bottom > bodyTop && r.y < bodyBottom) {
                     val hasConflict = entry.conflictsWith.isNotEmpty()
                     val capturing = controller.isCapturingKeybind(entry.moduleId, entry.featureId, entry.fieldKey)
+                    val isMouse = UiTextUtils.isMouseKeyCode(entry.keyCode)
+                    val rowHov = ctx.hoveredInLayer(r, UiClickLayer.COLUMNS)
                     UiDrawPrimitives.drawGlassSurface(
                         canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(),
-                        6f, pal.cardBg,
+                        6.5f, if (rowHov) pal.cardHoverBg else pal.cardBg,
                         when {
                             capturing -> pal.accent
                             hasConflict -> 0xCCF85149.toInt()
+                            rowHov -> pal.borderStrong
                             else -> pal.borderSubtle
                         },
                     )
                     if (hasConflict) {
-                        UiDrawPrimitives.drawAccentBar(canvas, (r.x + 2).toFloat(), (r.y + 6).toFloat(), 2.5f, (r.h - 12).toFloat(), 0xFFF85149.toInt())
+                        UiDrawPrimitives.drawAccentBar(canvas, (r.x + 2).toFloat(), (r.y + 7).toFloat(), 2.5f, (r.h - 14).toFloat(), 0xFFF85149.toInt())
+                    } else if (isMouse) {
+                        UiDrawPrimitives.drawAccentBar(canvas, (r.x + 2).toFloat(), (r.y + 7).toFloat(), 2.5f, (r.h - 14).toFloat(), pal.accent)
                     }
 
-                    val clrW = 20
-                    val bindBtnW = 72
-                    val clrRect = UiRect(r.right - clrW - 8, r.y + 9, clrW, 20)
-                    val bindRect = UiRect(clrRect.x - bindBtnW - 5, r.y + 9, bindBtnW, 20)
+                    val clrW = 22
+                    val bindBtnW = 80
+                    val clrRect = UiRect(r.right - clrW - 8, r.y + (rowH - 22) / 2, clrW, 22)
+                    val bindRect = UiRect(clrRect.x - bindBtnW - 6, r.y + (rowH - 22) / 2, bindBtnW, 22)
                     val maxNameW = (bindRect.x - r.x - 16).coerceAtLeast(48)
 
                     val titleClip = UiTextUtils.truncate(entry.featureName, maxNameW) { canvas.measureFontText(it, 0.86f, UiFontFamily.SEMIBOLD) }
-                    canvas.drawFontText(titleClip, (r.x + 10).toFloat(), (r.y + 7).toFloat(), pal.textPrimary, 0.86f, shadow = false, family = UiFontFamily.SEMIBOLD)
+                    canvas.drawFontText(titleClip, (r.x + 11).toFloat(), (r.y + 8).toFloat(), pal.textPrimary, 0.86f, shadow = false, family = UiFontFamily.SEMIBOLD)
 
-                    val subText = if (hasConflict) {
-                        "Conflict with ${entry.conflictsWith.joinToString(", ")}"
-                    } else {
-                        entry.bindLabel
+                    val subText = when {
+                        hasConflict -> "Conflict with ${entry.conflictsWith.joinToString(", ")}"
+                        isMouse -> "${entry.bindLabel} · ${UiTextUtils.formatMouseLongLabel(entry.keyCode)}"
+                        else -> entry.bindLabel
                     }
                     val subClip = UiTextUtils.truncate(subText, maxNameW) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
-                    canvas.drawFontText(subClip, (r.x + 10).toFloat(), (r.y + 21).toFloat(), if (hasConflict) 0xFFFCA5A5.toInt() else pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
+                    canvas.drawFontText(subClip, (r.x + 11).toFloat(), (r.y + 23).toFloat(), if (hasConflict) 0xFFFCA5A5.toInt() else pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
 
-                    val keyText = if (capturing) "Press..." else UiTextUtils.formatKeyCode(entry.keyCode)
                     val bHov = ctx.hoveredInLayer(bindRect, UiClickLayer.COLUMNS)
-                    UiDrawPrimitives.drawActionButton(
-                        canvas, bindRect, keyText,
-                        if (capturing) pal.accentSoft else if (bHov) pal.cardHoverBg else pal.inputBg,
-                        if (capturing) pal.accent else if (hasConflict) 0xFFF85149.toInt() else pal.borderSubtle,
-                        if (capturing) pal.accent else pal.textPrimary,
-                        4.5f, 0.76f, family = UiFontFamily.MONO,
+                    UiDrawPrimitives.drawKeybindChip(
+                        canvas = canvas,
+                        rect = bindRect,
+                        keyCode = entry.keyCode,
+                        pal = pal,
+                        hovered = bHov,
+                        capturing = capturing,
+                        conflict = hasConflict,
+                        textScale = 0.76f,
                     )
                     val bHit = UiRect(bindRect.x, bindRect.y.coerceAtLeast(bodyTop), bindRect.w, (bindRect.bottom.coerceAtMost(bodyBottom) - bindRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                     if (bHit.h > 0) {
@@ -891,11 +969,13 @@ internal object ClickGuiWorkspacePanesRenderer {
                         })
                     }
 
-                    val cHov = ctx.hoveredInLayer(clrRect, UiClickLayer.COLUMNS)
-                    UiDrawPrimitives.fillRoundedRect(canvas, clrRect.x.toFloat(), clrRect.y.toFloat(), clrRect.w.toFloat(), clrRect.h.toFloat(), 4.5f, if (cHov) 0x33F85149 else pal.inputBg)
-                    UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, clrRect.x + 5f, clrRect.y + 5f, 10f, if (cHov) 0xFFF85149.toInt() else pal.textMuted)
+                    val canClear = UiTextUtils.isBoundKeyCode(entry.keyCode)
+                    val cHov = canClear && ctx.hoveredInLayer(clrRect, UiClickLayer.COLUMNS)
+                    UiDrawPrimitives.fillRoundedRect(canvas, clrRect.x.toFloat(), clrRect.y.toFloat(), clrRect.w.toFloat(), clrRect.h.toFloat(), 5f, if (cHov) 0x33F85149 else pal.inputBg)
+                    UiDrawPrimitives.strokeRoundedRect(canvas, clrRect.x.toFloat(), clrRect.y.toFloat(), clrRect.w.toFloat(), clrRect.h.toFloat(), 5f, if (cHov) 0xCCF85149.toInt() else pal.borderSubtle, 1f)
+                    UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, clrRect.x + 6f, clrRect.y + 6f, 10f, if (cHov) 0xFFF85149.toInt() else if (canClear) pal.textMuted else pal.textDisabled)
                     val cHit = UiRect(clrRect.x, clrRect.y.coerceAtLeast(bodyTop), clrRect.w, (clrRect.bottom.coerceAtMost(bodyBottom) - clrRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
-                    if (cHit.h > 0) {
+                    if (cHit.h > 0 && canClear) {
                         ctx.addClick(cHit, UiClickLayer.COLUMNS, onLeft = {
                             controller.pushConfigUndoSnapshot(entry.moduleId, entry.featureId, entry.bindLabel)
                             controller.runtime.getFeatureConfig(entry.moduleId, entry.featureId)?.set(entry.fieldKey, -1)
@@ -905,7 +985,7 @@ internal object ClickGuiWorkspacePanesRenderer {
                         })
                     }
                 }
-                y += rowH + 5
+                y += rowH + 6
             }
         } finally {
             canvas.popScissor()

@@ -63,8 +63,14 @@ class FabricHudRenderContext2D(
 
     internal fun drawGlassHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, bgArgb: Int, borderArgb: Int) {
         val c = uiCanvas
-        UiDrawPrimitives.drawSoftShadow(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), offsetY = 2f, spread = 6f, maxAlpha = 0x5A)
-        UiDrawPrimitives.drawGlassSurface(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), bgArgb, borderArgb, sheenAlpha = 0x12, rimAlpha = 0x24)
+        UiDrawPrimitives.drawSoftShadow(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), offsetY = 2f, spread = 4f, maxAlpha = 0x46)
+        UiDrawPrimitives.drawGlassSurface(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), bgArgb, borderArgb, sheenAlpha = 0x0E, rimAlpha = 0x22)
+    }
+
+    internal fun drawMinimalHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, borderArgb: Int = 0x3894A3B8) {
+        val c = uiCanvas
+        UiDrawPrimitives.fillRoundedRect(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), 0x7A0A0F18)
+        UiDrawPrimitives.strokeRoundedRect(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), borderArgb, 1f)
     }
 
     internal fun drawRoundedOutline(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
@@ -98,7 +104,7 @@ class FabricHudRenderContext2D(
         }
         // Automatically elevate standard module HUD cards using theme.hudSurfaceTint into 2040 frosted glass
         if (argb == theme.hudSurfaceTint && radius >= 4 && width >= 32 && height >= 16) {
-            drawGlassHudCard(x, y, width, height, radius.coerceAtLeast(6), argb, 0x55475569)
+            drawGlassHudCard(x, y, width, height, radius.coerceAtLeast(6), 0xDF0C111C.toInt(), 0x4F5B6B85)
             return
         }
         UiDrawPrimitives.fillRoundedRect(

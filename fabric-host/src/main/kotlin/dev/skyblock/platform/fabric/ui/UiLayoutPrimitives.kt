@@ -47,6 +47,7 @@ enum class UiClickLayer {
     PROFILE_POPOVER,
     DEV_CONSOLE,
     MODULES_OVERLAY,
+    KEYBIND_MODAL,
     SECURITY_MODAL,
 }
 
@@ -205,6 +206,55 @@ object UiTextUtils {
             result.add(truncate(current.toString(), maxWidth, measureWidth))
         }
         return result
+    }
+
+    /**
+     * Returns true when [keyCode] is an encoded SDL3 mouse button (`-101..-108`).
+     */
+    fun isMouseKeyCode(keyCode: Int): Boolean = keyCode in -108..-101
+
+    /**
+     * Returns true when [keyCode] represents any active keyboard or mouse bind.
+     */
+    fun isBoundKeyCode(keyCode: Int): Boolean = keyCode > 0 || isMouseKeyCode(keyCode)
+
+    /**
+     * Concise pill label for mouse binds (`LMB`, `RMB`, `MMB`, `M4`, `M5`, ...).
+     */
+    fun formatMouseChipLabel(keyCode: Int): String = when (keyCode) {
+        -101 -> "LMB"
+        -102 -> "MMB"
+        -103 -> "RMB"
+        -104 -> "M4"
+        -105 -> "M5"
+        -106 -> "M6"
+        -107 -> "M7"
+        -108 -> "M8"
+        else -> formatKeyCode(keyCode)
+    }
+
+    /**
+     * Descriptive mouse button name shown in the Keybind Capture Dialog.
+     */
+    fun formatMouseLongLabel(keyCode: Int): String = when (keyCode) {
+        -101 -> "Left Click (M1)"
+        -102 -> "Middle Click (M3)"
+        -103 -> "Right Click (M2)"
+        -104 -> "Mouse 4 (Back)"
+        -105 -> "Mouse 5 (Forward)"
+        -106 -> "Mouse 6"
+        -107 -> "Mouse 7"
+        -108 -> "Mouse 8"
+        else -> formatKeyCode(keyCode)
+    }
+
+    /**
+     * Tactile chip label used in keycap / mouse-pill badges across ClickGUI.
+     */
+    fun formatKeybindChipLabel(keyCode: Int): String = when {
+        isMouseKeyCode(keyCode) -> formatMouseChipLabel(keyCode)
+        keyCode > 0 -> formatKeyCode(keyCode)
+        else -> "None"
     }
 
     /**

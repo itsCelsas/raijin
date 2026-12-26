@@ -448,18 +448,22 @@ internal object ClickGuiFeatureGridRenderer {
                     val metaY = cardRect.bottom - 16
                     var mx = cardRect.x + 11
                     if (row.keybindLabel != null) {
+                        val isMouse = UiTextUtils.isMouseKeyCode(row.keybindCode)
                         val kbStr = row.keybindLabel
-                        val kw = (canvas.measureFontText(kbStr, 0.72f, UiFontFamily.MONO) + 10).coerceAtLeast(20)
+                        val mouseGlyphPad = if (isMouse) 10 else 0
+                        val kw = (canvas.measureFontText(kbStr, 0.70f, UiFontFamily.MONO) + 10 + mouseGlyphPad).coerceAtLeast(22)
                         val isKbMatch = row.matchedKeybindBadge != null
-                        val kbBg = if (isKbMatch) UiDrawPrimitives.multiplyAlpha(pal.accent, 0.28) else 0x20FFFFFF
-                        UiDrawPrimitives.fillRoundedRect(canvas, mx.toFloat(), metaY.toFloat(), kw.toFloat(), 12f, 3.5f, kbBg)
-                        UiDrawPrimitives.drawMonoText(
-                            canvas,
-                            kbStr,
-                            mx + (kw - canvas.measureFontText(kbStr, 0.72f, UiFontFamily.MONO)) / 2f,
-                            metaY + 2f,
-                            if (isKbMatch) pal.textPrimary else pal.textSecondary,
-                            0.72f,
+                        val chipR = UiRect(mx, metaY, kw, 13)
+                        UiDrawPrimitives.drawKeybindChip(
+                            canvas = canvas,
+                            rect = chipR,
+                            keyCode = row.keybindCode,
+                            pal = pal,
+                            hovered = isKbMatch,
+                            capturing = false,
+                            conflict = row.keybindConflicts.isNotEmpty(),
+                            textScale = 0.68f,
+                            compact = true,
                         )
                         mx += kw + 5
                     }

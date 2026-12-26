@@ -1597,7 +1597,67 @@ class PlatformRuntime(
             visible = true,
             sharedCanonical = widget.sharedCanonical,
         )
+        removeUiPreference(relativeHudAnchorPrefKey(anchorKey))
         markConfigDirty()
+    }
+
+    fun relativeHudAnchorPrefKey(anchorKey: String): String = "hud.rel.$activeProfileName.$anchorKey"
+
+    /**
+     * Canonical HUD anchor resolution shared by both live [renderHudWidgets] and [HudEditorController],
+     * guaranteeing pixel-for-pixel bounds parity across all GUI scales (1, 2, 3, 4) and 9-point relative anchors.
+     */
+    fun resolveEffectiveHudAnchor(
+        entry: RegisteredHudWidget,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): HudAnchor {
+        val raw = activeProfile.hudAnchors[entry.widget.anchorKey] ?: HudAnchor(
+            anchorKey = entry.widget.anchorKey,
+            x = entry.widget.defaultX,
+            y = entry.widget.defaultY,
+            scale = 1.0,
+            visible = true,
+            sharedCanonical = entry.widget.sharedCanonical,
+        )
+        val clampedScale = raw.scale.coerceIn(0.5, 3.0)
+        if (viewportWidth <= 0 || viewportHeight <= 0) {
+            return if (clampedScale != raw.scale) raw.copy(scale = clampedScale) else raw
+        }
+        val w = entry.widget.baseWidth * clampedScale
+        val h = entry.widget.baseHeight * clampedScale
+        var projectedX = raw.x
+        var projectedY = raw.y
+        val stored = getUiPreference(relativeHudAnchorPrefKey(raw.anchorKey))
+        if (!stored.isNullOrBlank()) {
+            val parts = stored.split(':')
+            if (parts.size == 6) {
+                val refW = parts[4].toIntOrNull()
+                val refH = parts[5].toIntOrNull()
+                val valX = parts[2].toDoubleOrNull()
+                val valY = parts[3].toDoubleOrNull()
+                if (refW != null && refH != null && valX != null && valY != null && (refW != viewportWidth || refH != viewportHeight)) {
+                    projectedX = when (parts[0]) {
+                        "R" -> viewportWidth - w - valX
+                        "C" -> viewportWidth / 2.0 + valX - w / 2.0
+                        else -> valX
+                    }
+                    projectedY = when (parts[1]) {
+                        "B" -> viewportHeight - h - valY
+                        "M" -> viewportHeight / 2.0 + valY - h / 2.0
+                        else -> valY
+                    }
+                }
+            }
+        }
+        val safePad = 4.0
+        val maxX = (viewportWidth - w - safePad).coerceAtLeast(safePad)
+        val maxY = (viewportHeight - h - safePad).coerceAtLeast(safePad)
+        return raw.copy(
+            x = projectedX.coerceIn(safePad, maxX),
+            y = projectedY.coerceIn(safePad, maxY),
+            scale = clampedScale,
+        )
     }
 
     // --- Host Tick, Render, Chat, and Keybind Dispatch ---
@@ -1637,20 +1697,7 @@ class PlatformRuntime(
                 )
             }
             if (!anchor.visible) continue
-            val effective = if (ctx.viewportWidth > 0 && ctx.viewportHeight > 0) {
-                val pad = 4.0
-                val w = entry.widget.baseWidth * anchor.scale
-                val h = entry.widget.baseHeight * anchor.scale
-                val maxX = (ctx.viewportWidth - w - pad).coerceAtLeast(pad)
-                val maxY = (ctx.viewportHeight - h - pad).coerceAtLeast(pad)
-                anchor.copy(
-                    x = anchor.x.coerceIn(pad, maxX),
-                    y = anchor.y.coerceIn(pad, maxY),
-                    scale = anchor.scale.coerceIn(0.5, 3.0),
-                )
-            } else {
-                anchor
-            }
+            val effective = resolveEffectiveHudAnchor(entry, ctx.viewportWidth, ctx.viewportHeight)
             boundary.execute(entry.key, "hud-render") {
                 ctx.pushMatrix()
                 ctx.translate(effective.x.toFloat(), effective.y.toFloat())
@@ -2490,13 +2537,14 @@ class PlatformRuntime(
                 "RCTRL" -> 228
                 "LALT" -> 226
                 "RALT" -> 230
-                "MIDDLE" -> -102
-                "RIGHT" -> -103
-                "MOUSE4" -> -104
-                "MOUSE5" -> -105
-                "MOUSE6" -> -106
-                "MOUSE7" -> -107
-                "MOUSE8" -> -108
+                "LMB", "M1", "MOUSE1", "LCLICK", "LEFT_CLICK" -> -101
+                "MIDDLE", "MMB", "M3", "MOUSE3", "MIDDLE_CLICK" -> -102
+                "RIGHT", "RMB", "M2", "MOUSE2", "RCLICK", "RIGHT_CLICK" -> -103
+                "MOUSE4", "M4" -> -104
+                "MOUSE5", "M5" -> -105
+                "MOUSE6", "M6" -> -106
+                "MOUSE7", "M7" -> -107
+                "MOUSE8", "M8" -> -108
                 else -> if (clean.startsWith("F")) {
                     val n = clean.removePrefix("F").toIntOrNull()
                     when {

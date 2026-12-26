@@ -117,15 +117,23 @@ class ClickGuiScreen(
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
         selectAllArmed = false
-        if (controller.capturingKeybind != null) {
-            val handled = controller.handleKeybindCaptureMouse(event.button())
-            setTextInputActive(true)
-            return handled
-        }
-
         val guiScale = mcGuiScale()
         val vmx = controller.toVirtualCoord(event.x(), width, height, guiScale)
         val vmy = controller.toVirtualCoord(event.y(), width, height, guiScale)
+
+        if (controller.capturingKeybind != null) {
+            val handled = if (event.button() == UiInputMapping.SDL_MOUSE_LEFT) {
+                // Route Left Click into the Keybind Capture Dialog so interactive mouse zones,
+                // Quick-Bind pills, Clear Bind, Bind Anyway, and Cancel work without cancelling!
+                renderer.handleMouseClicked(vmx, vmy, UiInputMapping.LOGICAL_LEFT)
+            } else {
+                // Physical Middle (2), Right (3), Mouse 4 (4), Mouse 5 (5), or Mouse 6-8 bind directly
+                controller.handleKeybindCaptureMouse(event.button())
+            }
+            setTextInputActive(controller.capturingKeybind == null)
+            return handled
+        }
+
         val logicalButton = UiInputMapping.normalizeSdlMouseButton(event.button())
         if (logicalButton >= 0 && renderer.handleMouseClicked(vmx, vmy, logicalButton)) {
             setTextInputActive(controller.capturingKeybind == null)

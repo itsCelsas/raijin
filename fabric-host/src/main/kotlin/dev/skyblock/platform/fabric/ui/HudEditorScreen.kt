@@ -177,6 +177,14 @@ class HudEditorScreen(
                             val norm = ((mx - layout.scaleSliderRect.x) / layout.scaleSliderRect.w.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
                             controller.setScale(menu.anchorKey, 0.5 + norm * 2.5, width, height)
                         }
+                        layout.centerHRowRect.contains(mx, my) -> {
+                            controller.selectedAnchorKey = menu.anchorKey
+                            controller.alignSelectedCenterHorizontal(width, height)
+                        }
+                        layout.centerVRowRect.contains(mx, my) -> {
+                            controller.selectedAnchorKey = menu.anchorKey
+                            controller.alignSelectedCenterVertical(width, height)
+                        }
                         layout.providerRowRect?.contains(mx, my) == true -> {
                             menu.providerPickerOpen = !menu.providerPickerOpen
                         }

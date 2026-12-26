@@ -934,4 +934,130 @@ object UiDrawPrimitives {
             drawTextTruncated(canvas, hint, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFF8C98B0.toInt(), bodyScale)
         }
     }
+
+    /**
+     * Crisp custom-drawn mini gaming mouse glyph for mouse keybind chips (`LMB`, `RMB`, `MMB`, `M4`, `M5`).
+     * Highlights the specific bound button zone in [highlightArgb] so mouse binds are recognizable at a glance.
+     */
+    fun drawMiniMouseGlyph(
+        canvas: UiCanvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        outlineArgb: Int,
+        highlightArgb: Int,
+        boundCode: Int = 0,
+    ) {
+        val radius = (w * 0.46f).coerceAtLeast(2.2f)
+        val splitY = (y + h * 0.44f).roundToInt()
+        val midX = (x + w / 2f).roundToInt()
+
+        // Base shell fill + crisp outline
+        fillRoundedRect(canvas, x, y, w, h, radius, multiplyAlpha(outlineArgb, 0.14))
+
+        // Highlight specific active button zone inside the mini glyph
+        val topH = (splitY - y).coerceAtLeast(2f)
+        when (boundCode) {
+            -101 -> fillRoundedRect(canvas, x + 0.8f, y + 0.8f, (w / 2f - 0.8f).coerceAtLeast(1.5f), topH, radius * 0.7f, highlightArgb, roundTop = true, roundBottom = false, roundLeft = true, roundRight = false)
+            -103 -> fillRoundedRect(canvas, x + w / 2f, y + 0.8f, (w / 2f - 0.8f).coerceAtLeast(1.5f), topH, radius * 0.7f, highlightArgb, roundTop = true, roundBottom = false, roundLeft = false, roundRight = true)
+            -104 -> fillRoundedRect(canvas, x - 1.2f, y + h * 0.50f, 1.8f, (h * 0.24f).coerceAtLeast(2f), 0.8f, highlightArgb)
+            -105 -> fillRoundedRect(canvas, x - 1.2f, y + h * 0.28f, 1.8f, (h * 0.24f).coerceAtLeast(2f), 0.8f, highlightArgb)
+        }
+
+        strokeRoundedRect(canvas, x, y, w, h, radius, outlineArgb, 1f)
+        // Top button seam + center divider
+        canvas.fillRect((x + 1f).roundToInt(), splitY, (w - 2f).roundToInt().coerceAtLeast(1), 1, multiplyAlpha(outlineArgb, 0.55))
+        canvas.fillRect(midX, (y + 1f).roundToInt(), 1, (splitY - y.roundToInt()).coerceAtLeast(1), multiplyAlpha(outlineArgb, 0.55))
+
+        // Scroll wheel pip
+        val wheelCol = if (boundCode == -102) highlightArgb else outlineArgb
+        val wheelW = if (boundCode == -102) 2.2f else 1.4f
+        val wheelH = (h * 0.24f).coerceAtLeast(2.2f)
+        fillRoundedRect(canvas, x + (w - wheelW) / 2f, y + h * 0.18f, wheelW, wheelH, 0.8f, wheelCol)
+    }
+
+    /**
+     * Tactile keycap / mouse-pill chip used across Keybinds pane, feature cards, inspector drawers, and the Keybind modal.
+     */
+    fun drawKeybindChip(
+        canvas: UiCanvas,
+        rect: UiRect,
+        keyCode: Int,
+        pal: StrataPalette,
+        hovered: Boolean = false,
+        capturing: Boolean = false,
+        conflict: Boolean = false,
+        prefix: String? = null,
+        textScale: Float = 0.76f,
+        compact: Boolean = false,
+    ) {
+        val isMouse = UiTextUtils.isMouseKeyCode(keyCode)
+        val isBound = UiTextUtils.isBoundKeyCode(keyCode)
+        val label = when {
+            capturing -> "Listening..."
+            !isBound -> if (prefix != null) "${prefix}None" else "Unbound"
+            prefix != null -> "$prefix${UiTextUtils.formatKeybindChipLabel(keyCode)}"
+            else -> UiTextUtils.formatKeybindChipLabel(keyCode)
+        }
+        val radius = if (isMouse) (rect.h / 2f).coerceAtMost(6.5f) else if (compact) 3.5f else 4.5f
+
+        val bg = when {
+            capturing -> pal.accentSoft
+            conflict -> 0x2DF85149
+            !isBound -> if (hovered) pal.cardHoverBg else multiplyAlpha(pal.inputBg, 0.72)
+            isMouse -> if (hovered) multiplyAlpha(pal.accent, 0.24) else multiplyAlpha(pal.accent, 0.14)
+            else -> if (hovered) pal.cardHoverBg else pal.inputBg
+        }
+        val border = when {
+            capturing -> pal.accent
+            conflict -> 0xE6F85149.toInt()
+            hovered -> pal.accentBorder
+            isMouse -> multiplyAlpha(pal.accent, 0.58)
+            isBound -> pal.borderStrong
+            else -> pal.borderSubtle
+        }
+        val textCol = when {
+            capturing -> pal.accent
+            conflict -> 0xFFFCA5A5.toInt()
+            !isBound -> pal.textMuted
+            isMouse -> pal.textPrimary
+            else -> pal.textPrimary
+        }
+
+        // Subtle physical keycap bottom bevel for bound keyboard keys
+        if (isBound && !isMouse && !compact && !capturing) {
+            fillRoundedRect(canvas, rect.x.toFloat(), (rect.y + 1).toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, 0x5504070E)
+        }
+        fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, bg)
+        if (isBound && !compact && !conflict) {
+            // Subtle top specular lip for keycap / pill tactility
+            canvas.fillRect(rect.x + 3, rect.y + 1, (rect.w - 6).coerceAtLeast(2), 1, 0x18FFFFFF)
+        }
+        strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, border, 1f)
+
+        val textY = rect.y + (rect.h - canvas.lineHeight(textScale)) / 2f
+        val showMouseGlyph = isMouse && !capturing
+        val glyphW = if (compact) 6.5f else 8f
+        val glyphH = if (compact) 8.5f else 10.5f
+        val glyphGap = if (compact) 3.5f else 4.5f
+
+        val rawTextW = canvas.measureFontText(label, textScale, UiFontFamily.MONO)
+        if (showMouseGlyph && rect.w >= glyphW + 14) {
+            val availText = (rect.w - glyphW - glyphGap - 8f).roundToInt().coerceAtLeast(10)
+            val clip = UiTextUtils.truncate(label, availText) { canvas.measureFontText(it, textScale, UiFontFamily.MONO) }
+            val clipW = canvas.measureFontText(clip, textScale, UiFontFamily.MONO)
+            val totalW = glyphW + glyphGap + clipW
+            val startX = rect.x + (rect.w - totalW) / 2f
+            val glyphCol = if (conflict) 0xFFFCA5A5.toInt() else pal.textSecondary
+            val hlCol = if (conflict) 0xFFF87171.toInt() else pal.accent
+            drawMiniMouseGlyph(canvas, startX, rect.y + (rect.h - glyphH) / 2f, glyphW, glyphH, glyphCol, hlCol, keyCode)
+            drawMonoText(canvas, clip, startX + glyphW + glyphGap, textY, textCol, textScale)
+        } else {
+            val availText = (rect.w - 8).coerceAtLeast(10)
+            val clip = UiTextUtils.truncate(label, availText) { canvas.measureFontText(it, textScale, UiFontFamily.MONO) }
+            val clipW = canvas.measureFontText(clip, textScale, UiFontFamily.MONO)
+            drawMonoText(canvas, clip, rect.x + (rect.w - clipW) / 2f, textY, textCol, textScale)
+        }
+    }
 }

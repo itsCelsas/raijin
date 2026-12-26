@@ -52,6 +52,13 @@ enum class ThemeMaterialPreset(
     SLATE_STUDIO("slate", "Slate Studio", "Balanced studio", 0x3FB950, 0.16, 0.88),
 }
 
+enum class KeybindFilterMode(val label: String) {
+    ALL("All"),
+    KEYBOARD("Keyboard"),
+    MOUSE("Mouse"),
+    CONFLICTS("Conflicts"),
+}
+
 data class KeybindAuditEntry(
     val moduleId: String,
     val featureId: String,
@@ -97,6 +104,7 @@ data class CatalogFeatureRow(
     val providerLabel: String,
     val enabled: Boolean,
     val keybindLabel: String?,
+    val keybindCode: Int = -1,
     val commitSha: String?,
     val hasHudAnchor: Boolean,
     val description: String = "",
@@ -226,6 +234,11 @@ class ClickGuiController(
         private set
     var capturingKeybind: Triple<String, String, String>? = null
         private set
+    var pendingConflictKeyCode: Int? = null
+        private set
+    var pendingConflictTargets: List<String> = emptyList()
+        private set
+    var keybindsFilter: KeybindFilterMode = KeybindFilterMode.ALL
     var expandedMultiCheckboxKey: Triple<String, String, String>? = null
     var expandedStringListKey: Triple<String, String, String>? = null
 
@@ -836,6 +849,7 @@ class ClickGuiController(
                 providerLabel = mod.manifest.name.substringBefore(' '),
                 enabled = enabled,
                 keybindLabel = liveKeybindLabel(moduleId, fid, feature.descriptor.defaultKeybind),
+                keybindCode = liveKeybindCode(moduleId, fid, feature.descriptor.defaultKeybind),
                 commitSha = mod.commitSha,
                 hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty() || (canonicalSlot?.sharedHudAnchors?.isNotEmpty() == true),
                 description = desc,
@@ -965,6 +979,7 @@ class ClickGuiController(
 
     fun activeInputLayer(modalActive: Boolean): UiClickLayer = when {
         modalActive -> UiClickLayer.SECURITY_MODAL
+        capturingKeybind != null -> UiClickLayer.KEYBIND_MODAL
         profilePopoverOpen -> UiClickLayer.PROFILE_POPOVER
         providerPopover != null -> UiClickLayer.PROVIDER_POPOVER
         colorPickerPopover != null -> UiClickLayer.COLOR_PICKER
@@ -1141,23 +1156,29 @@ class ClickGuiController(
         return col.scrollOffset != before
     }
 
-    fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String? = null): String? {
+    fun liveKeybindCode(moduleId: String?, featureId: String, defaultBind: String? = null): Int {
         if (moduleId != null) {
             val cfg = runtime.getFeatureConfig(moduleId, featureId)
             val customToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999)
             if (customToggle != null && customToggle != -9999) {
-                val formatted = UiTextUtils.formatKeyCode(customToggle)
-                return if (formatted == "None") null else formatted
+                return customToggle
             }
             val schema = runtime.getFeatureSchema(moduleId, featureId)
             val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
             if (kbField != null) {
-                val code = cfg?.getKeybind(kbField.key, kbField.defaultValue) ?: kbField.defaultValue
-                val formatted = UiTextUtils.formatKeyCode(code)
-                return if (formatted == "None") null else formatted
+                val canonicalDefault = PlatformRuntime.normalizeLegacyKeybindDefault(kbField.label, kbField.defaultValue)
+                return cfg?.getKeybind(kbField.key, canonicalDefault) ?: canonicalDefault
             }
         }
-        return defaultBind?.takeIf { it.isNotBlank() }
+        return PlatformRuntime.parseDefaultKeybindName(defaultBind)
+    }
+
+    fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String? = null): String? {
+        val code = liveKeybindCode(moduleId, featureId, defaultBind)
+        if (UiTextUtils.isBoundKeyCode(code)) {
+            return UiTextUtils.formatKeybindChipLabel(code)
+        }
+        return null
     }
 
     fun primaryKeybindConfigKey(moduleId: String, featureId: String): String =
@@ -1165,11 +1186,13 @@ class ClickGuiController(
 
     fun beginFeatureToggleKeybindCapture(moduleId: String, featureId: String) {
         activeTextEdit = null
+        clearPendingConflict()
         capturingKeybind = Triple(moduleId, featureId, FEATURE_TOGGLE_KEYBIND_CONFIG_KEY)
     }
 
     fun beginKeybindCaptureByKey(moduleId: String, featureId: String, fieldKey: String) {
         activeTextEdit = null
+        clearPendingConflict()
         capturingKeybind = Triple(moduleId, featureId, fieldKey)
     }
 
@@ -1297,6 +1320,7 @@ class ClickGuiController(
                 providerLabel = modRecord?.manifest?.name?.substringBefore(' ') ?: "+ Get",
                 enabled = enabled,
                 keybindLabel = keybind,
+                keybindCode = liveKeybindCode(activeModId, slot.id, modRecord?.featuresById?.get(slot.id)?.descriptor?.defaultKeybind),
                 commitSha = modRecord?.commitSha,
                 hasHudAnchor = slot.sharedHudAnchors.isNotEmpty(),
                 description = featureDesc,
@@ -1334,6 +1358,7 @@ class ClickGuiController(
                     providerLabel = mod.manifest.name.substringBefore(' '),
                     enabled = enabled,
                     keybindLabel = keybind,
+                    keybindCode = liveKeybindCode(mod.manifest.id, feature.descriptor.id, feature.descriptor.defaultKeybind),
                     commitSha = mod.commitSha,
                     hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty(),
                     description = desc,
@@ -2257,57 +2282,151 @@ class ClickGuiController(
         }
     }
 
+    private fun clearPendingConflict() {
+        pendingConflictKeyCode = null
+        pendingConflictTargets = emptyList()
+    }
+
     fun beginKeybindCapture(moduleId: String, featureId: String, field: KeybindField) {
         activeTextEdit = null
+        clearPendingConflict()
         capturingKeybind = Triple(moduleId, featureId, field.key)
     }
 
     fun isCapturingKeybind(moduleId: String, featureId: String, fieldKey: String): Boolean =
         capturingKeybind == Triple(moduleId, featureId, fieldKey)
 
-    fun handleKeybindCaptureKey(keyCode: Int): Boolean {
+    fun conflictsForKeybind(
+        moduleId: String,
+        featureId: String,
+        fieldKey: String,
+        candidateCode: Int,
+    ): List<String> {
+        if (!UiTextUtils.isBoundKeyCode(candidateCode)) return emptyList()
+        return allKeybindEntries()
+            .filter {
+                it.keyCode == candidateCode &&
+                    (it.moduleId != moduleId || it.featureId != featureId || it.fieldKey != fieldKey)
+            }
+            .map { if (it.isActionBind) "${it.featureName} (${it.bindLabel})" else it.featureName }
+            .distinct()
+    }
+
+    fun keybindCaptureModal(): KeybindCaptureModalState? {
+        val cap = capturingKeybind ?: return null
+        val (moduleId, featureId, fieldKey) = cap
+        val mod = runtime.getModule(moduleId)
+        val feature = mod?.featuresById?.get(featureId)
+        val canonical = CanonicalSlots.find(featureId)
+        val featureName = cleanDisplayName(canonical?.displayName ?: feature?.descriptor?.name ?: featureId)
+        val isToggle = fieldKey == FEATURE_TOGGLE_KEYBIND_CONFIG_KEY
+        val schema = runtime.getFeatureSchema(moduleId, featureId)
+        val kbField = if (!isToggle) schema.field(fieldKey) as? KeybindField else null
+        val bindLabel = when {
+            isToggle -> "Toggle Feature"
+            kbField != null -> PlatformRuntime.cleanKeybindLabel(kbField.label)
+            else -> fieldKey
+        }
+        val currentCode = if (isToggle) {
+            runtime.resolveFeatureToggleKeyCode(moduleId, featureId)
+        } else {
+            val canonicalDefault = kbField?.let { PlatformRuntime.normalizeLegacyKeybindDefault(it.label, it.defaultValue) } ?: -1
+            runtime.getFeatureConfig(moduleId, featureId)?.getKeybind(fieldKey, canonicalDefault) ?: canonicalDefault
+        }
+        val currentConflicts = conflictsForKeybind(moduleId, featureId, fieldKey, currentCode)
+        return KeybindCaptureModalState(
+            moduleId = moduleId,
+            featureId = featureId,
+            fieldKey = fieldKey,
+            featureName = featureName,
+            bindLabel = bindLabel,
+            currentKeyCode = currentCode,
+            currentConflicts = currentConflicts,
+            pendingConflictKeyCode = pendingConflictKeyCode,
+            pendingConflictTargets = pendingConflictTargets,
+        )
+    }
+
+    fun captureKeybindCode(encodedCode: Int, forceConflict: Boolean = false): Boolean {
         val cap = capturingKeybind ?: return false
-        // Canonical SDL3 Escape (41) cancels capture without modifying existing bind
-        if (keyCode == 41) {
-            capturingKeybind = null
-            return true
+        val (moduleId, featureId, fieldKey) = cap
+        if (!forceConflict && UiTextUtils.isBoundKeyCode(encodedCode)) {
+            val conflicts = conflictsForKeybind(moduleId, featureId, fieldKey, encodedCode)
+            if (conflicts.isNotEmpty() && pendingConflictKeyCode != encodedCode) {
+                pendingConflictKeyCode = encodedCode
+                pendingConflictTargets = conflicts
+                return true
+            }
         }
-        val config = runtime.getFeatureConfig(cap.first, cap.second)
+        val config = runtime.getFeatureConfig(moduleId, featureId)
         if (config != null) {
-            // Canonical SDL3 Backspace (42) or Delete (76) clears keybind to None (-1)
-            val isClearKey = keyCode == 42 || keyCode == 76
-            val value = if (isClearKey) -1 else keyCode
-            pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
-            config.set(cap.third, value)
+            pushConfigUndoSnapshot(moduleId, featureId, "keybind")
+            config.set(fieldKey, encodedCode)
+            val fName = cleanDisplayName(
+                CanonicalSlots.find(featureId)?.displayName
+                    ?: runtime.getModule(moduleId)?.featuresById?.get(featureId)?.descriptor?.name
+                    ?: featureId
+            )
+            val label = if (UiTextUtils.isBoundKeyCode(encodedCode)) {
+                "Bound $fName to ${UiTextUtils.formatKeybindChipLabel(encodedCode)}"
+            } else {
+                "Cleared keybind for $fName"
+            }
+            showToast(label, undoLabel = "Undo") { undoLastConfigChange() }
         }
+        clearPendingConflict()
         capturingKeybind = null
         return true
     }
 
+    fun confirmConflictingKeybind(): Boolean {
+        val pending = pendingConflictKeyCode ?: return false
+        return captureKeybindCode(pending, forceConflict = true)
+    }
+
+    fun clearCapturingKeybind(): Boolean = captureKeybindCode(-1, forceConflict = true)
+
+    fun cancelKeybindCapture() {
+        clearPendingConflict()
+        capturingKeybind = null
+    }
+
+    fun handleKeybindCaptureKey(keyCode: Int): Boolean {
+        if (capturingKeybind == null) return false
+        // Canonical SDL3 Escape (41) cancels capture without modifying existing bind
+        if (keyCode == 41) {
+            cancelKeybindCapture()
+            return true
+        }
+        // Enter confirms a staged conflict when one is active
+        if ((keyCode == 40 || keyCode == 88) && pendingConflictKeyCode != null) {
+            return confirmConflictingKeybind()
+        }
+        // Canonical SDL3 Backspace (42) or Delete (76) clears keybind to None (-1)
+        if (keyCode == 42 || keyCode == 76) {
+            return clearCapturingKeybind()
+        }
+        return captureKeybindCode(keyCode)
+    }
+
     fun handleKeybindCaptureMouse(sdlButton: Int): Boolean {
-        val cap = capturingKeybind ?: return false
-        // Ignore left-click (1) so clicking elsewhere doesn't bind Left Mouse; support Middle (2), Mouse4 (4), Mouse5 (5), etc.
+        if (capturingKeybind == null) return false
         if (sdlButton == UiInputMapping.SDL_MOUSE_LEFT) {
-            capturingKeybind = null
+            cancelKeybindCapture()
             return true
         }
         if (sdlButton == UiInputMapping.SDL_MOUSE_RIGHT) {
-            // Right-click clears the bind cleanly
-            pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
-            runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, -1)
-            capturingKeybind = null
-            return true
+            return captureKeybindCode(-103)
         }
-        val encoded = -100 - sdlButton
-        pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
-        runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, encoded)
-        capturingKeybind = null
-        return true
+        if (sdlButton in 2..8) {
+            return captureKeybindCode(-100 - sdlButton)
+        }
+        return false
     }
 
     fun cancelTransientEditors() {
         activeTextEdit = null
-        capturingKeybind = null
+        cancelKeybindCapture()
     }
 
     // --- General -> ClickGUI Theme controls ---
