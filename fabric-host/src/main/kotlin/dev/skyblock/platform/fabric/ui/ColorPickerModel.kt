@@ -290,7 +290,7 @@ class ColorPickerPopoverState(
         val w = min(224, (viewportWidth - 16).coerceAtLeast(180))
         val pad = 10
         val headerH = 22
-        val svHueGap = 10
+        val svHueGap = if (viewportHeight >= 285) 12 else 8
         val hueH = 12
         val alphaH = if (allowAlpha) 12 else 0
         val alphaGap = if (allowAlpha) 8 else 0

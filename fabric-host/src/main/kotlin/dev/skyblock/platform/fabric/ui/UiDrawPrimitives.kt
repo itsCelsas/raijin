@@ -619,7 +619,8 @@ object UiDrawPrimitives {
         if (maxScroll <= 0 || trackHeight <= 10 || contentHeight <= 0) return
         fillRoundedRect(canvas, x.toFloat(), y.toFloat(), 4f, trackHeight.toFloat(), 2f, 0x1EFFFFFF)
         val visibleFraction = ((contentHeight - maxScroll).toFloat() / contentHeight.toFloat()).coerceIn(0.14f, 1.0f)
-        val thumbH = (trackHeight * visibleFraction).roundToInt().coerceIn(18, trackHeight)
+        val minThumb = 18.coerceAtMost(trackHeight.coerceAtLeast(4))
+        val thumbH = (trackHeight * visibleFraction).roundToInt().coerceIn(minThumb, trackHeight)
         val scrollFraction = (scrollOffset.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
         val thumbY = y + ((trackHeight - thumbH) * scrollFraction).roundToInt()
         fillRoundedRect(canvas, x.toFloat(), thumbY.toFloat(), 4f, thumbH.toFloat(), 2f, multiplyAlpha(accentArgb, 0.85))

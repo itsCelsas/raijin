@@ -126,7 +126,8 @@ class Round4UiAndInteractionTest {
         picker.appendHexChar("#")
         assertEquals("#FF00AA", picker.hexBuffer)
 
-        assertEquals("Right", UiTextUtils.formatKeyCode(-103))
+        assertEquals("RClick", UiTextUtils.formatKeyCode(-103))
+        assertEquals("Right", UiTextUtils.formatKeyCode(79))
         assertEquals("Mouse4", UiTextUtils.formatKeyCode(-104))
         assertEquals("Mouse5", UiTextUtils.formatKeyCode(-105))
         assertEquals("Mouse6", UiTextUtils.formatKeyCode(-106))

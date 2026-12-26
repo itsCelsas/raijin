@@ -34,8 +34,60 @@ data class ColumnLayoutState(
 enum class FeatureListFilter {
     ALL,
     ENABLED,
+    FAVORITES,
     HUD,
 }
+
+enum class ThemeMaterialPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val accentRgb: Int,
+    val surfaceTint: Double,
+    val panelOpacity: Double,
+) {
+    OBSIDIAN_GLASS("obsidian", "Obsidian Glass", "Deep cobalt glass", 0x5B9CF6, 0.22, 0.92),
+    MIDNIGHT_FROST("frost", "Midnight Frost", "Translucent blur", 0x38BDF8, 0.26, 0.66),
+    CARBON_OLED("carbon", "Carbon OLED", "High-contrast dark", 0xA371F7, 0.10, 0.98),
+    SLATE_STUDIO("slate", "Slate Studio", "Balanced studio", 0x3FB950, 0.16, 0.88),
+}
+
+data class KeybindAuditEntry(
+    val moduleId: String,
+    val featureId: String,
+    val featureName: String,
+    val fieldKey: String,
+    val bindLabel: String,
+    val isActionBind: Boolean,
+    val keyCode: Int,
+    val conflictsWith: List<String>,
+)
+
+data class CommandPaletteEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val icon: UiIcon,
+    val accentArgb: Int? = null,
+    val onExecute: () -> Unit,
+)
+
+data class UiToast(
+    val id: Int,
+    val message: String,
+    val accentArgb: Int,
+    val expiresAtMs: Long,
+    val undoLabel: String? = null,
+    val onUndo: (() -> Unit)? = null,
+)
+
+data class ConfigUndoSnapshot(
+    val moduleId: String,
+    val featureId: String,
+    val label: String,
+    val previousValues: Map<String, Any>,
+)
 
 data class CatalogFeatureRow(
     val featureId: String,
@@ -54,6 +106,9 @@ data class CatalogFeatureRow(
     val category: FeatureCategory = FeatureCategory.GENERAL,
     val searchMatchSnippet: String? = null,
     val inactiveCanonicalProvider: Boolean = false,
+    val favorite: Boolean = false,
+    val matchedKeybindBadge: String? = null,
+    val keybindConflicts: List<String> = emptyList(),
 )
 
 data class DropdownPopoverState(
@@ -93,6 +148,11 @@ data class ActiveTextEdit(
     val isStringListDraft: Boolean = false,
     val isNumericSlider: Boolean = false,
     val isNewProfileDraft: Boolean = false,
+    val isProfileRenameDraft: Boolean = false,
+    val renameTargetProfile: String? = null,
+    val isProfileImportDraft: Boolean = false,
+    var caretIndex: Int = buffer.length,
+    var selectAll: Boolean = false,
 )
 
 sealed interface ActiveDragTarget {
@@ -171,11 +231,162 @@ class ClickGuiController(
     var modulesOverlayOpen: Boolean = false
     var devConsoleOpen: Boolean = false
     var themeViewOpen: Boolean = false
+    var keybindsViewOpen: Boolean = false
     var profilePopoverOpen: Boolean = false
+    var commandPaletteOpen: Boolean = false
+    var commandPaletteQuery: String = ""
+    var commandPaletteSelectedIdx: Int = 0
+    var inspectorSearchQuery: String = ""
+    var inspectorSearchFocused: Boolean = false
+    var keybindsSearchQuery: String = ""
+    var keybindsSearchFocused: Boolean = false
+    var focusedCardIndex: Int = -1
     var pendingConfirmDeleteProfile: String? = null
     var pendingConfirmDeleteProfileExpiresAtMs: Long = 0L
+    var pendingConfirmResetFeature: Pair<String, String>? = null
+    var pendingConfirmResetExpiresAtMs: Long = 0L
     var newProfileError: String? = null
     var devOverlayVisible: Boolean = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
+    var reducedMotion: Boolean = (runtime.getUiPreference("ui.reducedMotion") == "true").also { UiMotionEngine.reducedMotion = it }
+    var useStrataHudFont: Boolean = (runtime.getUiPreference("hud.useStrataFont") != "false").also {
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useStrataHudFont = it
+    }
+    var activeThemePresetId: String = runtime.getUiPreference("theme.preset") ?: ThemeMaterialPreset.OBSIDIAN_GLASS.id
+    val recentColors: MutableList<Int> = loadRecentColors()
+
+    private val configUndoStack = ArrayDeque<ConfigUndoSnapshot>()
+    private val toastQueue = mutableListOf<UiToast>()
+    private var toastSeq = 0
+
+    private fun loadRecentColors(): MutableList<Int> {
+        val raw = runtime.getUiPreference("colorpicker.recent") ?: return mutableListOf()
+        return raw.split(',')
+            .mapNotNull { it.trim().toLongOrNull(16)?.toInt() }
+            .distinct()
+            .take(8)
+            .toMutableList()
+    }
+
+    fun recordRecentColor(argb: Int) {
+        recentColors.remove(argb)
+        recentColors.add(0, argb)
+        while (recentColors.size > 8) recentColors.removeAt(recentColors.lastIndex)
+        runtime.setUiPreference("colorpicker.recent", recentColors.joinToString(",") { String.format("%08X", it) })
+    }
+
+    fun showToast(
+        message: String,
+        accentArgb: Int = runtime.currentTokens().accentColor,
+        durationMs: Long = 3500L,
+        undoLabel: String? = null,
+        onUndo: (() -> Unit)? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        toastQueue.removeAll { it.expiresAtMs <= now }
+        toastQueue.add(UiToast(++toastSeq, message, accentArgb, now + durationMs, undoLabel, onUndo))
+        while (toastQueue.size > 3) toastQueue.removeAt(0)
+    }
+
+    fun activeToasts(nowMs: Long = System.currentTimeMillis()): List<UiToast> {
+        toastQueue.removeAll { it.expiresAtMs <= nowMs }
+        return toastQueue.toList()
+    }
+
+    fun dismissToast(id: Int) {
+        toastQueue.removeAll { it.id == id }
+    }
+
+    fun armConfirmResetFeature(moduleId: String, featureId: String, nowMs: Long = System.currentTimeMillis()) {
+        pendingConfirmResetFeature = moduleId to featureId
+        pendingConfirmResetExpiresAtMs = nowMs + 4000L
+    }
+
+    fun isConfirmResetFeatureArmed(moduleId: String, featureId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (pendingConfirmResetExpiresAtMs > 0L && nowMs > pendingConfirmResetExpiresAtMs) {
+            pendingConfirmResetFeature = null
+            pendingConfirmResetExpiresAtMs = 0L
+        }
+        return pendingConfirmResetFeature == (moduleId to featureId)
+    }
+
+    fun clearPendingResetFeature() {
+        pendingConfirmResetFeature = null
+        pendingConfirmResetExpiresAtMs = 0L
+    }
+
+    fun pushConfigUndoSnapshot(moduleId: String, featureId: String, label: String) {
+        val cfg = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        configUndoStack.addLast(ConfigUndoSnapshot(moduleId, featureId, label, cfg.snapshot()))
+        while (configUndoStack.size > 30) configUndoStack.removeFirst()
+    }
+
+    fun canUndoConfig(): Boolean = configUndoStack.isNotEmpty()
+
+    fun undoLastConfigChange(): Boolean {
+        val snap = configUndoStack.removeLastOrNull() ?: return false
+        val cfg = runtime.getFeatureConfig(snap.moduleId, snap.featureId) ?: return false
+        val schema = runtime.getFeatureSchema(snap.moduleId, snap.featureId)
+        for (field in schema.fields) {
+            val prev = snap.previousValues[field.key]
+            if (prev != null) {
+                cfg.set(field.key, prev)
+            } else {
+                val def = field.defaultValue
+                if (def != null && def != Unit) cfg.set(field.key, def)
+            }
+        }
+        val prevToggle = snap.previousValues[FEATURE_TOGGLE_KEYBIND_CONFIG_KEY]
+        if (prevToggle is Int) {
+            cfg.set(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, prevToggle)
+        } else {
+            cfg.set(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, PlatformRuntime.UNSET_KEYBIND_SENTINEL)
+        }
+        showToast("Undid ${snap.label}", 0xFF3FB950.toInt())
+        return true
+    }
+
+    fun toggleReducedMotion() {
+        reducedMotion = !reducedMotion
+        UiMotionEngine.reducedMotion = reducedMotion
+        runtime.setUiPreference("ui.reducedMotion", reducedMotion.toString())
+        showToast(if (reducedMotion) "Reduced Motion enabled" else "Smooth Motion enabled")
+    }
+
+    fun toggleStrataHudFont() {
+        useStrataHudFont = !useStrataHudFont
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useStrataHudFont = useStrataHudFont
+        runtime.setUiPreference("hud.useStrataFont", useStrataHudFont.toString())
+        showToast(if (useStrataHudFont) "HUD Font: Strata Inter" else "HUD Font: Vanilla Bitmap")
+    }
+
+    fun applyThemePreset(preset: ThemeMaterialPreset) {
+        activeThemePresetId = preset.id
+        runtime.setUiPreference("theme.preset", preset.id)
+        val cur = runtime.currentConfig()
+        runtime.updateUiTint(
+            cur.copy(
+                accentRgb = preset.accentRgb,
+                surfaceTintIntensity = preset.surfaceTint,
+                panelOpacity = preset.panelOpacity,
+            )
+        )
+        showToast("Applied ${preset.label} preset", 0xFF000000.toInt() or preset.accentRgb)
+    }
+
+    fun openCommandPalette() {
+        endActiveDrag()
+        closePopovers()
+        cancelTransientEditors()
+        commandPaletteOpen = true
+        commandPaletteQuery = ""
+        commandPaletteSelectedIdx = 0
+    }
+
+    fun closeCommandPalette() {
+        commandPaletteOpen = false
+        commandPaletteQuery = ""
+        commandPaletteSelectedIdx = 0
+    }
 
     fun armConfirmDeleteProfile(profileName: String, nowMs: Long = System.currentTimeMillis()) {
         pendingConfirmDeleteProfile = profileName
@@ -206,6 +417,8 @@ class ClickGuiController(
     var inspectorMaxScroll: Int = 0
     var themeScrollOffset: Int = 0
     var themeMaxScroll: Int = 0
+    var keybindsScrollOffset: Int = 0
+    var keybindsMaxScroll: Int = 0
     var profilePopoverScrollOffset: Int = 0
     var profilePopoverMaxScroll: Int = 0
 
@@ -285,9 +498,14 @@ class ClickGuiController(
         modulesOverlayOpen = false
         devConsoleOpen = false
         themeViewOpen = false
+        keybindsViewOpen = false
         profilePopoverOpen = false
+        commandPaletteOpen = false
         expandedFeatureKey = moduleId to featureId
         inspectorScrollOffset = 0
+        inspectorSearchQuery = ""
+        inspectorSearchFocused = false
+        clearPendingResetFeature()
     }
 
     fun focusModuleFeatures(moduleId: String) {
@@ -297,14 +515,16 @@ class ClickGuiController(
         modulesOverlayOpen = false
         devConsoleOpen = false
         themeViewOpen = false
+        keybindsViewOpen = false
         profilePopoverOpen = false
+        commandPaletteOpen = false
         searchQuery = ""
         selectedCategory = null
         featureFilter = FeatureListFilter.ALL
         moduleFilterId = moduleId
         expandedFeatureKey = null
         mainScrollOffset = 0
-        // If the module only has 1 feature (like OdinMap Port), open its inspector directly
+        focusedCardIndex = -1
         val mod = runtime.getModule(moduleId)
         if (mod != null && mod.featuresById.size == 1) {
             val fid = mod.featuresById.keys.first()
@@ -335,10 +555,231 @@ class ClickGuiController(
             val filterOk = when (featureFilter) {
                 FeatureListFilter.ALL -> true
                 FeatureListFilter.ENABLED -> row.enabled
+                FeatureListFilter.FAVORITES -> row.favorite
                 FeatureListFilter.HUD -> row.hasHudAnchor
             }
             catOk && filterOk
         }
+    }
+
+    fun scrollKeybinds(deltaSteps: Double): Boolean {
+        if (keybindsMaxScroll <= 0) return false
+        val stepPx = (-deltaSteps * 22.0).roundToInt()
+        val before = keybindsScrollOffset
+        keybindsScrollOffset = (keybindsScrollOffset + stepPx).coerceIn(0, keybindsMaxScroll)
+        return keybindsScrollOffset != before
+    }
+
+    fun cleanDisplayName(raw: String): String {
+        val parenIdx = raw.indexOf(" (")
+        return if (parenIdx >= 6 && raw.length > 26 && raw.endsWith(")")) {
+            raw.substring(0, parenIdx).trim()
+        } else {
+            raw.trim()
+        }
+    }
+
+    fun cleanDescription(rawName: String, rawDesc: String): String {
+        val base = rawDesc.trim()
+        val parenIdx = rawName.indexOf(" (")
+        if (parenIdx >= 6 && rawName.length > 26 && rawName.endsWith(")")) {
+            val inner = rawName.substring(parenIdx + 2, rawName.length - 1).trim()
+            if (base.isEmpty()) return inner
+            if (!base.contains(inner, ignoreCase = true)) return "$base ($inner)"
+        }
+        return base
+    }
+
+    fun toggleFavorite(row: CatalogFeatureRow): Boolean {
+        val modId = row.installedModuleId ?: return false
+        val nowFav = runtime.toggleFavoriteFeature(modId, row.featureId)
+        showToast(if (nowFav) "Pinned ${row.displayName} to Favorites" else "Removed ${row.displayName} from Favorites")
+        return nowFav
+    }
+
+    fun isFieldModified(moduleId: String, featureId: String, field: dev.skyblock.platform.sdk.ConfigField<*>): Boolean {
+        val cfg = runtime.getFeatureConfig(moduleId, featureId) ?: return false
+        val def = field.defaultValue
+        if (def == null || def == Unit) return false
+        val cur = cfg.snapshot()[field.key] ?: return false
+        return cur != def
+    }
+
+    fun allKeybindEntries(): List<KeybindAuditEntry> {
+        val raw = mutableListOf<KeybindAuditEntry>()
+        for (mod in runtime.loadedModules()) {
+            for (feature in mod.featuresById.values) {
+                val fid = feature.descriptor.id
+                val canonical = CanonicalSlots.find(fid)
+                if (canonical != null && runtime.activeProviderForSlot(canonical.id) != mod.manifest.id) continue
+                val fName = cleanDisplayName(canonical?.displayName ?: feature.descriptor.name)
+                val cfg = runtime.getFeatureConfig(mod.manifest.id, fid)
+                val schema = runtime.getFeatureSchema(mod.manifest.id, fid)
+                val kbFields = schema.fields.filterIsInstance<KeybindField>()
+
+                // 1. Feature toggle bind (explicit _strata_toggle_keybind or descriptor defaultKeybind when no action KeybindFields exist)
+                val explicitToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, PlatformRuntime.UNSET_KEYBIND_SENTINEL)
+                    ?: PlatformRuntime.UNSET_KEYBIND_SENTINEL
+                val toggleCode = when {
+                    explicitToggle != PlatformRuntime.UNSET_KEYBIND_SENTINEL -> explicitToggle
+                    kbFields.isEmpty() -> PlatformRuntime.parseDefaultKeybindName(feature.descriptor.defaultKeybind)
+                    else -> -1
+                }
+                if (toggleCode > 0 || toggleCode in -108..-101) {
+                    raw.add(
+                        KeybindAuditEntry(
+                            moduleId = mod.manifest.id,
+                            featureId = fid,
+                            featureName = fName,
+                            fieldKey = FEATURE_TOGGLE_KEYBIND_CONFIG_KEY,
+                            bindLabel = "Toggle Feature",
+                            isActionBind = false,
+                            keyCode = toggleCode,
+                            conflictsWith = emptyList(),
+                        )
+                    )
+                }
+
+                // 2. Explicit action KeybindFields
+                for (kf in kbFields) {
+                    val code = cfg?.getKeybind(kf.key, kf.defaultValue) ?: kf.defaultValue
+                    raw.add(
+                        KeybindAuditEntry(
+                            moduleId = mod.manifest.id,
+                            featureId = fid,
+                            featureName = fName,
+                            fieldKey = kf.key,
+                            bindLabel = kf.label,
+                            isActionBind = true,
+                            keyCode = code,
+                            conflictsWith = emptyList(),
+                        )
+                    )
+                }
+            }
+        }
+        val byCode = raw.filter { it.keyCode > 0 || it.keyCode in -108..-101 }.groupBy { it.keyCode }
+        return raw.map { entry ->
+            val peers = byCode[entry.keyCode].orEmpty()
+                .filter { it.moduleId != entry.moduleId || it.featureId != entry.featureId || it.fieldKey != entry.fieldKey }
+                .map { if (it.isActionBind) "${it.featureName} (${it.bindLabel})" else it.featureName }
+                .distinct()
+            entry.copy(conflictsWith = peers)
+        }
+    }
+
+    fun keybindConflictCount(): Int = allKeybindEntries().count { it.conflictsWith.isNotEmpty() }
+
+    fun commandPaletteItems(
+        onOpenHudEditor: () -> Unit,
+        devController: DevOverlayController?,
+    ): List<CommandPaletteEntry> {
+        val q = commandPaletteQuery.trim().lowercase()
+        val items = mutableListOf<CommandPaletteEntry>()
+
+        // Workspace views & quick actions
+        val actions = listOf(
+            CommandPaletteEntry("act:hud", "Open HUD Editor", "Position, snap, and scale live HUD widgets", "View", UiIcon.LAYOUT) {
+                closeCommandPalette(); onOpenHudEditor()
+            },
+            CommandPaletteEntry("act:theme", "Open Theme & Scale Studio", "Material presets, accent color, opacity, HUD font", "View", UiIcon.PALETTE) {
+                closeCommandPalette(); modulesOverlayOpen = false; devConsoleOpen = false; keybindsViewOpen = false; expandedFeatureKey = null; themeViewOpen = true
+            },
+            CommandPaletteEntry("act:keybinds", "Open Global Keybinds", "Audit all bindings and resolve conflicts", "View", UiIcon.KEYBIND) {
+                closeCommandPalette(); modulesOverlayOpen = false; devConsoleOpen = false; themeViewOpen = false; expandedFeatureKey = null; keybindsViewOpen = true
+            },
+            CommandPaletteEntry("act:modules", "Open Modules Manager", "Installed modules, permissions, and registry", "View", UiIcon.PACKAGES) {
+                closeCommandPalette(); devConsoleOpen = false; themeViewOpen = false; keybindsViewOpen = false; expandedFeatureKey = null; modulesOverlayOpen = true
+            },
+            CommandPaletteEntry("act:dev", "Open Dev & Profiler", "Live FPS sparkline, feature timings, diagnostics", "View", UiIcon.TERMINAL) {
+                closeCommandPalette(); modulesOverlayOpen = false; themeViewOpen = false; keybindsViewOpen = false; expandedFeatureKey = null; devConsoleOpen = true
+            },
+            CommandPaletteEntry("act:reload", "Hot Reload Active Dev Module", "Compile-safe sandboxed module reload", "Action", UiIcon.RELOAD) {
+                closeCommandPalette()
+                val ok = devController?.reloadActiveDevModule() == true
+                showToast(devController?.lastConsoleStatus ?: if (ok) "Reloaded active module" else "No reloadable module found")
+            },
+            CommandPaletteEntry("act:save", "Save Strata Config Now", "Flush all profiles and settings to disk", "Action", UiIcon.CHECK) {
+                closeCommandPalette(); runtime.saveConfigAsync(); showToast("Saved strata-config.json", 0xFF3FB950.toInt())
+            },
+            CommandPaletteEntry("act:motion", if (reducedMotion) "Enable Smooth Motion" else "Enable Reduced Motion", "Toggle spring UI transitions", "Action", UiIcon.SPARKLES) {
+                closeCommandPalette(); toggleReducedMotion()
+            },
+        )
+        for (a in actions) {
+            if (q.isEmpty() || a.title.lowercase().contains(q) || a.subtitle.lowercase().contains(q) || a.badge.lowercase().contains(q)) {
+                items.add(a)
+            }
+        }
+
+        // Profiles
+        for (profile in runtime.availableProfiles()) {
+            val active = profile == runtime.activeProfileName
+            if (q.isEmpty() || profile.lowercase().contains(q) || "profile".contains(q)) {
+                items.add(
+                    CommandPaletteEntry(
+                        id = "prof:$profile",
+                        title = "Switch Profile: $profile",
+                        subtitle = "${runtime.profileEnabledCount(profile)} enabled features${if (active) " · Active" else ""}",
+                        badge = "Profile",
+                        icon = UiIcon.USER,
+                    ) {
+                        closeCommandPalette()
+                        runtime.switchProfile(profile)
+                        showToast("Switched to profile $profile")
+                    }
+                )
+            }
+        }
+
+        // Features (inspect or toggle)
+        for (cat in FeatureCategory.entries) {
+            for (row in rowsForCategory(cat)) {
+                val modId = row.installedModuleId ?: continue
+                val matchFeature = q.isEmpty() ||
+                    row.displayName.lowercase().contains(q) ||
+                    row.description.lowercase().contains(q) ||
+                    (row.keybindLabel?.lowercase()?.contains(q) == true) ||
+                    row.featureId.lowercase().contains(q)
+                if (matchFeature) {
+                    items.add(
+                        CommandPaletteEntry(
+                            id = "feat:$modId:${row.featureId}",
+                            title = row.displayName,
+                            subtitle = "${cat.displayName} · ${if (row.enabled) "ON" else "OFF"}${row.keybindLabel?.let { " · $it" } ?: ""}",
+                            badge = if (row.enabled) "ON" else "Feature",
+                            icon = UiIcon.SETTINGS,
+                            accentArgb = if (row.enabled) 0xFF3FB950.toInt() else null,
+                        ) {
+                            closeCommandPalette()
+                            openFeatureInspector(modId, row.featureId)
+                        }
+                    )
+                }
+                if (q.length >= 2) {
+                    val schema = runtime.getFeatureSchema(modId, row.featureId)
+                    for (field in schema.fields) {
+                        if (field.label.lowercase().contains(q) || field.key.lowercase().contains(q)) {
+                            items.add(
+                                CommandPaletteEntry(
+                                    id = "field:$modId:${row.featureId}:${field.key}",
+                                    title = "${row.displayName} / ${field.label}",
+                                    subtitle = field.description.ifBlank { "Open setting in ${row.displayName}" },
+                                    badge = "Setting",
+                                    icon = UiIcon.FILTER,
+                                ) {
+                                    closeCommandPalette()
+                                    openFeatureInspector(modId, row.featureId)
+                                    inspectorSearchQuery = field.label
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return items.take(24)
     }
 
     private fun rowsForModule(moduleId: String): List<CatalogFeatureRow> {
@@ -674,6 +1115,11 @@ class ClickGuiController(
     fun liveKeybindLabel(moduleId: String?, featureId: String, defaultBind: String? = null): String? {
         if (moduleId != null) {
             val cfg = runtime.getFeatureConfig(moduleId, featureId)
+            val customToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999)
+            if (customToggle != null && customToggle != -9999) {
+                val formatted = UiTextUtils.formatKeyCode(customToggle)
+                return if (formatted == "None") null else formatted
+            }
             val schema = runtime.getFeatureSchema(moduleId, featureId)
             val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
             if (kbField != null) {
@@ -681,24 +1127,21 @@ class ClickGuiController(
                 val formatted = UiTextUtils.formatKeyCode(code)
                 return if (formatted == "None") null else formatted
             }
-            val customToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999)
-            if (customToggle != null && customToggle != -9999) {
-                val formatted = UiTextUtils.formatKeyCode(customToggle)
-                return if (formatted == "None") null else formatted
-            }
         }
         return defaultBind?.takeIf { it.isNotBlank() }
     }
 
-    fun primaryKeybindConfigKey(moduleId: String, featureId: String): String {
-        val schema = runtime.getFeatureSchema(moduleId, featureId)
-        val kbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
-        return kbField?.key ?: FEATURE_TOGGLE_KEYBIND_CONFIG_KEY
-    }
+    fun primaryKeybindConfigKey(moduleId: String, featureId: String): String =
+        FEATURE_TOGGLE_KEYBIND_CONFIG_KEY
 
     fun beginFeatureToggleKeybindCapture(moduleId: String, featureId: String) {
         activeTextEdit = null
-        capturingKeybind = Triple(moduleId, featureId, primaryKeybindConfigKey(moduleId, featureId))
+        capturingKeybind = Triple(moduleId, featureId, FEATURE_TOGGLE_KEYBIND_CONFIG_KEY)
+    }
+
+    fun beginKeybindCaptureByKey(moduleId: String, featureId: String, fieldKey: String) {
+        activeTextEdit = null
+        capturingKeybind = Triple(moduleId, featureId, fieldKey)
     }
 
     private fun buildSearchSnippet(displayName: String, description: String, featureId: String, query: String): String? {
@@ -740,13 +1183,45 @@ class ClickGuiController(
         return null
     }
 
+    private fun matchingKeybindLabel(moduleId: String?, featureId: String, keybindLabel: String?, query: String): String? {
+        if (query.isEmpty()) return null
+        val q = query.trim().lowercase()
+        val stripped = q.removePrefix("key ").removePrefix("key:").trim()
+        fun matchesKeyName(label: String): Boolean {
+            val l = label.lowercase()
+            return l.contains(q) || ("key $l").contains(q) || (stripped.isNotEmpty() && l == stripped)
+        }
+        if (!keybindLabel.isNullOrBlank() && matchesKeyName(keybindLabel)) {
+            return "Key: $keybindLabel"
+        }
+        if (moduleId != null) {
+            val cfg = runtime.getFeatureConfig(moduleId, featureId)
+            val schema = runtime.getFeatureSchema(moduleId, featureId)
+            for (kf in schema.fields.filterIsInstance<KeybindField>()) {
+                val code = cfg?.getKeybind(kf.key, kf.defaultValue) ?: kf.defaultValue
+                val formatted = UiTextUtils.formatKeyCode(code)
+                if (formatted != "None" && matchesKeyName(formatted)) {
+                    return "Key: $formatted"
+                }
+            }
+        }
+        return null
+    }
+
     private fun matchingFieldLabels(moduleId: String, featureId: String): List<String> {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) return emptyList()
         val schema = runtime.getFeatureSchema(moduleId, featureId)
+        val cfg = runtime.getFeatureConfig(moduleId, featureId)
         val out = mutableListOf<String>()
         for (field in schema.fields) {
-            if (field.label.lowercase().contains(q) ||
+            val kbMatch = field is KeybindField && run {
+                val code = cfg?.getKeybind(field.key, field.defaultValue) ?: field.defaultValue
+                val formatted = UiTextUtils.formatKeyCode(code)
+                formatted != "None" && (formatted.lowercase().contains(q) || "key ${formatted.lowercase()}".contains(q))
+            }
+            if (kbMatch ||
+                field.label.lowercase().contains(q) ||
                 field.key.lowercase().contains(q) ||
                 field.description.lowercase().contains(q)
             ) {
@@ -759,6 +1234,7 @@ class ClickGuiController(
     fun rowsForCategory(category: FeatureCategory): List<CatalogFeatureRow> {
         val rows = linkedMapOf<String, CatalogFeatureRow>()
         val query = searchQuery.trim().lowercase()
+        val favs = runtime.favoriteFeatures()
 
         // 1. Canonical slots that are EITHER installed OR actually available in the registry
         for (slot in CanonicalSlots.byCategory(category)) {
@@ -773,16 +1249,20 @@ class ClickGuiController(
                 false
             }
             val keybind = liveKeybindLabel(activeModId, slot.id, modRecord?.featuresById?.get(slot.id)?.descriptor?.defaultKeybind)
-            val featureDesc = modRecord?.featuresById?.get(slot.id)?.descriptor?.description.orEmpty().ifBlank { slot.description }
+            val rawName = slot.displayName
+            val rawDesc = modRecord?.featuresById?.get(slot.id)?.descriptor?.description.orEmpty().ifBlank { slot.description }
+            val displayName = cleanDisplayName(rawName)
+            val featureDesc = cleanDescription(rawName, rawDesc)
             val hasSettings = activeModId != null && (
                 runtime.getFeatureSchema(activeModId, slot.id).fields.isNotEmpty() ||
                     availableProviderCount(slot.id) > 1 ||
                     slot.sharedHudAnchors.isNotEmpty()
                 )
             val matchedLabels = if (activeModId != null && query.isNotEmpty()) matchingFieldLabels(activeModId, slot.id) else emptyList()
+            val kbBadge = matchingKeybindLabel(activeModId, slot.id, keybind, query)
             val row = CatalogFeatureRow(
                 featureId = slot.id,
-                displayName = slot.displayName,
+                displayName = displayName,
                 canonical = true,
                 installedModuleId = activeModId,
                 providerLabel = modRecord?.manifest?.name?.substringBefore(' ') ?: "+ Get",
@@ -795,9 +1275,11 @@ class ClickGuiController(
                 matchedByNestedField = matchedLabels.isNotEmpty(),
                 matchedFieldLabels = matchedLabels,
                 category = category,
-                searchMatchSnippet = buildSearchSnippet(slot.displayName, featureDesc, slot.id, query),
+                searchMatchSnippet = buildSearchSnippet(displayName, featureDesc, slot.id, query),
+                favorite = activeModId != null && "$activeModId:${slot.id}" in favs,
+                matchedKeybindBadge = kbBadge,
             )
-            if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
+            if (matchesSearch(row, query) || matchedLabels.isNotEmpty() || kbBadge != null) {
                 rows[slot.id] = row
             }
         }
@@ -810,25 +1292,31 @@ class ClickGuiController(
                 val enabled = runtime.featureState(mod.manifest.id, feature.descriptor.id) == LifecycleState.ENABLED
                 val hasSettings = runtime.getFeatureSchema(mod.manifest.id, feature.descriptor.id).fields.isNotEmpty() ||
                     feature.descriptor.hudAnchors.isNotEmpty()
+                val keybind = liveKeybindLabel(mod.manifest.id, feature.descriptor.id, feature.descriptor.defaultKeybind)
+                val displayName = cleanDisplayName(feature.descriptor.name)
+                val desc = cleanDescription(feature.descriptor.name, feature.descriptor.description)
                 val matchedLabels = if (query.isNotEmpty()) matchingFieldLabels(mod.manifest.id, feature.descriptor.id) else emptyList()
+                val kbBadge = matchingKeybindLabel(mod.manifest.id, feature.descriptor.id, keybind, query)
                 val row = CatalogFeatureRow(
                     featureId = feature.descriptor.id,
-                    displayName = feature.descriptor.name,
+                    displayName = displayName,
                     canonical = false,
                     installedModuleId = mod.manifest.id,
                     providerLabel = mod.manifest.name.substringBefore(' '),
                     enabled = enabled,
-                    keybindLabel = liveKeybindLabel(mod.manifest.id, feature.descriptor.id, feature.descriptor.defaultKeybind),
+                    keybindLabel = keybind,
                     commitSha = mod.commitSha,
                     hasHudAnchor = feature.descriptor.hudAnchors.isNotEmpty(),
-                    description = feature.descriptor.description,
+                    description = desc,
                     hasSettings = hasSettings,
                     matchedByNestedField = matchedLabels.isNotEmpty(),
                     matchedFieldLabels = matchedLabels,
                     category = category,
-                    searchMatchSnippet = buildSearchSnippet(feature.descriptor.name, feature.descriptor.description, feature.descriptor.id, query),
+                    searchMatchSnippet = buildSearchSnippet(displayName, desc, feature.descriptor.id, query),
+                    favorite = "${mod.manifest.id}:${feature.descriptor.id}" in favs,
+                    matchedKeybindBadge = kbBadge,
                 )
-                if (matchesSearch(row, query) || matchedLabels.isNotEmpty()) {
+                if (matchesSearch(row, query) || matchedLabels.isNotEmpty() || kbBadge != null) {
                     rows["${mod.manifest.id}:${feature.descriptor.id}"] = row
                 }
             }
@@ -958,6 +1446,7 @@ class ClickGuiController(
     }
 
     fun closeColorPicker() {
+        colorPickerPopover?.let { recordRecentColor(it.currentArgb()) }
         colorPickerPopover = null
         if (activeDrag is ActiveDragTarget.ColorPickerDrag) {
             activeDrag = null
@@ -1075,7 +1564,12 @@ class ClickGuiController(
                 cancelTextEdit()
             }
         }
-        return runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
+        pushConfigUndoSnapshot(moduleId, featureId, "field reset")
+        val ok = runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
+        if (ok) {
+            showToast("Reset setting to default", undoLabel = "Undo") { undoLastConfigChange() }
+        }
+        return ok
     }
 
     fun resetAllFeatureFields(moduleId: String, featureId: String): Int {
@@ -1084,7 +1578,13 @@ class ClickGuiController(
                 cancelTextEdit()
             }
         }
-        return runtime.resetFeatureConfig(moduleId, featureId)
+        pushConfigUndoSnapshot(moduleId, featureId, "feature reset")
+        clearPendingResetFeature()
+        val count = runtime.resetFeatureConfig(moduleId, featureId)
+        if (count > 0) {
+            showToast("Reset $count settings to default", undoLabel = "Undo") { undoLastConfigChange() }
+        }
+        return count
     }
 
     fun openProviderSwap(canonicalSlotId: String, anchorX: Int, anchorY: Int) {
@@ -1389,19 +1889,75 @@ class ClickGuiController(
             str.filter { !it.isISOControl() }
         }
         if (filtered.isEmpty()) return false
+        if (edit.selectAll) {
+            edit.buffer = ""
+            edit.caretIndex = 0
+            edit.selectAll = false
+        }
         val remaining = (edit.maxLength - edit.buffer.length).coerceAtLeast(0)
         if (remaining <= 0) return true
-        edit.buffer += filtered.take(remaining)
-        if (edit.isNewProfileDraft) newProfileError = null
+        val insert = filtered.take(remaining)
+        val pos = edit.caretIndex.coerceIn(0, edit.buffer.length)
+        edit.buffer = edit.buffer.substring(0, pos) + insert + edit.buffer.substring(pos)
+        edit.caretIndex = pos + insert.length
+        if (edit.isNewProfileDraft || edit.isProfileRenameDraft || edit.isProfileImportDraft) newProfileError = null
         return true
     }
 
     fun backspaceTextEdit(): Boolean {
         val edit = activeTextEdit ?: return false
-        if (edit.buffer.isNotEmpty()) {
-            edit.buffer = edit.buffer.dropLast(1)
+        if (edit.selectAll) {
+            return clearTextEditBuffer()
         }
-        if (edit.isNewProfileDraft) newProfileError = null
+        val pos = edit.caretIndex.coerceIn(0, edit.buffer.length)
+        if (pos > 0) {
+            edit.buffer = edit.buffer.substring(0, pos - 1) + edit.buffer.substring(pos)
+            edit.caretIndex = pos - 1
+        }
+        if (edit.isNewProfileDraft || edit.isProfileRenameDraft || edit.isProfileImportDraft) newProfileError = null
+        return true
+    }
+
+    fun deleteForwardTextEdit(): Boolean {
+        val edit = activeTextEdit ?: return false
+        if (edit.selectAll) {
+            return clearTextEditBuffer()
+        }
+        val pos = edit.caretIndex.coerceIn(0, edit.buffer.length)
+        if (pos < edit.buffer.length) {
+            edit.buffer = edit.buffer.substring(0, pos) + edit.buffer.substring(pos + 1)
+        }
+        if (edit.isNewProfileDraft || edit.isProfileRenameDraft || edit.isProfileImportDraft) newProfileError = null
+        return true
+    }
+
+    fun clearTextEditBuffer(): Boolean {
+        val edit = activeTextEdit ?: return false
+        edit.buffer = ""
+        edit.caretIndex = 0
+        edit.selectAll = false
+        if (edit.isNewProfileDraft || edit.isProfileRenameDraft || edit.isProfileImportDraft) newProfileError = null
+        return true
+    }
+
+    fun moveTextEditCaret(delta: Int): Boolean {
+        val edit = activeTextEdit ?: return false
+        edit.selectAll = false
+        edit.caretIndex = (edit.caretIndex + delta).coerceIn(0, edit.buffer.length)
+        return true
+    }
+
+    fun moveTextEditCaretToEdge(end: Boolean): Boolean {
+        val edit = activeTextEdit ?: return false
+        edit.selectAll = false
+        edit.caretIndex = if (end) edit.buffer.length else 0
+        return true
+    }
+
+    fun selectAllTextEdit(): Boolean {
+        val edit = activeTextEdit ?: return false
+        edit.selectAll = edit.buffer.isNotEmpty()
+        edit.caretIndex = edit.buffer.length
         return true
     }
 
@@ -1419,6 +1975,35 @@ class ClickGuiController(
         )
     }
 
+    fun beginRenameProfileEdit(profileName: String) {
+        capturingKeybind = null
+        clearPendingDeleteProfile()
+        newProfileError = null
+        activeTextEdit = ActiveTextEdit(
+            moduleId = "_strata",
+            featureId = "_profile",
+            fieldKey = "_rename_profile",
+            maxLength = 24,
+            buffer = profileName,
+            isProfileRenameDraft = true,
+            renameTargetProfile = profileName,
+        )
+    }
+
+    fun beginImportProfileEdit() {
+        capturingKeybind = null
+        clearPendingDeleteProfile()
+        newProfileError = null
+        activeTextEdit = ActiveTextEdit(
+            moduleId = "_strata",
+            featureId = "_profile",
+            fieldKey = "_import_profile",
+            maxLength = 65536,
+            buffer = "",
+            isProfileImportDraft = true,
+        )
+    }
+
     fun commitTextEdit(): Boolean {
         val edit = activeTextEdit ?: return false
         if (edit.isNewProfileDraft) {
@@ -1432,8 +2017,39 @@ class ClickGuiController(
                 newProfileError = null
                 profilePopoverOpen = false
                 activeTextEdit = null
+                showToast("Created profile $name", 0xFF3FB950.toInt())
             } else {
                 newProfileError = "Name exists or is reserved"
+            }
+            return true
+        }
+        if (edit.isProfileRenameDraft) {
+            val oldName = edit.renameTargetProfile ?: return true
+            val newName = edit.buffer.trim()
+            if (newName.isEmpty()) {
+                newProfileError = "Enter a new name"
+                return true
+            }
+            if (runtime.renameProfile(oldName, newName)) {
+                newProfileError = null
+                activeTextEdit = null
+                showToast("Renamed $oldName to $newName", 0xFF3FB950.toInt())
+            } else {
+                newProfileError = "Name exists or is reserved"
+            }
+            return true
+        }
+        if (edit.isProfileImportDraft) {
+            val code = edit.buffer.trim()
+            val targetName = "Imported ${(runtime.availableProfiles().size + 1)}"
+            val res = runtime.importProfileShareCode(code, targetName)
+            if (res.isSuccess) {
+                newProfileError = null
+                activeTextEdit = null
+                profilePopoverOpen = false
+                showToast("Imported profile ${res.getOrNull()}", 0xFF3FB950.toInt())
+            } else {
+                newProfileError = res.exceptionOrNull()?.message ?: "Invalid share code"
             }
             return true
         }

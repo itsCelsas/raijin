@@ -509,9 +509,12 @@ class ResponsiveUiAndInteractivityTest {
 
         val shellRect = renderer.computeShellRect(960, 540)
         val railCenterX = shellRect.x + 80.0
-        val bottomToolsH = 4 * 26 + 22
-        val toolsTopY = shellRect.bottom - bottomToolsH - 10
-        val themeBtnY = (toolsTopY + 14 + 26 * 2 + 12).toDouble()
+        // 5-item WORKSPACE footer: Modules (0), Keybinds (1), HUD Editor (2), Theme & Scale (3), Dev & Profiler (4)
+        val wsHeaderH = 16
+        val rowStride = 25
+        val wsFooterH = wsHeaderH + 5 * rowStride + 6
+        val wsTopY = shellRect.bottom - wsFooterH - 4
+        val themeBtnY = (wsTopY + wsHeaderH + rowStride * 3 + 11).toDouble()
         assertFalse(gui.themeViewOpen)
         assertTrue(renderer.handleMouseClicked(railCenterX, themeBtnY, button = 0))
         assertTrue(gui.themeViewOpen, "Left-clicking Theme & Scale in sidebar rail opens Theme Studio")
@@ -566,9 +569,9 @@ class ResponsiveUiAndInteractivityTest {
         gui.openFeatureInspector("rich-config-mod", "dungeon.map")
         renderer.render(canvas, 960, 540, 0, 0)
         val shell = renderer.computeShellRect(960, 540)
-        // Find the Provider Switcher click region in the inspector header (y == shell.y + 15, h == 20)
+        // Find the Provider Switcher click region in the inspector header responsive action bar (h == 20, w >= 66)
         val provRegion = renderer.clickRegions.firstOrNull { r ->
-            r.rect.y == shell.y + 15 && r.rect.h == 20 && r.rect.w >= 66
+            r.rect.x >= shell.x + 160 && r.rect.y in (shell.y + 12)..(shell.y + 60) && r.rect.h == 20 && r.rect.w >= 66
         }
         assertNotNull(provRegion, "Inspector header should render Provider Switcher when >1 provider exists")
         assertTrue(renderer.handleMouseClicked(provRegion!!.rect.centerX.toDouble(), provRegion.rect.centerY.toDouble(), button = 0))

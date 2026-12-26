@@ -40,10 +40,32 @@ class DevOverlayController(
     var diagnosticsTabStdout: Boolean = false
     var consoleTab: DevConsoleTab = DevConsoleTab.PROFILER
     var selectedModuleId: String? = null
+    var profilerAllActiveMode: Boolean = true
     var consoleScrollOffset: Int = 0
     var consoleMaxScroll: Int = 0
     var lastConsoleStatus: String? = null
     var idleProfilerExpanded: Boolean = false
+
+    fun selectAllActiveProfiler() {
+        profilerAllActiveMode = true
+        selectedModuleId = null
+        consoleScrollOffset = 0
+    }
+
+    fun activeCountForModule(moduleId: String): Int =
+        runtime.featureHealthForModule(moduleId).count {
+            it.state == dev.skyblock.platform.sdk.LifecycleState.ENABLED ||
+                it.state == dev.skyblock.platform.sdk.LifecycleState.CRASHED_PAUSED
+        }
+
+    fun allModuleFeatureHealth(): List<FeatureHealthSnapshot> =
+        runtime.loadedModules().flatMap { runtime.featureHealthForModule(it.manifest.id) }
+
+    fun recentHostFrameTimesMs(): FloatArray = runtime.boundary.recentHostFrameTimesMs()
+
+    fun toggleProfilerFeature(moduleId: String, featureId: String) {
+        runtime.toggleFeature(moduleId, featureId)
+    }
 
     fun featureDisplayName(moduleId: String, featureId: String): String {
         val canonicalName = dev.skyblock.platform.sdk.CanonicalSlots.find(featureId)?.displayName
@@ -60,6 +82,7 @@ class DevOverlayController(
     }
 
     fun selectModule(moduleId: String) {
+        profilerAllActiveMode = false
         selectedModuleId = moduleId
         consoleScrollOffset = 0
     }
