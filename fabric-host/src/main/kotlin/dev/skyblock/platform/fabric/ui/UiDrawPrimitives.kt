@@ -863,7 +863,7 @@ object UiDrawPrimitives {
             contentW = max(contentW, canvas.measureText(line, bodyScale))
         }
         if (!hint.isNullOrEmpty()) {
-            contentW = max(contentW, canvas.measureText(hint, bodyScale).coerceAtMost(maxContentW))
+            contentW = max(contentW, measureTooltipHintWidth(canvas, hint, bodyScale).coerceAtMost(maxContentW))
         }
 
         val lineHTitle = canvas.lineHeight(titleScale) + 3
@@ -931,7 +931,75 @@ object UiDrawPrimitives {
             cy += 4
             drawHorizontalDivider(canvas, tx + padX, cy - 1, boxW - padX * 2, 0xFF2B3448.toInt())
             cy += 3
-            drawTextTruncated(canvas, hint, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFF8C98B0.toInt(), bodyScale)
+            drawTooltipHint(canvas, hint, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFF8C98B0.toInt(), accentArgb, bodyScale)
+        }
+    }
+
+    private data class HintToken(val mouseCode: Int?, val text: String)
+
+    private fun tokenizeTooltipHint(hint: String): List<HintToken> {
+        val parts = hint.split(" · ")
+        val out = ArrayList<HintToken>(parts.size * 2)
+        for ((idx, rawPart) in parts.withIndex()) {
+            if (idx > 0) out.add(HintToken(null, " · "))
+            val part = rawPart.trim()
+            val mouseCode = when {
+                part.startsWith("L-Click", ignoreCase = true) -> -101
+                part.startsWith("R-Click", ignoreCase = true) -> -103
+                part.startsWith("M-Click", ignoreCase = true) -> -102
+                else -> null
+            }
+            out.add(HintToken(mouseCode, part))
+        }
+        return out
+    }
+
+    private fun measureTooltipHintWidth(canvas: UiCanvas, hint: String, scale: Float): Int {
+        val tokens = tokenizeTooltipHint(hint)
+        if (tokens.none { it.mouseCode != null }) return canvas.measureText(hint, scale)
+        var total = 0
+        for (tok in tokens) {
+            if (tok.mouseCode != null) total += 10
+            total += canvas.measureText(tok.text, scale)
+        }
+        return total
+    }
+
+    private fun drawTooltipHint(
+        canvas: UiCanvas,
+        hint: String,
+        x: Float,
+        y: Float,
+        maxWidth: Int,
+        textArgb: Int,
+        accentArgb: Int,
+        scale: Float,
+    ) {
+        val tokens = tokenizeTooltipHint(hint)
+        if (tokens.none { it.mouseCode != null }) {
+            drawTextTruncated(canvas, hint, x, y, maxWidth, textArgb, scale)
+            return
+        }
+        val glyphW = 6.5f
+        val glyphH = 9f
+        val glyphGap = 3.5f
+        val lineH = canvas.lineHeight(scale)
+        var cx = x
+        val maxX = x + maxWidth
+        for (tok in tokens) {
+            if (tok.mouseCode != null) {
+                if (cx + glyphW + glyphGap > maxX) break
+                val gy = y + (lineH - glyphH) / 2f
+                drawMiniMouseGlyph(canvas, cx, gy, glyphW, glyphH, textArgb, accentArgb, tok.mouseCode)
+                cx += glyphW + glyphGap
+            }
+            val remaining = (maxX - cx).toInt()
+            if (remaining <= 0) break
+            val clipped = UiTextUtils.truncate(tok.text, remaining) { canvas.measureText(it, scale) }
+            if (clipped.isNotEmpty()) {
+                canvas.drawText(clipped, cx, y, textArgb, scale)
+                cx += canvas.measureText(clipped, scale)
+            }
         }
     }
 

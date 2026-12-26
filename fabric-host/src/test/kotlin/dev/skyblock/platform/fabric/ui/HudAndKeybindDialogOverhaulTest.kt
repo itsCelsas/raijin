@@ -328,4 +328,55 @@ class HudAndKeybindDialogOverhaulTest {
 
         runtime.shutdown()
     }
+
+    @Test
+    fun `tooltip hints with L-Click and R-Click draw mini mouse glyphs alongside labels`() {
+        var accentFillCount = 0
+        val accent = 0xFF5B9CF6.toInt()
+        val spyCanvas = object : UiCanvas {
+            override val pixelDensity: Int = 2
+            override fun withPhysicalPixels(block: () -> Unit) = block()
+            override fun fillPhysicalRect(x: Int, y: Int, w: Int, h: Int, argb: Int) {
+                if (argb == accent) accentFillCount++
+            }
+            override fun fillRect(x: Int, y: Int, w: Int, h: Int, argb: Int) {
+                if (argb == accent) accentFillCount++
+            }
+            override fun fillRoundedSurface(
+                x: Float,
+                y: Float,
+                w: Float,
+                h: Float,
+                radius: Float,
+                argb: Int,
+                roundTop: Boolean,
+                roundBottom: Boolean,
+                roundLeft: Boolean,
+                roundRight: Boolean,
+            ): Boolean {
+                if (argb == accent) accentFillCount++
+                return true
+            }
+            override fun drawText(text: String, x: Float, y: Float, argb: Int, scale: Float, shadow: Boolean) {}
+            override fun measureText(text: String, scale: Float): Int = (text.length * 6 * scale).roundToInt()
+            override fun lineHeight(scale: Float): Int = (9 * scale).roundToInt().coerceAtLeast(6)
+            override fun pushScissor(x: Int, y: Int, w: Int, h: Int) {}
+            override fun popScissor() {}
+        }
+
+        // Accent bar alone draws 1 accent shape; L-Click + R-Click mouse glyphs add 2 highlighted button quads
+        UiDrawPrimitives.drawTooltip(
+            canvas = spyCanvas,
+            title = "Party Finder",
+            subtitle = "NoammAddons · Enabled",
+            bodyLines = listOf("Party Finder tooltip breakdown."),
+            hint = "L-Click toggle · R-Click settings",
+            mouseX = 200,
+            mouseY = 200,
+            viewportWidth = 960,
+            viewportHeight = 540,
+            accentArgb = accent,
+        )
+        assertTrue(accentFillCount >= 3, "Expected accent bar plus both L-Click and R-Click mini mouse button highlights, saw $accentFillCount")
+    }
 }
