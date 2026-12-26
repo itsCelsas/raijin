@@ -11,16 +11,40 @@ import net.minecraft.resources.Identifier
 import kotlin.math.roundToInt
 
 /**
+ * Optical weight & family choices backed by bundled Inter (400/500/600/700) and Geist Mono (tabular numerals).
+ */
+enum class UiFontFamily(val id: String, val slot: Int) {
+    REGULAR("reg", 0),
+    MEDIUM("med", 1),
+    SEMIBOLD("semi", 2),
+    BOLD("bold", 3),
+    MONO("mono", 4),
+}
+
+/**
  * Minecraft 26.3 [UiCanvas] implementation backed by [GuiGraphicsExtractor],
- * bundled FreeType Roboto UI fonts (6x oversampled vector glyphs),
- * real Vulkan/OpenGL backdrop blur (`blurBeforeThisStratum`), and
- * [UiSurfaceTextureAtlas] analytical SDF anti-aliased 9-slice surfaces & Gaussian shadows.
+ * bundled 1x/2x/3x/4x native-DPI Inter & Geist Mono FreeType fonts,
+ * real Vulkan/OpenGL backdrop blur (`blurBeforeThisStratum`),
+ * super-sampled SVG vector icons, and [UiSurfaceTextureAtlas] analytical SDF surfaces.
+ *
+ * Supports frame-local [rebind] so callers avoid per-frame allocations and render-thread
+ * caches run completely lock-free.
  */
 class GuiGraphicsUiCanvas(
-    private val graphics: GuiGraphicsExtractor,
-    private val font: Font,
-    override val pixelDensity: Int = resolveGuiScale(),
+    private var graphics: GuiGraphicsExtractor,
+    private var font: Font,
+    override var pixelDensity: Int = resolveGuiScale(),
 ) : UiCanvas {
+
+    private var backdropBlurred = false
+
+    fun rebind(newGraphics: GuiGraphicsExtractor, newFont: Font, newDensity: Int = resolveGuiScale()): GuiGraphicsUiCanvas {
+        graphics = newGraphics
+        font = newFont
+        pixelDensity = newDensity.coerceIn(1, 4)
+        backdropBlurred = false
+        return this
+    }
 
     override fun withPhysicalPixels(block: () -> Unit) {
         if (pixelDensity <= 1) {
@@ -122,12 +146,30 @@ class GuiGraphicsUiCanvas(
     override fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean =
         UiSurfaceTextureAtlas.drawChevron(graphics, cx, cy, expanded, argb)
 
+    override fun drawIcon(icon: UiIcon, x: Float, y: Float, size: Float, argb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawIcon(graphics, icon, x, y, size, argb)
+
+    override fun drawVerticalCapsule(x: Float, y: Float, w: Float, h: Float, argb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawVerticalCapsule(graphics, x, y, w, h, argb)
+
+    override fun drawSliderThumb(x: Float, y: Float, w: Float, h: Float, argb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawSliderThumb(graphics, x, y, w, h, argb)
+
+    override fun drawAmbientGlow(cx: Float, cy: Float, radiusX: Float, radiusY: Float, argb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawAmbientGlow(graphics, cx, cy, radiusX, radiusY, argb)
+
+    override fun drawHorizontalAlphaRamp(x: Int, y: Int, w: Int, h: Int, opaqueRgb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawHorizontalAlphaRamp(graphics, x, y, w, h, opaqueRgb)
+
     override fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean {
         val s = size.roundToInt().coerceAtLeast(8)
         val physPx = s * pixelDensity.coerceIn(1, 4)
-        val use32 = physPx <= 36
-        val tex = if (use32) STRATA_MARK_32_TEXTURE else STRATA_MARK_TEXTURE
-        val texSize = if (use32) 32 else 48
+        val (tex, texSize) = when {
+            physPx <= 36 -> STRATA_MARK_32_TEXTURE to 32
+            physPx <= 64 -> STRATA_MARK_48_TEXTURE to 48
+            physPx <= 112 -> STRATA_MARK_96_TEXTURE to 96
+            else -> STRATA_MARK_128_TEXTURE to 128
+        }
         graphics.blit(
             RenderPipelines.GUI_TEXTURED,
             tex,
@@ -155,8 +197,6 @@ class GuiGraphicsUiCanvas(
     override fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean =
         UiSurfaceTextureAtlas.drawAlphaChecker(graphics, x, y, w, h)
 
-    private var backdropBlurred = false
-
     override fun blurBackdrop() {
         if (backdropBlurred) return
         backdropBlurred = true
@@ -168,25 +208,24 @@ class GuiGraphicsUiCanvas(
     }
 
     private fun fontTierIndex(scale: Float): Int = when {
-        scale <= 0.77f -> 0 // xs (7.5pt @ 2x = 15px, 7pt @ 3x = 21px)
-        scale <= 0.86f -> 1 // sm (8.5pt @ 2x = 17px, 8pt @ 3x = 24px)
-        scale <= 0.98f -> 2 // md (9.5pt @ 2x = 19px, 9pt @ 3x = 27px)
-        else -> 3           // lg (11.0pt @ 2x = 22px, 10.5pt @ 3x = 31.5px)
+        scale <= 0.78f -> 0 // xs (8.0pt)
+        scale <= 0.88f -> 1 // sm (9.0pt)
+        scale <= 0.99f -> 2 // md (10.0pt)
+        scale <= 1.18f -> 3 // lg (11.5pt)
+        else -> 4           // xl (14.0pt)
     }
 
-    private fun styleKey(tier: Int, bold: Boolean): Int {
-        val densityBucket = if (pixelDensity >= 3) 1 else 0
-        return (densityBucket shl 3) or ((if (bold) 1 else 0) shl 2) or tier
+    private fun styleKey(tier: Int, family: UiFontFamily): Int {
+        val densityIdx = (pixelDensity.coerceIn(1, 4) - 1) // 0..3 for 1x..4x
+        return (densityIdx * 25) + (family.slot * 5) + tier
     }
 
-    private fun styledComponent(text: String, scale: Float, bold: Boolean): Component {
-        val key = styleKey(fontTierIndex(scale), bold)
-        val cache = COMPONENT_CACHES[key]
-        val style = FONT_STYLES[key]
-        return synchronized(cache) {
-            cache.getOrPut(text) {
-                Component.literal(text).withStyle(style)
-            }
+    private fun styledComponent(text: String, scale: Float, family: UiFontFamily): Component {
+        val key = styleKey(fontTierIndex(scale), family)
+        val caches = THREAD_LOCAL_CACHES.get()
+        val cache = caches.components[key]
+        return cache.getOrPut(text) {
+            Component.literal(text).withStyle(FONT_STYLES[key])
         }
     }
 
@@ -196,14 +235,9 @@ class GuiGraphicsUiCanvas(
     }
 
     override fun drawText(text: String, x: Float, y: Float, argb: Int, scale: Float, shadow: Boolean) {
-        drawStyledText(text, x, y, argb, scale, shadow, bold = false)
+        drawFontText(text, x, y, argb, scale, shadow, UiFontFamily.REGULAR)
     }
 
-    /**
-     * Renders every glyph at an exact 1:1 FreeType physical-pixel ratio using discrete native-DPI font
-     * tiers and ZERO matrix scaling (`pose.scale` is never applied to text), eliminating nearest-neighbor
-     * decimation and uneven stroke widths across all UI scales.
-     */
     override fun drawStyledText(
         text: String,
         x: Float,
@@ -213,8 +247,33 @@ class GuiGraphicsUiCanvas(
         shadow: Boolean,
         bold: Boolean,
     ) {
+        drawFontText(
+            text = text,
+            x = x,
+            y = y,
+            argb = argb,
+            scale = scale,
+            shadow = shadow,
+            family = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR,
+        )
+    }
+
+    /**
+     * Renders every glyph at an exact 1:1 FreeType physical-pixel ratio by matching the active
+     * effective pixel density (`1x`, `2x`, `3x`, or `4x`) directly to the corresponding FreeType
+     * oversample tier without applying text-level matrix distortion.
+     */
+    override fun drawFontText(
+        text: String,
+        x: Float,
+        y: Float,
+        argb: Int,
+        scale: Float,
+        shadow: Boolean,
+        family: UiFontFamily,
+    ) {
         if (text.isEmpty()) return
-        val comp = styledComponent(text, scale, bold)
+        val comp = styledComponent(text, scale, family)
         val sx = snapCoord(x)
         val sy = snapCoord(y)
         val ix = sx.roundToInt()
@@ -230,22 +289,27 @@ class GuiGraphicsUiCanvas(
     }
 
     override fun measureText(text: String, scale: Float): Int =
-        measureStyledText(text, scale, bold = false)
+        measureFontText(text, scale, UiFontFamily.REGULAR)
 
-    override fun measureStyledText(text: String, scale: Float, bold: Boolean): Int {
+    override fun measureStyledText(text: String, scale: Float, bold: Boolean): Int =
+        measureFontText(text, scale, if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
+
+    override fun measureFontText(text: String, scale: Float, family: UiFontFamily): Int {
         if (text.isEmpty()) return 0
-        val key = styleKey(fontTierIndex(scale), bold)
-        val cache = WIDTH_CACHES[key]
-        return synchronized(cache) {
-            cache.getOrPut(text) { font.width(styledComponent(text, scale, bold)) }
+        val key = styleKey(fontTierIndex(scale), family)
+        val caches = THREAD_LOCAL_CACHES.get()
+        val widthCache = caches.widths[key]
+        return widthCache.getOrPut(text) {
+            font.width(styledComponent(text, scale, family))
         }
     }
 
     override fun lineHeight(scale: Float): Int = when (fontTierIndex(scale)) {
-        0 -> 7
-        1 -> 8
-        2 -> 9
-        else -> 11
+        0 -> 8
+        1 -> 9
+        2 -> 10
+        3 -> 12
+        else -> 14
     }
 
     override fun pushScissor(x: Int, y: Int, w: Int, h: Int) {
@@ -258,50 +322,52 @@ class GuiGraphicsUiCanvas(
         graphics.disableScissor()
     }
 
+    private class RenderThreadTextCaches {
+        val components: Array<LinkedHashMap<String, Component>> = Array(TOTAL_STYLE_SLOTS) {
+            object : LinkedHashMap<String, Component>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
+            }
+        }
+        val widths: Array<LinkedHashMap<String, Int>> = Array(TOTAL_STYLE_SLOTS) {
+            object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
+            }
+        }
+    }
+
     companion object {
         private const val NS = "skyblock-platform"
-        private val STRATA_MARK_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark.png")
-        private val STRATA_MARK_32_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_32.png")
+        private const val TOTAL_STYLE_SLOTS = 4 * 5 * 5 // 4 densities x 5 families x 5 tiers = 100
         private const val MAX_TEXT_CACHE = 384
+
+        private val STRATA_MARK_32_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_32.png")
+        private val STRATA_MARK_48_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark.png")
+        private val STRATA_MARK_96_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_96.png")
+        private val STRATA_MARK_128_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_128.png")
+
+        private val TIER_NAMES = arrayOf("xs", "sm", "md", "lg", "xl")
 
         private fun fontStyle(name: String): Style = Style.EMPTY.withFont(
             FontDescription.Resource(Identifier.fromNamespaceAndPath(NS, name))
         )
 
-        // Indexed by (densityBucket << 3) | (bold << 2) | tier (16 exact native-DPI FreeType styles)
-        private val FONT_STYLES: Array<Style> = arrayOf(
-            // 2x regular (xs, sm, md, lg)
-            fontStyle("strata_ui_xs"),
-            fontStyle("strata_ui_sm"),
-            fontStyle("strata_ui_md"),
-            fontStyle("strata_ui_lg"),
-            // 2x bold (xs, sm, md, lg)
-            fontStyle("strata_ui_xs_bold"),
-            fontStyle("strata_ui_sm_bold"),
-            fontStyle("strata_ui_md_bold"),
-            fontStyle("strata_ui_lg_bold"),
-            // 3x regular (xs, sm, md, lg)
-            fontStyle("strata_ui_xs_3x"),
-            fontStyle("strata_ui_sm_3x"),
-            fontStyle("strata_ui_md_3x"),
-            fontStyle("strata_ui_lg_3x"),
-            // 3x bold (xs, sm, md, lg)
-            fontStyle("strata_ui_xs_3x_bold"),
-            fontStyle("strata_ui_sm_3x_bold"),
-            fontStyle("strata_ui_md_3x_bold"),
-            fontStyle("strata_ui_lg_3x_bold"),
-        )
-
-        private val COMPONENT_CACHES: Array<LinkedHashMap<String, Component>> = Array(16) {
-            object : LinkedHashMap<String, Component>(64, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
-            }
+        private val FONT_STYLES: Array<Style> = Array(TOTAL_STYLE_SLOTS) { slot ->
+            val density = (slot / 25) + 1
+            val rem = slot % 25
+            val famIdx = rem / 5
+            val tierIdx = rem % 5
+            val famId = UiFontFamily.entries[famIdx].id
+            fontStyle("strata_${famId}_${TIER_NAMES[tierIdx]}_${density}x")
         }
 
-        private val WIDTH_CACHES: Array<LinkedHashMap<String, Int>> = Array(16) {
-            object : LinkedHashMap<String, Int>(64, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
-            }
+        // Lock-free, thread-confined text caches for the render thread (zero monitor contention)
+        private val THREAD_LOCAL_CACHES: ThreadLocal<RenderThreadTextCaches> =
+            ThreadLocal.withInitial { RenderThreadTextCaches() }
+
+        fun clearTextCaches() {
+            val caches = THREAD_LOCAL_CACHES.get()
+            for (c in caches.components) c.clear()
+            for (w in caches.widths) w.clear()
         }
 
         fun resolveGuiScale(): Int = try {

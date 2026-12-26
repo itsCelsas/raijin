@@ -59,10 +59,13 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents
+import net.fabricmc.fabric.api.resource.v1.ResourceLoader
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.client.KeyMapping
 import net.minecraft.client.Minecraft
 import net.minecraft.core.BlockPos
+import net.minecraft.server.packs.PackType
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener
 import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
@@ -218,6 +221,12 @@ object SkyblockPlatformMod : ClientModInitializer {
             KeyMapping("key.skyblock_platform.hot_reload", InputConstants.UNKNOWN.value, keyCategory)
         )
 
+        // Sync persisted HUD font & reduced-motion preferences on startup
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useStrataHudFont =
+            (runtime.getUiPreference("hud.useStrataFont") != "false")
+        dev.skyblock.platform.fabric.ui.UiMotionEngine.reducedMotion =
+            (runtime.getUiPreference("ui.reducedMotion") == "true")
+
         // World change event
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register { _, _ ->
             previouslyDownKeybinds.clear()
@@ -225,19 +234,35 @@ object SkyblockPlatformMod : ClientModInitializer {
             runtime.emitWorldChange()
         }
 
-        // Client Tick: update thin parser snapshot, refresh cached visual env, dispatch ticks
+        // Incoming chat rewrite/cancel intercept hooks (evaluate once per message; cleared on tick-end so no stale component leaks)
+        var lastChatComponent: Component? = null
+        var lastChatResult: ChatInterceptResult? = null
+        var lastObservedArea: String = ""
+
+        // Client Tick: update thin parser snapshot, refresh cached visual env, dispatch ticks & auto-area profile switching
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
             tickCounter++
+            lastChatComponent = null
+            lastChatResult = null
             mixinBridge.refreshVisualEnvironmentCache()
             val player = mc.player
             if (player != null) {
-                runtime.skyblockDataHub.updateSnapshot(versionAdapter.extractSkyblockSnapshot())
+                val snap = versionAdapter.extractSkyblockSnapshot()
+                runtime.skyblockDataHub.updateSnapshot(snap)
+                val area = snap.location.islandType.ifBlank { snap.location.map }
+                if (area.isNotBlank() && !area.equals(lastObservedArea, ignoreCase = true)) {
+                    lastObservedArea = area
+                    val switched = runtime.applyAutoProfileForArea(area)
+                    if (switched != null) {
+                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Auto-switched to profile '$switched' ($area).")
+                    }
+                }
                 if (runtime.hooks.hasVisualEnvironmentHooks()) {
                     val env = mixinBridge.dispatchVisualEnvironment()
                     if (env.autoSprint && mc.options.keyUp.isDown && !player.isShiftKeyDown && !player.horizontalCollision) {
                         player.isSprinting = true
                     }
-                    if (env.fixF7S3Doors && runtime.skyblockDataHub.snapshot().location.inDungeon) {
+                    if (env.fixF7S3Doors && snap.location.inDungeon) {
                         applyF7S3DoorFix(mc)
                     }
                     if (env.hubMapImageKey == null) {
@@ -249,24 +274,6 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
             runtime.tick(tickCounter)
 
-            if (mc.gui.screen() == null && mc.isWindowActive) {
-                val activeCodes = runtime.activeEncodedKeybindCodes()
-                val mouseMask = if (activeCodes.any { it < 0 }) {
-                    runCatching { org.lwjgl.sdl.SDLMouse.SDL_GetMouseState(null, null) }.getOrDefault(0)
-                } else 0
-                for (code in activeCodes) {
-                    val down = isEncodedInputDown(code, { k -> InputConstants.isKeyDown(k) }, { mouseMask })
-                    if (down && previouslyDownKeybinds.add(code)) {
-                        runtime.dispatchKeybindPress(code)
-                    } else if (!down) {
-                        previouslyDownKeybinds.remove(code)
-                    }
-                }
-                previouslyDownKeybinds.retainAll(activeCodes)
-            } else if (previouslyDownKeybinds.isNotEmpty()) {
-                previouslyDownKeybinds.clear()
-            }
-
             while (openGuiKey.consumeClick()) {
                 openClickGui()
             }
@@ -275,9 +282,6 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
 
-        // Incoming chat rewrite/cancel intercept hooks (evaluate once per message so ALLOW_GAME + MODIFY_GAME never double-fire hooks)
-        var lastChatComponent: Component? = null
-        var lastChatResult: ChatInterceptResult? = null
         ClientReceiveMessageEvents.ALLOW_GAME.register { message, overlay ->
             lastChatComponent = null
             lastChatResult = null
@@ -327,8 +331,14 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
 
-        // Reset per-frame entity override cache at the start of world rendering (before entity extraction)
+        // Reset per-frame entity override cache & record real host frame delta for Dev & Profiler telemetry
+        var lastFrameStartNs = 0L
         LevelRenderEvents.START_MAIN.register { _ ->
+            val now = System.nanoTime()
+            if (lastFrameStartNs > 0L) {
+                runtime.boundary.recordHostFrameTimeMs(((now - lastFrameStartNs) / 1_000_000.0).toFloat())
+            }
+            lastFrameStartNs = now
             mixinBridge.beginRenderFrame()
         }
 
@@ -514,6 +524,15 @@ object SkyblockPlatformMod : ClientModInitializer {
             )
         }
 
+        ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(
+            Identifier.fromNamespaceAndPath(MOD_ID, "ui_atlas_reload"),
+            ResourceManagerReloadListener {
+                dev.skyblock.platform.fabric.ui.UiSurfaceTextureAtlas.release()
+                dev.skyblock.platform.fabric.ui.GuiGraphicsUiCanvas.clearTextCaches()
+                HubMapTextureCache.release()
+            },
+        )
+
         ClientLifecycleEvents.CLIENT_STOPPING.register {
             dev.skyblock.platform.fabric.ui.UiSurfaceTextureAtlas.release()
             HubMapTextureCache.release()
@@ -540,6 +559,8 @@ object SkyblockPlatformMod : ClientModInitializer {
             }
         }
     }
+
+    fun dispatchEventKeybindPress(encodedCode: Int) = mixinBridge.dispatchEventKeybindPress(encodedCode)
 
     fun isShortbowItem(stack: ItemStack?): Boolean {
         if (stack == null || stack.isEmpty || !stack.`is`(Items.BOW)) return false

@@ -55,6 +55,11 @@ interface UiCanvas {
 
     fun fillSmoothCircle(cx: Float, cy: Float, radius: Float, argb: Int): Boolean = false
     fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean = false
+    fun drawIcon(icon: UiIcon, x: Float, y: Float, size: Float, argb: Int): Boolean = false
+    fun drawVerticalCapsule(x: Float, y: Float, w: Float, h: Float, argb: Int): Boolean = false
+    fun drawSliderThumb(x: Float, y: Float, w: Float, h: Float, argb: Int = 0xFFFFFFFF.toInt()): Boolean = false
+    fun drawAmbientGlow(cx: Float, cy: Float, radiusX: Float, radiusY: Float, argb: Int): Boolean = false
+    fun drawHorizontalAlphaRamp(x: Int, y: Int, w: Int, h: Int, opaqueRgb: Int): Boolean = false
     fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean = false
     fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean = false
     fun drawHsvHueStrip(x: Int, y: Int, w: Int, h: Int): Boolean = false
@@ -71,8 +76,19 @@ interface UiCanvas {
         shadow: Boolean = false,
         bold: Boolean = false,
     ) = drawText(text, x, y, argb, scale, shadow)
+    fun drawFontText(
+        text: String,
+        x: Float,
+        y: Float,
+        argb: Int,
+        scale: Float = 1f,
+        shadow: Boolean = false,
+        family: UiFontFamily = UiFontFamily.REGULAR,
+    ) = drawStyledText(text, x, y, argb, scale, shadow, bold = (family == UiFontFamily.SEMIBOLD || family == UiFontFamily.BOLD))
     fun measureText(text: String, scale: Float = 1f): Int
     fun measureStyledText(text: String, scale: Float = 1f, bold: Boolean = false): Int = measureText(text, scale)
+    fun measureFontText(text: String, scale: Float = 1f, family: UiFontFamily = UiFontFamily.REGULAR): Int =
+        measureStyledText(text, scale, bold = (family == UiFontFamily.SEMIBOLD || family == UiFontFamily.BOLD))
     fun lineHeight(scale: Float = 1f): Int
     fun pushScissor(x: Int, y: Int, w: Int, h: Int)
     fun popScissor()
@@ -293,7 +309,68 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Modern capsule toggle switch (OneConfig / Linear style) with smooth pill track & circular thumb.
+     * 4-tier layered glass surface: rounded fill + subtle vertical sheen + 1px top-edge specular
+     * inner rim highlight + smooth SDF border.
+     */
+    fun drawGlassSurface(
+        canvas: UiCanvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        bgArgb: Int,
+        borderArgb: Int,
+        sheenAlpha: Int = 0x10,
+        rimAlpha: Int = 0x1E,
+        roundTop: Boolean = true,
+        roundBottom: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
+    ) {
+        fillRoundedRect(canvas, x, y, w, h, radius, bgArgb, roundTop, roundBottom, roundLeft, roundRight)
+        val xi = x.roundToInt()
+        val yi = y.roundToInt()
+        val wi = w.roundToInt()
+        val hi = h.roundToInt()
+        val insetX = radius.roundToInt().coerceIn(2, max(2, wi / 4))
+        if (sheenAlpha > 0 && hi >= 12 && wi > insetX * 2) {
+            val sheenH = (hi * 0.45f).roundToInt().coerceIn(6, 36)
+            val topSheen = (sheenAlpha.coerceIn(0, 0x30) shl 24) or 0xFFFFFF
+            canvas.fillGradient(xi + 1, yi + 1, (wi - 2).coerceAtLeast(1), sheenH, topSheen, 0x00FFFFFF)
+        }
+        if (rimAlpha > 0 && roundTop && wi > insetX * 2 + 2) {
+            val rimCol = (rimAlpha.coerceIn(0, 0x40) shl 24) or 0xFFFFFF
+            canvas.fillRect(xi + insetX, yi + 1, (wi - insetX * 2).coerceAtLeast(1), 1, rimCol)
+        }
+        if (((borderArgb ushr 24) and 0xFF) > 0) {
+            strokeRoundedRect(canvas, x, y, w, h, radius, borderArgb, 1f)
+        }
+    }
+
+    /**
+     * Semicircular-endcap vertical accent bar (zero 90-degree corners inside rounded cards).
+     */
+    fun drawAccentBar(canvas: UiCanvas, x: Float, y: Float, w: Float, h: Float, argb: Int) {
+        if (w <= 0f || h <= 0f || ((argb ushr 24) and 0xFF) == 0) return
+        if (canvas.drawVerticalCapsule(x, y, w, h, argb)) return
+        fillRoundedRect(canvas, x, y, w, h, w / 2f, argb)
+    }
+
+    /**
+     * Smooth vector icon helper with graceful fallback for headless test canvases.
+     */
+    fun drawIcon(canvas: UiCanvas, icon: UiIcon, x: Float, y: Float, size: Float, argb: Int) {
+        if (canvas.drawIcon(icon, x, y, size, argb)) return
+        when (icon) {
+            UiIcon.CHEVRON_DOWN -> drawChevron(canvas, x + size / 2f, y + size / 2f, true, argb)
+            UiIcon.CHEVRON_RIGHT -> drawChevron(canvas, x + size / 2f, y + size / 2f, false, argb)
+            else -> fillCircle(canvas, x + size / 2f, y + size / 2f, size * 0.35f, argb)
+        }
+    }
+
+    /**
+     * Modern capsule toggle switch with damped spring thumb glide & smooth color interpolation.
      */
     fun drawToggleSwitch(
         canvas: UiCanvas,
@@ -306,22 +383,23 @@ object UiDrawPrimitives {
         hovered: Boolean = false,
         offTrackArgb: Int = 0xFF282F40.toInt(),
         offBorderArgb: Int = 0xFF424C63.toInt(),
+        animKey: String? = null,
     ) {
+        val target = if (enabled) 1f else 0f
+        val t = if (animKey != null) UiMotionEngine.animate(animKey, target, rate = 22f) else target
         val r = h / 2f
-        val trackBg = when {
-            enabled && hovered -> blendOver(accentArgb, 0xFFFFFF, 0.16)
-            enabled -> accentArgb
-            hovered -> blendOver(offTrackArgb, 0xFFFFFF, 0.10)
-            else -> offTrackArgb
-        }
+        val baseOff = if (hovered) blendOver(offTrackArgb, 0xFFFFFF, 0.10) else offTrackArgb
+        val baseOn = if (hovered) blendOver(accentArgb, 0xFFFFFF, 0.14) else accentArgb
+        val trackBg = lerpArgb(baseOff, baseOn, t.toDouble())
         fillRoundedRect(canvas, x, y, w, h, r, trackBg)
-        if (!enabled) {
-            strokeRoundedRect(canvas, x, y, w, h, r, offBorderArgb, 1f)
+        if (t < 0.92f) {
+            strokeRoundedRect(canvas, x, y, w, h, r, multiplyAlpha(offBorderArgb, (1f - t).toDouble()), 1f)
         }
         val knobR = ((h - 4f) / 2f).coerceAtLeast(2.2f)
-        val knobCx = if (enabled) x + w - r else x + r
+        val knobCx = (x + r) + ((w - r * 2f) * t)
         val knobCy = y + r
-        fillCircle(canvas, knobCx, knobCy, knobR, if (enabled) 0xFFFFFFFF.toInt() else 0xFFC8D0DE.toInt())
+        val knobCol = lerpArgb(0xFFC8D0DE.toInt(), 0xFFFFFFFF.toInt(), t.toDouble())
+        fillCircle(canvas, knobCx, knobCy, knobR, knobCol)
     }
 
     /**
@@ -391,22 +469,16 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Crisp vector magnifying glass icon for search inputs (7 batched quads).
+     * Antialiased vector magnifying glass icon (backed by SVG sprite atlas).
      */
     fun drawSearchIcon(canvas: UiCanvas, cx: Float, cy: Float, argb: Int) {
+        if (canvas.drawIcon(UiIcon.SEARCH, cx - 5.5f, cy - 5.5f, 11f, argb)) return
         strokeCircle(canvas, cx - 1f, cy - 1f, 2.8f, argb, 0.85f)
-        val d = canvas.pixelDensity.coerceIn(1, 4)
-        val sx = ((cx + 1.2f) * d).roundToInt()
-        val sy = ((cy + 1.2f) * d).roundToInt()
-        val step = max(1, (0.9f * d).roundToInt())
-        canvas.withPhysicalPixels {
-            canvas.fillPhysicalRect(sx, sy, step, step, argb)
-            canvas.fillPhysicalRect(sx + step, sy + step, step, step, argb)
-            canvas.fillPhysicalRect(sx + step * 2, sy + step * 2, step, step, argb)
-        }
     }
 
     fun drawCheckmark(canvas: UiCanvas, boxX: Float, boxY: Float, boxSize: Float, argb: Int = 0xFFFFFFFF.toInt()) {
+        val pad = (boxSize * 0.14f).coerceAtLeast(1f)
+        if (canvas.drawIcon(UiIcon.CHECK, boxX + pad, boxY + pad, (boxSize - pad * 2f).coerceAtLeast(7f), argb)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val x = (boxX * d).roundToInt()
         val y = (boxY * d).roundToInt()
@@ -417,16 +489,14 @@ object UiDrawPrimitives {
         val leftLen = max(2, (s * 0.22f).roundToInt())
         val rightLen = max(3, (s * 0.36f).roundToInt())
         canvas.withPhysicalPixels {
-            for (i in 0..leftLen) {
-                canvas.fillPhysicalRect(mx - i, my - i, t, t, argb)
-            }
-            for (i in 0..rightLen) {
-                canvas.fillPhysicalRect(mx + i, my - i, t, t, argb)
-            }
+            for (i in 0..leftLen) canvas.fillPhysicalRect(mx - i, my - i, t, t, argb)
+            for (i in 0..rightLen) canvas.fillPhysicalRect(mx + i, my - i, t, t, argb)
         }
     }
 
     fun drawCloseIcon(canvas: UiCanvas, cx: Float, cy: Float, halfSize: Float, argb: Int) {
+        val sz = (halfSize * 2.5f).coerceAtLeast(8f)
+        if (canvas.drawIcon(UiIcon.CLOSE, cx - sz / 2f, cy - sz / 2f, sz, argb)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val x = (cx * d).roundToInt()
         val y = (cy * d).roundToInt()
@@ -437,6 +507,42 @@ object UiDrawPrimitives {
                 canvas.fillPhysicalRect(x + i, y + i, t, t, argb)
                 canvas.fillPhysicalRect(x + i, y - i, t, t, argb)
             }
+        }
+    }
+
+    /**
+     * Compact telemetry sparkline bar/area graph for live frame-time and per-feature latency visualization.
+     */
+    fun drawSparkline(
+        canvas: UiCanvas,
+        rect: UiRect,
+        samples: FloatArray,
+        maxScale: Float,
+        lineArgb: Int,
+        warnThreshold: Float = Float.MAX_VALUE,
+        warnArgb: Int = 0xFFF59E0B.toInt(),
+        critThreshold: Float = Float.MAX_VALUE,
+        critArgb: Int = 0xFFF85149.toInt(),
+    ) {
+        if (rect.w <= 4 || rect.h <= 4 || samples.isEmpty()) return
+        val n = samples.size
+        val barW = max(1, rect.w / n.coerceAtLeast(1))
+        val cap = maxScale.coerceAtLeast(0.05f)
+        val usedW = barW * n
+        val startX = rect.right - usedW
+        for (i in 0 until n) {
+            val v = samples[i].coerceAtLeast(0f)
+            val norm = (v / cap).coerceIn(0.06f, 1f)
+            val bh = (rect.h * norm).roundToInt().coerceIn(1, rect.h)
+            val col = when {
+                v >= critThreshold -> critArgb
+                v >= warnThreshold -> warnArgb
+                else -> lineArgb
+            }
+            val bx = startX + i * barW
+            val by = rect.bottom - bh
+            canvas.fillGradient(bx, by, (barW - 1).coerceAtLeast(1), bh, col, multiplyAlpha(col, 0.25))
+            canvas.fillRect(bx, by, (barW - 1).coerceAtLeast(1), 1, blendOver(col, 0xFFFFFF, 0.30))
         }
     }
 
@@ -520,8 +626,7 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Shared centered action button primitive so every button label across Strata is mathematically
-     * centered horizontally and vertically regardless of font width.
+     * Shared centered action button primitive with optional vector icon and WCAG-safe rendering.
      */
     fun drawActionButton(
         canvas: UiCanvas,
@@ -534,17 +639,81 @@ object UiDrawPrimitives {
         scale: Float = 0.80f,
         bold: Boolean = false,
         drawBorder: Boolean = true,
+        icon: UiIcon? = null,
+        family: UiFontFamily = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM,
     ) {
         fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, bgArgb)
         if (drawBorder && ((borderArgb ushr 24) and 0xFF) > 0) {
             strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, borderArgb, 1f)
         }
-        val availW = (rect.w - 8).coerceAtLeast(8)
-        val clipped = UiTextUtils.truncate(label, availW) { canvas.measureStyledText(it, scale, bold) }
-        val textW = canvas.measureStyledText(clipped, scale, bold)
-        val tx = rect.x + (rect.w - textW) / 2f
-        val ty = rect.y + (rect.h - canvas.lineHeight(scale)) / 2f
-        canvas.drawStyledText(clipped, tx, ty, textArgb, scale, shadow = false, bold = bold)
+        val iconSz = if (icon != null && rect.w >= 26) 9.5f else 0f
+        val iconGap = if (iconSz > 0f && label.isNotEmpty()) 4f else 0f
+        val availW = (rect.w - 8 - (iconSz + iconGap).roundToInt()).coerceAtLeast(8)
+        val clipped = if (label.isNotEmpty()) {
+            UiTextUtils.truncate(label, availW) { canvas.measureFontText(it, scale, family) }
+        } else {
+            ""
+        }
+        val textW = if (clipped.isNotEmpty()) canvas.measureFontText(clipped, scale, family) else 0
+        val totalW = iconSz + iconGap + textW
+        val startX = rect.x + (rect.w - totalW) / 2f
+        if (icon != null && iconSz > 0f) {
+            drawIcon(canvas, icon, startX, rect.y + (rect.h - iconSz) / 2f, iconSz, textArgb)
+        }
+        if (clipped.isNotEmpty()) {
+            val ty = rect.y + (rect.h - canvas.lineHeight(scale)) / 2f
+            canvas.drawFontText(clipped, startX + iconSz + iconGap, ty, textArgb, scale, shadow = false, family = family)
+        }
+    }
+
+    /**
+     * Primary accent CTA button guaranteed to meet >= 4.5:1 WCAG AA contrast on ANY custom HSV accent.
+     */
+    fun drawAccessibleAccentButton(
+        canvas: UiCanvas,
+        rect: UiRect,
+        label: String,
+        accentArgb: Int,
+        hovered: Boolean = false,
+        radius: Float = 5f,
+        scale: Float = 0.80f,
+        icon: UiIcon? = null,
+    ) {
+        val (baseFill, ink) = ColorMath.accessibleAccentButton(accentArgb)
+        val fill = if (hovered) blendOver(baseFill, if (ink == 0xFFFFFFFF.toInt()) 0xFFFFFF else 0x000000, 0.10) else baseFill
+        drawActionButton(
+            canvas = canvas,
+            rect = rect,
+            label = label,
+            bgArgb = fill,
+            borderArgb = multiplyAlpha(blendOver(fill, 0xFFFFFF, 0.25), 0.45),
+            textArgb = ink,
+            radius = radius,
+            scale = scale,
+            bold = true,
+            drawBorder = true,
+            icon = icon,
+            family = UiFontFamily.SEMIBOLD,
+        )
+    }
+
+    fun drawMonoText(
+        canvas: UiCanvas,
+        text: String,
+        x: Float,
+        y: Float,
+        argb: Int,
+        scale: Float = 0.80f,
+        maxWidth: Int = Int.MAX_VALUE,
+    ) {
+        val out = if (maxWidth < Int.MAX_VALUE) {
+            UiTextUtils.truncate(text, maxWidth) { canvas.measureFontText(it, scale, UiFontFamily.MONO) }
+        } else {
+            text
+        }
+        if (out.isNotEmpty()) {
+            canvas.drawFontText(out, x, y, argb, scale, shadow = false, family = UiFontFamily.MONO)
+        }
     }
 
     /**
@@ -706,9 +875,8 @@ object UiDrawPrimitives {
         }
 
         drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x8A)
-        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF1B2232.toInt())
-        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF3E4B66.toInt(), 1f)
-        fillRoundedRect(canvas, (tx + 1).toFloat(), (ty + 6).toFloat(), 2.5f, (totalH - 12).coerceAtLeast(6).toFloat(), 1.25f, accentArgb)
+        drawGlassSurface(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF1B2232.toInt(), 0xFF3E4B66.toInt(), sheenAlpha = 0x10, rimAlpha = 0x22)
+        drawAccentBar(canvas, (tx + 2).toFloat(), (ty + 6).toFloat(), 2.5f, (totalH - 12).coerceAtLeast(6).toFloat(), accentArgb)
 
         var cy = ty + padY
         drawTextTruncated(canvas, title, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFFF8FAFC.toInt(), titleScale, shadow = false, bold = true)

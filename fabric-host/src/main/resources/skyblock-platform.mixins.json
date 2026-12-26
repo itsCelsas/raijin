@@ -34,7 +34,9 @@
     "AvatarRenderStateMixin",
     "AvatarRendererMixin",
     "TextDisplayRendererMixin",
-    "LevelChunkMixin"
+    "LevelChunkMixin",
+    "KeyboardHandlerMixin",
+    "MouseHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

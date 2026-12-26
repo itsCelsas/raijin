@@ -4,6 +4,7 @@ import dev.skyblock.platform.sdk.ColorField
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class HsvaColor(
@@ -57,6 +58,56 @@ object ColorMath {
         val g = ((gf + m) * 255f).roundToInt().coerceIn(0, 255)
         val b = ((bf + m) * 255f).roundToInt().coerceIn(0, 255)
         return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /**
+     * WCAG 2.1 relative luminance in [0.0, 1.0].
+     */
+    fun relativeLuminance(argb: Int): Double {
+        fun lin(c: Int): Double {
+            val s = c / 255.0
+            return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+        }
+        val r = lin((argb shr 16) and 0xFF)
+        val g = lin((argb shr 8) and 0xFF)
+        val b = lin(argb and 0xFF)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /**
+     * WCAG 2.1 contrast ratio between two opaque colors in [1.0, 21.0].
+     */
+    fun contrastRatio(fgArgb: Int, bgArgb: Int): Double {
+        val l1 = relativeLuminance(fgArgb)
+        val l2 = relativeLuminance(bgArgb)
+        val hi = max(l1, l2)
+        val lo = min(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    /**
+     * Picks the highest-contrast accessible foreground ink (`#090D16` or `#FFFFFF`) for any background color.
+     */
+    fun accessibleInkOn(bgArgb: Int): Int {
+        val darkInk = 0xFF090D16.toInt()
+        val lightInk = 0xFFFFFFFF.toInt()
+        return if (contrastRatio(darkInk, bgArgb) >= contrastRatio(lightInk, bgArgb)) darkInk else lightInk
+    }
+
+    /**
+     * Returns a `(fillArgb, inkArgb)` pair for filled primary accent buttons that is guaranteed to meet
+     * at least WCAG AA 4.5:1 contrast across ALL preset and custom HSV accents.
+     */
+    fun accessibleAccentButton(accentArgb: Int): Pair<Int, Int> {
+        val opaque = (0xFF000000.toInt()) or (accentArgb and 0x00FFFFFF)
+        val ink = accessibleInkOn(opaque)
+        if (contrastRatio(ink, opaque) >= 4.5) return opaque to ink
+        // Mid-luminance accent where neither pure dark nor pure white hits 4.5:1: gently shift value
+        val hsv = argbToHsva(opaque)
+        val darkened = hsvaToArgb(hsv.hue, hsv.saturation, (hsv.value * 0.62f).coerceIn(0.18f, 0.55f), 255)
+        if (contrastRatio(0xFFFFFFFF.toInt(), darkened) >= 4.5) return darkened to 0xFFFFFFFF.toInt()
+        val lightened = hsvaToArgb(hsv.hue, (hsv.saturation * 0.75f).coerceIn(0f, 1f), 0.86f, 255)
+        return lightened to 0xFF090D16.toInt()
     }
 
     fun formatHex(argb: Int, includeAlpha: Boolean): String = if (includeAlpha) {
@@ -114,6 +165,7 @@ data class ColorPickerLayout(
     val copyBtnRect: UiRect,
     val resetBtnRect: UiRect,
     val swatchRects: List<Pair<UiRect, Int>>,
+    val recentSwatchRects: List<Pair<UiRect, Int>> = emptyList(),
 )
 
 class ColorPickerPopoverState(
@@ -229,28 +281,37 @@ class ColorPickerPopoverState(
         return currentArgb()
     }
 
-    fun computeLayout(viewportWidth: Int, viewportHeight: Int, dockTopY: Int): ColorPickerLayout {
-        val w = 216
+    fun computeLayout(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        dockTopY: Int,
+        recentColors: List<Int> = emptyList(),
+    ): ColorPickerLayout {
+        val w = min(224, (viewportWidth - 16).coerceAtLeast(180))
         val pad = 10
         val headerH = 22
-        val svH = 102
-        val svHueGap = 12
+        val svHueGap = 10
         val hueH = 12
         val alphaH = if (allowAlpha) 12 else 0
         val alphaGap = if (allowAlpha) 8 else 0
         val hexRowH = 22
         val swatchRowH = 16
-        val h = headerH + 8 + svH + svHueGap + hueH + alphaGap + alphaH + 9 + hexRowH + 8 + swatchRowH + pad
+        val showRecent = recentColors.isNotEmpty() && viewportHeight >= 285
+        val recentRowH = if (showRecent) 18 else 0
+        val fixedH = headerH + 8 + svHueGap + hueH + alphaGap + alphaH + 9 + hexRowH + 8 + swatchRowH + recentRowH + pad
+        val maxAllowedH = (dockTopY - 12).coerceAtMost(viewportHeight - 12).coerceAtLeast(160)
+        val svH = (maxAllowedH - fixedH).coerceIn(52, 102)
+        val h = fixedH + svH
 
         val maxX = (viewportWidth - w - 8).coerceAtLeast(8)
-        val maxY = (dockTopY - h - 8).coerceAtLeast(8)
+        val maxY = (min(dockTopY, viewportHeight) - h - 6).coerceAtLeast(6)
         val preferredX = if (anchorX + w > viewportWidth - 8 && anchorFlipLeftX != null) {
             anchorFlipLeftX!! - w - 8
         } else {
             anchorX
         }
         val x = preferredX.coerceIn(8, maxX)
-        val y = anchorY.coerceIn(8, maxY)
+        val y = anchorY.coerceIn(6, maxY)
         val popRect = UiRect(x, y, w, h)
 
         val innerX = x + pad
@@ -286,6 +347,20 @@ class ColorPickerPopoverState(
             UiRect(sx, swY, swSize, swSize) to (0xFF000000.toInt() or (rgb and 0x00FFFFFF))
         }
 
+        val recentRects = if (showRecent) {
+            val ry = swY + swSize + 6
+            val shown = recentColors.take(8)
+            val rSz = 13
+            val rGap = 4
+            val startRx = innerX + 38
+            shown.mapIndexedNotNull { idx, col ->
+                val rx = startRx + idx * (rSz + rGap)
+                if (rx + rSz <= innerX + innerW) UiRect(rx, ry, rSz, rSz) to col else null
+            }
+        } else {
+            emptyList()
+        }
+
         return ColorPickerLayout(
             popoverRect = popRect,
             svBoxRect = svRect,
@@ -295,6 +370,7 @@ class ColorPickerPopoverState(
             copyBtnRect = copyRect,
             resetBtnRect = resetRect,
             swatchRects = swatches,
+            recentSwatchRects = recentRects,
         )
     }
 

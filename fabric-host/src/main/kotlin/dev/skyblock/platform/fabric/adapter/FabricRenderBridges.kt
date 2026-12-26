@@ -2,6 +2,8 @@ package dev.skyblock.platform.fabric.adapter
 
 import dev.skyblock.platform.fabric.ui.GuiGraphicsUiCanvas
 import dev.skyblock.platform.fabric.ui.UiDrawPrimitives
+import dev.skyblock.platform.fabric.ui.UiFontFamily
+import dev.skyblock.platform.fabric.ui.UiIcon
 import dev.skyblock.platform.sdk.BlockPos3i
 import dev.skyblock.platform.sdk.GpuResourceHandle
 import dev.skyblock.platform.sdk.HudRenderContext2D
@@ -34,12 +36,51 @@ import kotlin.math.sin
  * 2D HUD render bridge translating SDK draw calls onto Minecraft 26.3's [GuiGraphicsExtractor].
  */
 class FabricHudRenderContext2D(
-    private val graphics: GuiGraphicsExtractor,
-    private val font: Font,
-    override val theme: UiThemeTokens,
+    private var graphics: GuiGraphicsExtractor,
+    private var font: Font,
+    override var theme: UiThemeTokens,
 ) : HudRenderContext2D {
 
-    private val uiCanvas: GuiGraphicsUiCanvas by lazy { GuiGraphicsUiCanvas(graphics, font) }
+    private var reusableCanvas: GuiGraphicsUiCanvas? = null
+
+    fun rebind(newGraphics: GuiGraphicsExtractor, newFont: Font, newTheme: UiThemeTokens): FabricHudRenderContext2D {
+        graphics = newGraphics
+        font = newFont
+        theme = newTheme
+        reusableCanvas?.rebind(newGraphics, newFont, GuiGraphicsUiCanvas.resolveGuiScale())
+        return this
+    }
+
+    internal val uiCanvas: GuiGraphicsUiCanvas
+        get() {
+            val existing = reusableCanvas
+            return if (existing != null) {
+                existing.rebind(graphics, font, GuiGraphicsUiCanvas.resolveGuiScale())
+            } else {
+                GuiGraphicsUiCanvas(graphics, font, GuiGraphicsUiCanvas.resolveGuiScale()).also { reusableCanvas = it }
+            }
+        }
+
+    internal fun drawGlassHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, bgArgb: Int, borderArgb: Int) {
+        val c = uiCanvas
+        UiDrawPrimitives.drawSoftShadow(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), offsetY = 2f, spread = 6f, maxAlpha = 0x5A)
+        UiDrawPrimitives.drawGlassSurface(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), bgArgb, borderArgb, sheenAlpha = 0x12, rimAlpha = 0x24)
+    }
+
+    internal fun drawRoundedOutline(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
+        UiDrawPrimitives.strokeRoundedRect(uiCanvas, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), argb, 1f)
+    }
+
+    internal fun drawMonoText(text: String, x: Int, y: Int, argb: Int, scale: Float = 0.85f) {
+        uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale, shadow = false, family = UiFontFamily.MONO)
+    }
+
+    internal fun measureMonoText(text: String, scale: Float = 0.85f): Int =
+        uiCanvas.measureFontText(text, scale, UiFontFamily.MONO)
+
+    internal fun drawHudIcon(icon: UiIcon, x: Float, y: Float, size: Float, argb: Int) {
+        UiDrawPrimitives.drawIcon(uiCanvas, icon, x, y, size, argb)
+    }
 
     override val viewportWidth: Int get() = graphics.guiWidth()
     override val viewportHeight: Int get() = graphics.guiHeight()
@@ -138,10 +179,19 @@ class FabricHudRenderContext2D(
     }
 
     override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
-        graphics.text(font, text, x, y, argb, shadow)
+        if (useStrataHudFont && !text.contains('§')) {
+            uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow, family = UiFontFamily.MEDIUM)
+        } else {
+            graphics.text(font, text, x, y, argb, shadow)
+        }
     }
 
-    override fun textWidth(text: String): Int = font.width(text)
+    override fun textWidth(text: String): Int =
+        if (useStrataHudFont && !text.contains('§')) {
+            uiCanvas.measureFontText(text, scale = 0.88f, family = UiFontFamily.MEDIUM)
+        } else {
+            font.width(text)
+        }
 
     override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
         val stack = resolveCachedItemStack(item.minecraftId, item.count)
@@ -151,6 +201,9 @@ class FabricHudRenderContext2D(
     }
 
     companion object {
+        @Volatile
+        var useStrataHudFont: Boolean = true
+
         private const val MAX_ITEM_CACHE = 512
         private val itemCacheLock = Any()
         private val ITEM_LOOKUP_CACHE = object : LinkedHashMap<String, net.minecraft.world.item.Item>(64, 0.75f, true) {

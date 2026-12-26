@@ -95,9 +95,69 @@ class HostMixinBridge(
     @Volatile
     private var clientThread: Thread? = null
 
+    /**
+     * Zero-boxing, single-lookup primitive Int open-addressing cache for per-frame entity overrides.
+     * Uses generation stamping so `clear()` is O(1) without zeroing the array every frame.
+     */
+    private class EntityOverrideFrameCache {
+        private val capacity = 4096 // power of 2
+        private val mask = capacity - 1
+        private val keys = IntArray(capacity)
+        private val stamps = IntArray(capacity)
+        private val values = arrayOfNulls<EntityRenderOverride>(capacity)
+        private var currentStamp = 1
+        private var count = 0
+
+        fun clear() {
+            count = 0
+            currentStamp++
+            if (currentStamp == Int.MAX_VALUE) {
+                stamps.fill(0)
+                values.fill(null)
+                currentStamp = 1
+            }
+        }
+
+        private fun hash(key: Int): Int = (key * -1640531527) and mask
+
+        fun lookupSlot(entityId: Int): Int {
+            var idx = hash(entityId)
+            val stamp = currentStamp
+            var probes = 0
+            while (probes < 16) {
+                val s = stamps[idx]
+                if (s != stamp) return -1
+                if (keys[idx] == entityId) return idx
+                idx = (idx + 1) and mask
+                probes++
+            }
+            return -1
+        }
+
+        fun valueAt(slot: Int): EntityRenderOverride? = values[slot]
+
+        fun put(entityId: Int, value: EntityRenderOverride?) {
+            if (count >= 2048) return
+            var idx = hash(entityId)
+            val stamp = currentStamp
+            var probes = 0
+            while (probes < 16) {
+                if (stamps[idx] != stamp || keys[idx] == entityId) {
+                    if (stamps[idx] != stamp) count++
+                    stamps[idx] = stamp
+                    keys[idx] = entityId
+                    values[idx] = value
+                    return
+                }
+                idx = (idx + 1) and mask
+                probes++
+            }
+        }
+    }
+
     @Volatile
     private var entityCacheFrameId: Long = 0L
-    private val entityOverrideFrameCache = HashMap<Int, EntityRenderOverride?>(256)
+    private val entityOverrideFrameCache = EntityOverrideFrameCache()
     @Volatile
     private var entityCacheThread: Thread? = null
 
@@ -178,19 +238,25 @@ class HostMixinBridge(
         val rt = runtimeProvider() ?: return null
         if (!rt.hooks.hasEntityRenderHooks()) return null
         val onRenderThread = entityCacheThread === Thread.currentThread() && entityCacheFrameId > 0L
-        if (onRenderThread && entityOverrideFrameCache.containsKey(entity.id)) {
-            return entityOverrideFrameCache[entity.id]
+        if (onRenderThread) {
+            val slot = entityOverrideFrameCache.lookupSlot(entity.id)
+            if (slot >= 0) return entityOverrideFrameCache.valueAt(slot)
         }
         if (!entityRenderGate.tryEnter()) return null
         return try {
             val result = rt.hooks.dispatchEntityRender(FabricSkyblockStateParser.parseEntity(entity))
-            if (onRenderThread && entityOverrideFrameCache.size < 4096) {
-                entityOverrideFrameCache[entity.id] = result
+            if (onRenderThread) {
+                entityOverrideFrameCache.put(entity.id, result)
             }
             result
         } finally {
             entityRenderGate.exit()
         }
+    }
+
+    fun dispatchEventKeybindPress(encodedCode: Int) {
+        val rt = runtimeProvider() ?: return
+        rt.dispatchKeybindPress(encodedCode)
     }
 
     fun dispatchEntityRender(entity: EntitySnapshot): EntityRenderOverride? {
