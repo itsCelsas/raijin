@@ -435,10 +435,16 @@ object SkyblockPlatformMod : ClientModInitializer {
                         )
                     },
                     saveConfig = {
-                        val ok = runtime.saveConfig()
-                        versionAdapter.displayLocalChat(
-                            if (ok) "${StrataBrand.CHAT_PREFIX} Saved strata-config.json." else "${StrataBrand.CHAT_PREFIX} Failed to save config."
-                        )
+                        if (runtime.configReadOnlyFutureSchema) {
+                            versionAdapter.displayLocalChat(
+                                "${StrataBrand.CHAT_PREFIX} Skipped save: strata-config.json uses a newer schema version (read-only mode)."
+                            )
+                        } else {
+                            val ok = runtime.saveConfig()
+                            versionAdapter.displayLocalChat(
+                                if (ok) "${StrataBrand.CHAT_PREFIX} Saved strata-config.json." else "${StrataBrand.CHAT_PREFIX} Failed to save config."
+                            )
+                        }
                     },
                     listProfiles = {
                         val list = runtime.availableProfiles().joinToString(", ") {

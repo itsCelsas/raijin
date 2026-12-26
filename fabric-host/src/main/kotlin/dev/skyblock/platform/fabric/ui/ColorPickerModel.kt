@@ -183,7 +183,8 @@ class ColorPickerPopoverState(
         }
         val clean = sb.toString()
         if (clean.isEmpty()) return null
-        val maxLen = if (allowAlpha) 9 else 7
+        val digitLimit = if (allowAlpha) 8 else 6
+        val maxLen = if (hexBuffer.startsWith("#") || clean.startsWith("#")) digitLimit + 1 else digitLimit
         val remaining = (maxLen - hexBuffer.length).coerceAtLeast(0)
         if (remaining > 0) {
             hexBuffer += clean.take(remaining)

@@ -291,6 +291,8 @@ class HudEditorScreen(
         if (key == InputConstants.KEY_R) {
             endAllActiveDrags()
             val sel = controller.selectedAnchorKey ?: return false
+            val reg = controller.widgets().firstOrNull { it.widget.anchorKey == sel } ?: return false
+            if (!controller.anchorFor(reg, width, height).visible) return false
             controller.resetPosition(sel)
             return true
         }

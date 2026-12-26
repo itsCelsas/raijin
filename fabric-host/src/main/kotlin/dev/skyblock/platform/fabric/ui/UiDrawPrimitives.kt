@@ -28,6 +28,8 @@ interface UiCanvas {
         argb: Int,
         roundTop: Boolean = true,
         roundBottom: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
     ): Boolean = false
 
     fun strokeRoundedSurface(
@@ -162,9 +164,11 @@ object UiDrawPrimitives {
         argb: Int,
         roundTop: Boolean = true,
         roundBottom: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
     ) {
         if (w <= 0f || h <= 0f || ((argb ushr 24) and 0xFF) == 0) return
-        if (canvas.fillRoundedSurface(x, y, w, h, radius, argb, roundTop, roundBottom)) return
+        if (canvas.fillRoundedSurface(x, y, w, h, radius, argb, roundTop, roundBottom, roundLeft, roundRight)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val px = (x * d).roundToInt()
         val py = (y * d).roundToInt()
@@ -574,9 +578,11 @@ object UiDrawPrimitives {
         val beforeW = if (before.isEmpty()) 0 else canvas.measureStyledText(before, scale, bold)
         val matchW = canvas.measureStyledText(match, scale, bold = true)
         val lh = canvas.lineHeight(scale)
+        val leftPad = if (before.isNotEmpty() && !before.last().isWhitespace()) 1.5f else 0f
+        val matchX = x + beforeW + leftPad
         fillRoundedRect(
             canvas,
-            x + beforeW - 1.5f,
+            matchX - 1.5f,
             y - 1f,
             matchW + 3f,
             lh + 2f,
@@ -586,11 +592,14 @@ object UiDrawPrimitives {
         if (before.isNotEmpty()) {
             canvas.drawStyledText(before, x, y, argb, scale, shadow = false, bold = bold)
         }
-        canvas.drawStyledText(match, x + beforeW, y, blendOver(highlightArgb, 0xFFFFFF, 0.35), scale, shadow = false, bold = true)
+        canvas.drawStyledText(match, matchX, y, blendOver(highlightArgb, 0xFFFFFF, 0.35), scale, shadow = false, bold = true)
         if (after.isNotEmpty()) {
-            val remainingW = (maxWidth - beforeW - matchW).coerceAtLeast(0)
+            // Advance past the highlight pill right edge so commas/parentheses NEVER collide inside the pill!
+            val afterGap = 2.5f
+            val afterX = matchX + matchW + afterGap
+            val remainingW = (maxWidth - (afterX - x).roundToInt()).coerceAtLeast(0)
             if (remainingW > 0) {
-                drawTextTruncated(canvas, after, x + beforeW + matchW, y, remainingW, argb, scale, shadow = false, bold = bold)
+                drawTextTruncated(canvas, after, afterX, y, remainingW, argb, scale, shadow = false, bold = bold)
             }
         }
         return clipped
@@ -638,7 +647,7 @@ object UiDrawPrimitives {
         val maxContentW = 228.coerceAtMost((viewportWidth - 32).coerceAtLeast(130))
 
         val wrappedBody = bodyLines.flatMap { line ->
-            UiTextUtils.wrapLines(line, maxContentW, { canvas.measureText(it, bodyScale) }, maxLines = 3)
+            UiTextUtils.wrapLines(line, maxContentW, { canvas.measureText(it, bodyScale) }, maxLines = 6)
         }
         var contentW = canvas.measureStyledText(title, titleScale, bold = true).coerceAtMost(maxContentW)
         if (!subtitle.isNullOrEmpty()) {
@@ -694,8 +703,8 @@ object UiDrawPrimitives {
             ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
         }
 
-        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x7A)
-        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFA1B2232.toInt())
+        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x8A)
+        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF1B2232.toInt())
         strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF3E4B66.toInt(), 1f)
         fillRoundedRect(canvas, (tx + 1).toFloat(), (ty + 6).toFloat(), 2.5f, (totalH - 12).coerceAtLeast(6).toFloat(), 1.25f, accentArgb)
 

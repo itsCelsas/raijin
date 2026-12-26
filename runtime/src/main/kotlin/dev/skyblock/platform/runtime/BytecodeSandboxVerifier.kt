@@ -208,6 +208,24 @@ class BytecodeSandboxVerifier {
                         checkType(Type.getMethodType(desc), name, currentLine)
                     }
 
+                    private fun inspectBootstrapArg(arg: Any?) {
+                        when (arg) {
+                            is Handle -> {
+                                if (arg.owner !in allowedBootstrapOwners) {
+                                    reportIfForbidden(name, currentLine, arg.owner, arg.name)
+                                }
+                            }
+                            is Type -> checkType(arg, name, currentLine)
+                            is org.objectweb.asm.ConstantDynamic -> {
+                                checkType(Type.getType(arg.descriptor), name, currentLine)
+                                inspectBootstrapArg(arg.bootstrapMethod)
+                                for (i in 0 until arg.bootstrapMethodArgumentCount) {
+                                    inspectBootstrapArg(arg.getBootstrapMethodArgument(i))
+                                }
+                            }
+                        }
+                    }
+
                     override fun visitInvokeDynamicInsn(
                         indName: String,
                         desc: String,
@@ -219,16 +237,12 @@ class BytecodeSandboxVerifier {
                         }
                         checkType(Type.getMethodType(desc), name, currentLine)
                         for (arg in bootstrapMethodArguments) {
-                            when (arg) {
-                                is Handle -> reportIfForbidden(name, currentLine, arg.owner, arg.name)
-                                is Type -> checkType(arg, name, currentLine)
-                            }
+                            inspectBootstrapArg(arg)
                         }
                     }
 
                     override fun visitLdcInsn(value: Any?) {
-                        if (value is Type) checkType(value, name, currentLine)
-                        if (value is Handle) reportIfForbidden(name, currentLine, value.owner, value.name)
+                        inspectBootstrapArg(value)
                     }
 
                     override fun visitMultiANewArrayInsn(descriptor: String, numDimensions: Int) {
@@ -328,12 +342,13 @@ class BytecodeSandboxVerifier {
             owner == "java/util/concurrent/ForkJoinTask" ||
             owner == "java/util/concurrent/RecursiveTask" ||
             owner == "java/util/concurrent/RecursiveAction" ||
-            owner == "java/util/concurrent/CountedCompleter"
+            owner == "java/util/concurrent/CountedCompleter" ||
+            owner == "java/util/concurrent/CompletableFuture" ||
+            owner.startsWith("java/util/concurrent/CompletableFuture\$") ||
+            owner == "java/util/concurrent/SubmissionPublisher" ||
+            owner.startsWith("java/util/concurrent/SubmissionPublisher\$")
         ) {
             return "Raw thread and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
-        }
-        if (owner == "java/util/concurrent/CompletableFuture" && member in FORBIDDEN_COMPLETABLE_FUTURE_METHODS) {
-            return "Untracked CompletableFuture.$member async execution is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) so tasks are swept on disable."
         }
 
         return null
@@ -356,16 +371,6 @@ class BytecodeSandboxVerifier {
             "getConstructors",
             "getClassLoader",
             "newInstance",
-        )
-
-        private val FORBIDDEN_COMPLETABLE_FUTURE_METHODS = setOf(
-            "runAsync",
-            "supplyAsync",
-            "delayedExecutor",
-            "completeAsync",
-            "orTimeout",
-            "completeOnTimeout",
-            "defaultExecutor",
         )
 
         private val FORBIDDEN_SYSTEM_METHODS = setOf(

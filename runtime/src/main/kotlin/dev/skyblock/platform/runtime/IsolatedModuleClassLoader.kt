@@ -176,6 +176,8 @@ class IsolatedModuleClassLoader(
             "java.util.concurrent.RecursiveTask",
             "java.util.concurrent.RecursiveAction",
             "java.util.concurrent.CountedCompleter",
+            "java.util.concurrent.CompletableFuture",
+            "java.util.concurrent.SubmissionPublisher",
         )
     }
 }

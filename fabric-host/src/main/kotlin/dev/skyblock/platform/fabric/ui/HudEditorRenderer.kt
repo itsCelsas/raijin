@@ -119,7 +119,7 @@ class HudEditorRenderer(
                 UiDrawPrimitives.drawTextTruncated(canvas, pillText, (px + 6).toFloat(), pty, pillW - 12, 0xFFF4F7FC.toInt(), density.metaTextScale)
             } else {
                 val borderCol = if (hovered) 0xCC7D8596.toInt() else 0xAA424959.toInt()
-                UiDrawPrimitives.drawDashedRoundedRect(canvas, rect.x, rect.y, rect.w, rect.h, borderCol, 3, 3)
+                UiDrawPrimitives.drawDashedRoundedRect(canvas, rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2, borderCol, 3, 3)
             }
         }
 

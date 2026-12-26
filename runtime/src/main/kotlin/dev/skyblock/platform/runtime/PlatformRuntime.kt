@@ -308,9 +308,14 @@ class PlatformRuntime(
     }
     private val configSaveLock = Any()
     private val configWriteLock = Any()
+    private val configMutationSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var configSaveSeq: Long = 0L
+    private var lastQueuedMutationSeq: Long = 0L
     private var lastWrittenSaveSeq: Long = 0L
+    @Volatile
+    private var lastWrittenMutationSeq: Long = 0L
     private val moduleTrackers = ConcurrentHashMap<String, FeatureResourceTracker>()
+    private val featureMultiKeybindsSeen = ConcurrentHashMap<FeatureKey, Boolean>()
 
     @Volatile
     var configReadOnlyFutureSchema: Boolean = false
@@ -396,7 +401,7 @@ class PlatformRuntime(
         val clean = profileName.trim()
         if (clean.isEmpty() || clean.lowercase() in RESERVED_PROFILE_NAMES) return false
         synchronized(profiles) {
-            if (profiles.containsKey(clean)) return false
+            if (profiles.keys.any { it.equals(clean, ignoreCase = true) }) return false
             profiles[clean] = if (copyFromCurrent) {
                 StrataConfigStore.snapshotProfile(activeProfile).copy(name = clean)
             } else {
@@ -410,7 +415,7 @@ class PlatformRuntime(
     @Synchronized
     fun deleteProfile(profileName: String): Boolean {
         val clean = profileName.trim()
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty() || clean.equals(StrataConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
         val remaining = synchronized(profiles) {
             if (profiles.size <= 1 || !profiles.containsKey(clean)) return false
             profiles.remove(clean)
@@ -431,6 +436,7 @@ class PlatformRuntime(
     }
 
     fun markConfigDirty() {
+        configMutationSeq.incrementAndGet()
         configDirty = true
         onConfigOrProfileMutated?.invoke()
     }
@@ -471,7 +477,7 @@ class PlatformRuntime(
         }
     }
 
-    private fun writePersistedStateGuarded(seq: Long, state: PersistedStrataState): Boolean {
+    private fun writePersistedStateGuarded(seq: Long, snapshotMutationSeq: Long, state: PersistedStrataState): Boolean {
         if (configReadOnlyFutureSchema) return false
         synchronized(configWriteLock) {
             if (seq < lastWrittenSaveSeq) {
@@ -481,6 +487,12 @@ class PlatformRuntime(
             val ok = writePersistedState(state)
             if (ok) {
                 lastWrittenSaveSeq = seq
+                if (snapshotMutationSeq > lastWrittenMutationSeq) {
+                    lastWrittenMutationSeq = snapshotMutationSeq
+                }
+                synchronized(configSaveLock) {
+                    configDirty = configMutationSeq.get() > lastWrittenMutationSeq
+                }
             }
             return ok
         }
@@ -488,23 +500,30 @@ class PlatformRuntime(
 
     /**
      * Snapshots config synchronously under a serialized lock and offloads JSON encoding, disk write,
-     * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls
-     * and out-of-order snapshots can never overwrite newer writes.
+     * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls,
+     * out-of-order snapshots never overwrite newer writes, and concurrent mutations during save never lose
+     * the dirty flag.
      */
     fun saveConfigAsync() {
         if (configReadOnlyFutureSchema) return
         val seq: Long
+        val snapshotMutation: Long
         val state: PersistedStrataState
         synchronized(configSaveLock) {
+            // Read mutation seq BEFORE capturing snapshot so any concurrent mutation increments past snapshotMutation
+            snapshotMutation = configMutationSeq.get()
             seq = ++configSaveSeq
             state = capturePersistedStateSnapshot()
-            configDirty = false
+            lastQueuedMutationSeq = maxOf(lastQueuedMutationSeq, snapshotMutation)
             lastConfigSaveMs = System.currentTimeMillis()
             if (!configWriterExecutor.isShutdown) {
                 try {
                     configWriterExecutor.execute {
-                        if (!writePersistedStateGuarded(seq, state)) {
-                            configDirty = true
+                        if (!writePersistedStateGuarded(seq, snapshotMutation, state)) {
+                            synchronized(configSaveLock) {
+                                lastQueuedMutationSeq = lastWrittenMutationSeq
+                                configDirty = true
+                            }
                         }
                     }
                     return
@@ -513,21 +532,32 @@ class PlatformRuntime(
                 }
             }
         }
-        if (!writePersistedStateGuarded(seq, state)) {
-            configDirty = true
+        if (!writePersistedStateGuarded(seq, snapshotMutation, state)) {
+            synchronized(configSaveLock) {
+                lastQueuedMutationSeq = lastWrittenMutationSeq
+                configDirty = true
+            }
         }
     }
 
     fun saveConfig(): Boolean {
         if (configReadOnlyFutureSchema) return false
         val seq: Long
+        val snapshotMutation: Long
         val state: PersistedStrataState
         synchronized(configSaveLock) {
+            snapshotMutation = configMutationSeq.get()
             seq = ++configSaveSeq
             state = capturePersistedStateSnapshot()
+            lastQueuedMutationSeq = maxOf(lastQueuedMutationSeq, snapshotMutation)
         }
-        val ok = writePersistedStateGuarded(seq, state)
-        if (ok) configDirty = false
+        val ok = writePersistedStateGuarded(seq, snapshotMutation, state)
+        if (!ok) {
+            synchronized(configSaveLock) {
+                lastQueuedMutationSeq = lastWrittenMutationSeq
+                configDirty = true
+            }
+        }
         return ok
     }
 
@@ -586,7 +616,7 @@ class PlatformRuntime(
 
         // Rebind live feature ConfigValues to target profile maps and notify changed keys
         for ((key, ctx) in featureContexts) {
-            val feature = loadedModules[key.moduleId]?.featuresById?.get(key.featureId)
+            val feature = getModule(key.moduleId)?.featuresById?.get(key.featureId)
             val newMap = newProfile.featureConfigs.computeIfAbsent(key.toString()) {
                 ConcurrentHashMap<String, Any>().apply {
                     feature?.configSchema()?.fields?.forEach { field ->
@@ -599,7 +629,7 @@ class PlatformRuntime(
         }
 
         // Always reconcile enabled features against the target profile (including empty profiles)
-        for (mod in loadedModules.values.toList()) {
+        for (mod in loadedModules()) {
             for (fid in mod.featuresById.keys) {
                 val keyStr = FeatureKey(mod.manifest.id, fid).toString()
                 val shouldBeOn = keyStr in newProfile.enabledFeatures
@@ -727,7 +757,7 @@ class PlatformRuntime(
         // 3. Validate shared library dependencies
         val bindings = mutableListOf<ExportedLibraryBinding>()
         for ((depId, requiredRange) in manifest.dependencies) {
-            val dep = loadedModules[depId]
+            val dep = getModule(depId)
                 ?: return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), "Missing library dependency '$depId' ($requiredRange)")
             if (!requiredRange.matches(dep.manifest.version)) {
                 return ModuleLoadResult(
@@ -744,14 +774,15 @@ class PlatformRuntime(
         }
 
         // Remember previously enabled features if hot-reloading an already loaded module
-        val previouslyEnabled = loadedModules[manifest.id]?.let { existing ->
+        val existingRecord = getModule(manifest.id)
+        val previouslyEnabled = existingRecord?.let { existing ->
             existing.featuresById.keys.filter { fid ->
                 val state = boundary.stateOf(FeatureKey(manifest.id, fid))
                 state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
             }
         }.orEmpty()
 
-        val isReload = loadedModules.containsKey(manifest.id)
+        val isReload = existingRecord != null
         if (isReload) {
             unloadModuleInternal(manifest.id, preserveEnabledState = true)
         }
@@ -789,21 +820,7 @@ class PlatformRuntime(
             )
             true
         } catch (t: Throwable) {
-            // Roll back any partial registration so no zombie record remains pointing to a closed ClassLoader
-            val partial = loadedModules.remove(manifest.id)
-            partial?.featuresById?.keys?.forEach { fid ->
-                val fKey = FeatureKey(manifest.id, fid)
-                boundary.removeFeature(fKey)
-                featureContexts.remove(fKey)
-                activeSchedulers.remove(fKey)
-            }
-            featureContexts.keys.filter { it.moduleId == manifest.id }.forEach { fKey ->
-                boundary.removeFeature(fKey)
-                featureContexts.remove(fKey)
-                activeSchedulers.remove(fKey)
-            }
-            moduleTrackers.remove(manifest.id)?.sweepAll()
-            runCatching { loader.close() }
+            rollbackFailedModuleRegistration(manifest.id, loader)
             recordDiagnostic(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
@@ -827,13 +844,14 @@ class PlatformRuntime(
             val persisted = activeProfile.enabledFeatures.toSet()
             val toRestore = linkedSetOf<String>()
             toRestore.addAll(previouslyEnabled)
-            loadedModules[manifest.id]?.featuresById?.keys?.forEach { fid ->
+            val reloadedRecord = getModule(manifest.id)
+            reloadedRecord?.featuresById?.keys?.forEach { fid ->
                 if (FeatureKey(manifest.id, fid).toString() in persisted) {
                     toRestore.add(fid)
                 }
             }
             for (fid in toRestore) {
-                if (loadedModules[manifest.id]?.featuresById?.containsKey(fid) == true) {
+                if (reloadedRecord?.featuresById?.containsKey(fid) == true) {
                     enableFeature(manifest.id, fid)
                 }
             }
@@ -940,7 +958,36 @@ class PlatformRuntime(
             permissions = permissions,
             features = module.features().map { it.descriptor },
         )
-        registerModuleInternal(manifest, module, channel, null, null, commitSha, 0L)
+        try {
+            registerModuleInternal(manifest, module, channel, null, null, commitSha, 0L)
+        } catch (t: Throwable) {
+            rollbackFailedModuleRegistration(manifest.id, null)
+            throw t
+        }
+    }
+
+    private fun rollbackFailedModuleRegistration(moduleId: String, loader: IsolatedModuleClassLoader?) {
+        val partial = synchronized(loadedModules) { loadedModules.remove(moduleId) }
+        partial?.featuresById?.keys?.forEach { fid ->
+            val fKey = FeatureKey(moduleId, fid)
+            boundary.removeFeature(fKey)
+            featureContexts.remove(fKey)
+            activeSchedulers.remove(fKey)
+            featureMultiKeybindsSeen.remove(fKey)
+        }
+        featureContexts.keys.filter { it.moduleId == moduleId }.forEach { fKey ->
+            boundary.removeFeature(fKey)
+            featureContexts.remove(fKey)
+            activeSchedulers.remove(fKey)
+            featureMultiKeybindsSeen.remove(fKey)
+        }
+        moduleTrackers.remove(moduleId)?.sweepAll()
+        if (loader != null) {
+            try {
+                loader.close()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun registerModuleInternal(
@@ -967,7 +1014,9 @@ class PlatformRuntime(
             lastReloadMs = reloadDurationMs,
             moduleContext = modCtx,
         )
-        loadedModules[manifest.id] = record
+        synchronized(loadedModules) {
+            loadedModules[manifest.id] = record
+        }
 
         for ((fid, feature) in features) {
             val key = FeatureKey(manifest.id, fid)
@@ -996,16 +1045,19 @@ class PlatformRuntime(
     }
 
     private fun unloadModuleInternal(moduleId: String, preserveEnabledState: Boolean) {
-        val record = loadedModules[moduleId] ?: return
+        val record = getModule(moduleId) ?: return
         for (fid in record.featuresById.keys) {
             disableFeatureInternal(moduleId, fid, removeFromProfile = !preserveEnabledState)
             val key = FeatureKey(moduleId, fid)
             boundary.removeFeature(key)
             featureContexts.remove(key)
             activeSchedulers.remove(key)
+            featureMultiKeybindsSeen.remove(key)
         }
         moduleTrackers.remove(moduleId)?.sweepAll()
-        loadedModules.remove(moduleId)
+        synchronized(loadedModules) {
+            loadedModules.remove(moduleId)
+        }
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
         } catch (_: Throwable) {
@@ -1018,7 +1070,7 @@ class PlatformRuntime(
 
     @Synchronized
     fun enableFeature(moduleId: String, featureId: String): Boolean {
-        val record = loadedModules[moduleId] ?: return false
+        val record = getModule(moduleId) ?: return false
         val feature = record.featuresById[featureId] ?: return false
         val key = FeatureKey(moduleId, featureId)
         if (boundary.stateOf(key) == LifecycleState.ENABLED) {
@@ -1062,7 +1114,7 @@ class PlatformRuntime(
         disableFeatureInternal(moduleId, featureId, removeFromProfile = true)
 
     private fun disableFeatureInternal(moduleId: String, featureId: String, removeFromProfile: Boolean): Int {
-        val record = loadedModules[moduleId] ?: return 0
+        val record = getModule(moduleId) ?: return 0
         val feature = record.featuresById[featureId] ?: return 0
         val key = FeatureKey(moduleId, featureId)
         val ctx = featureContexts[key]
@@ -1073,6 +1125,7 @@ class PlatformRuntime(
             }
         }
         val swept = boundary.trackerFor(key).sweepAll()
+        featureMultiKeybindsSeen.remove(key)
         boundary.setState(key, LifecycleState.DISABLED)
         if (removeFromProfile) {
             activeProfile.enabledFeatures.remove(key.toString())
@@ -1094,7 +1147,7 @@ class PlatformRuntime(
 
     @Synchronized
     fun enableWholePack(moduleId: String) {
-        val record = loadedModules[moduleId] ?: return
+        val record = getModule(moduleId) ?: return
         for (fid in record.featuresById.keys) {
             enableFeature(moduleId, fid)
         }
@@ -1102,7 +1155,7 @@ class PlatformRuntime(
 
     @Synchronized
     fun disableAllInPack(moduleId: String) {
-        val record = loadedModules[moduleId] ?: return
+        val record = getModule(moduleId) ?: return
         for (fid in record.featuresById.keys) {
             disableFeature(moduleId, fid)
         }
@@ -1118,7 +1171,7 @@ class PlatformRuntime(
         if (currentProvider != null && currentProvider != newModuleId) {
             disableFeature(currentProvider, resolvedSlot)
         }
-        for (mod in loadedModules.values) {
+        for (mod in loadedModules()) {
             if (mod.manifest.id != newModuleId &&
                 mod.featuresById.containsKey(resolvedSlot) &&
                 featureState(mod.manifest.id, resolvedSlot) == LifecycleState.ENABLED
@@ -1223,13 +1276,20 @@ class PlatformRuntime(
         for (scheduler in activeSchedulers.values) {
             scheduler.onHostTick()
         }
-        if (configDirty && tickCount % 40L == 0L) {
+        if (tickCount % 40L == 0L && hasUnqueuedConfigMutations()) {
             val now = System.currentTimeMillis()
             if (now - lastConfigSaveMs >= 1500L) {
                 saveConfigAsync()
             }
         }
     }
+
+    private fun hasUnqueuedConfigMutations(): Boolean = synchronized(configSaveLock) {
+        !configReadOnlyFutureSchema && configMutationSeq.get() > lastQueuedMutationSeq
+    }
+
+    fun hasUnsavedConfigMutations(): Boolean =
+        !configReadOnlyFutureSchema && configMutationSeq.get() > lastWrittenMutationSeq
 
     fun renderHudWidgets(ctx: HudRenderContext2D, previewMode: Boolean = false) {
         for (entry in activeHudWidgets) {
@@ -1346,8 +1406,9 @@ class PlatformRuntime(
         val matchingField = if (exactMatch != null) {
             exactMatch
         } else {
+            val multiSeen = featureMultiKeybindsSeen[kb.key] == true
             val featureRegisteredCount = activeKeybinds.count { it.key == kb.key }
-            if (featureRegisteredCount <= 1 && kbFields.size == 1) kbFields.first() else null
+            if (!multiSeen && featureRegisteredCount <= 1 && kbFields.size == 1) kbFields.first() else null
         }
         if (matchingField != null && cfg != null) {
             return cfg.getKeybind(matchingField.key, matchingField.defaultValue)
@@ -1356,29 +1417,29 @@ class PlatformRuntime(
     }
 
     private fun resolveFeatureToggleKeyCode(moduleId: String, featureId: String): Int {
+        // Inactive canonical providers must NEVER hijack default or toggle keybinds from the active provider
+        val canonicalSlot = CanonicalSlots.find(featureId)
+        if (canonicalSlot != null && activeProviderForSlot(canonicalSlot.id) != moduleId) {
+            return -1
+        }
         val cfg = getFeatureConfig(moduleId, featureId) ?: return -1
         val explicitToggle = cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, UNSET_KEYBIND_SENTINEL)
         if (explicitToggle != UNSET_KEYBIND_SENTINEL) {
             return explicitToggle
         }
         val schema = getFeatureSchema(moduleId, featureId)
-        val firstKbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
-        if (firstKbField != null) {
-            val fKey = FeatureKey(moduleId, featureId)
-            // If feature is disabled or has no registered keybind callback, let its primary KeybindField toggle it
-            if (featureState(moduleId, featureId) != LifecycleState.ENABLED || activeKeybinds.none { it.key == fKey }) {
-                return cfg.getKeybind(firstKbField.key, firstKbField.defaultValue)
-            }
+        // Features with explicit KeybindFields manage their own action binds; only fall back to descriptor defaultKeybind when none exist
+        if (schema.fields.any { it is KeybindField }) {
             return -1
         }
-        val defaultBind = loadedModules[moduleId]?.featuresById?.get(featureId)?.descriptor?.defaultKeybind
+        val defaultBind = getModule(moduleId)?.featuresById?.get(featureId)?.descriptor?.defaultKeybind
         return parseDefaultKeybindName(defaultBind)
     }
 
     /**
      * Collects all currently bound input codes across registered feature keybinds,
-     * feature default keybinds, disabled KeybindField fallbacks, and universal feature-toggle
-     * keybinds (`_strata_toggle_keybind`), including negative encoded SDL3 mouse buttons.
+     * active-provider default keybinds, and universal feature-toggle keybinds
+     * (`_strata_toggle_keybind`), including negative encoded SDL3 mouse buttons.
      */
     fun activeEncodedKeybindCodes(): Set<Int> {
         val codes = linkedSetOf<Int>()
@@ -1386,7 +1447,7 @@ class PlatformRuntime(
             val code = resolveEffectiveKeybindCode(kb)
             if (isBindableCode(code)) codes.add(code)
         }
-        for (mod in loadedModules.values.toList()) {
+        for (mod in loadedModules()) {
             for (fid in mod.featuresById.keys) {
                 val toggleCode = resolveFeatureToggleKeyCode(mod.manifest.id, fid)
                 if (isBindableCode(toggleCode)) codes.add(toggleCode)
@@ -1404,14 +1465,19 @@ class PlatformRuntime(
                 boundary.execute(kb.key, "keybind:${kb.keybindId}") { kb.onPress() }
             }
         }
-        for (mod in loadedModules.values.toList()) {
+        // Snapshot toggle targets BEFORE mutating feature/provider state so one toggle cannot cascade into another
+        val toggleTargets = mutableListOf<FeatureKey>()
+        for (mod in loadedModules()) {
             for (fid in mod.featuresById.keys) {
                 val fKey = FeatureKey(mod.manifest.id, fid)
                 if (fKey in handledFeatures) continue
                 if (resolveFeatureToggleKeyCode(mod.manifest.id, fid) == keyCode) {
-                    toggleFeature(mod.manifest.id, fid)
+                    toggleTargets.add(fKey)
                 }
             }
+        }
+        for (target in toggleTargets) {
+            toggleFeature(target.moduleId, target.featureId)
         }
     }
 
@@ -1422,8 +1488,12 @@ class PlatformRuntime(
         synchronized(configSaveLock) {
             configWriterExecutor.shutdown()
         }
-        runCatching { configWriterExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
-        if (configDirty && !configReadOnlyFutureSchema) {
+        try {
+            configWriterExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        if (hasUnsavedConfigMutations()) {
             saveConfig()
         }
         loadedModules().map { it.manifest.id }.forEach { unloadModule(it) }
@@ -1746,6 +1816,9 @@ class PlatformRuntime(
         ): KeybindHandle {
             val reg = RegisteredKeybind(key, keybindId, displayName, defaultKeyCode) { onPress.onPress() }
             activeKeybinds.add(reg)
+            if (activeKeybinds.count { it.key == key } > 1) {
+                featureMultiKeybindsSeen[key] = true
+            }
             val h = tracker.track("keybind:$keybindId") { activeKeybinds.remove(reg) }
             return object : KeybindHandle {
                 override val keybindId: String = keybindId
@@ -1897,6 +1970,7 @@ class PlatformRuntime(
                 "LALT" -> 226
                 "RALT" -> 230
                 "MIDDLE" -> -102
+                "RIGHT" -> -103
                 "MOUSE4" -> -104
                 "MOUSE5" -> -105
                 "MOUSE6" -> -106

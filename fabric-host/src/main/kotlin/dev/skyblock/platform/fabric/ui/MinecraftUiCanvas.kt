@@ -61,6 +61,8 @@ class GuiGraphicsUiCanvas(
         argb: Int,
         roundTop: Boolean,
         roundBottom: Boolean,
+        roundLeft: Boolean,
+        roundRight: Boolean,
     ): Boolean = UiSurfaceTextureAtlas.drawRoundedFill(
         graphics = graphics,
         x = x.roundToInt(),
@@ -71,6 +73,8 @@ class GuiGraphicsUiCanvas(
         argb = argb,
         roundTop = roundTop,
         roundBottom = roundBottom,
+        roundLeft = roundLeft,
+        roundRight = roundRight,
     )
 
     override fun strokeRoundedSurface(

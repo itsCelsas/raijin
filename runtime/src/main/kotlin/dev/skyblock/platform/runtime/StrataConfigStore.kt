@@ -30,7 +30,7 @@ data class PersistedStrataState(
 
 data class ConfigLoadOutcome(
     val state: PersistedStrataState?,
-    val unsupportedFutureSchemaVersion: Int? = null,
+    val unsupportedFutureSchemaVersion: Long? = null,
 )
 
 /**
@@ -114,8 +114,8 @@ object StrataConfigStore {
             val parsed = JsonParser.parseString(raw)
             if (!parsed.isJsonObject) throw JsonParseException("Root JSON must be an object")
             val root = parsed.asJsonObject
-            val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asInt ?: SCHEMA_VERSION
-            if (version > SCHEMA_VERSION) {
+            val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asLong ?: SCHEMA_VERSION.toLong()
+            if (version > SCHEMA_VERSION.toLong()) {
                 // Newer schema version from a future Strata build: do NOT quarantine or overwrite user config
                 return ConfigLoadOutcome(state = null, unsupportedFutureSchemaVersion = version)
             }

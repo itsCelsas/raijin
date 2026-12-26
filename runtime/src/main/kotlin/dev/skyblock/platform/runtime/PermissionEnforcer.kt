@@ -238,6 +238,7 @@ class JdkWebSocketTransport(
 
             override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
                 textBuffer.setLength(0)
+                textBuffer.trimToSize()
                 open.set(false)
                 disposed.set(true)
                 listener.onClosed(statusCode, reason)
@@ -246,6 +247,7 @@ class JdkWebSocketTransport(
 
             override fun onError(webSocket: WebSocket, error: Throwable) {
                 textBuffer.setLength(0)
+                textBuffer.trimToSize()
                 open.set(false)
                 listener.onError(error.message ?: error::class.simpleName.orEmpty())
             }

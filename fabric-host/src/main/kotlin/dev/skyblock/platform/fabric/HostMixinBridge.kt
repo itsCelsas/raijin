@@ -352,9 +352,14 @@ class HostMixinBridge(
             Thread.currentThread() === ct
         } else {
             try {
+                // In headless JUnit tests, Minecraft.getInstance() returns null (throwing NPE) or fails class init
                 net.minecraft.client.Minecraft.getInstance().isSameThread
-            } catch (_: Throwable) {
-                true // Headless unit test JVM with no Minecraft instance
+            } catch (_: NullPointerException) {
+                true
+            } catch (_: NoClassDefFoundError) {
+                true
+            } catch (_: ExceptionInInitializerError) {
+                true
             }
         }
         if (!onClientThread) {

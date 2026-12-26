@@ -712,9 +712,12 @@ class HudEditorController(
 
     fun scaleByScroll(mouseX: Double, mouseY: Double, deltaY: Double, viewportWidth: Int, viewportHeight: Int): Boolean {
         val target = hitTest(mouseX, mouseY, viewportWidth, viewportHeight)
-            ?: selectedAnchorKey?.let { key -> widgets().firstOrNull { it.widget.anchorKey == key } }
+            ?: selectedAnchorKey?.let { key ->
+                widgets().firstOrNull { it.widget.anchorKey == key && anchorFor(it, viewportWidth, viewportHeight).visible }
+            }
             ?: return false
         val cur = anchorFor(target, viewportWidth, viewportHeight)
+        if (!cur.visible) return false
         val step = if (deltaY > 0.0) 0.05 else -0.05
         val nextScale = (Math.round((cur.scale + step) * 20.0) / 20.0).coerceIn(0.5, 3.0)
         if (abs(nextScale - cur.scale) < 0.001) return false
@@ -730,6 +733,7 @@ class HudEditorController(
         val key = selectedAnchorKey ?: return false
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return false
         val cur = anchorFor(reg, viewportWidth, viewportHeight)
+        if (!cur.visible) return false
         val updated = cur.copy(x = cur.x + dx, y = cur.y + dy)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
@@ -779,6 +783,9 @@ class HudEditorController(
         val cur = anchorFor(reg)
         runtime.updateHudAnchor(cur.copy(visible = false))
         pushUndoSnapshot(cur)
+        if (selectedAnchorKey == anchorKey) {
+            selectedAnchorKey = null
+        }
         contextMenu = null
     }
 

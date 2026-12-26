@@ -46,17 +46,20 @@ object UiSurfaceTextureAtlas {
     private val ID_CHECKER = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_alpha_checker")
 
     private var initialized = false
+    @Volatile
+    private var initFailed = false
     private val registeredIds = mutableListOf<Identifier>()
     private val textures = mutableListOf<DynamicTexture>()
 
     fun ensureInitialized(): Boolean {
         if (initialized) return true
+        if (initFailed) return false
         val mc = try {
             Minecraft.getInstance()
         } catch (_: Throwable) {
             return false
         }
-        val tm = mc.textureManager ?: return false
+        val tm = mc.textureManager
 
         try {
             register(tm, ID_ROUNDED_FILL, "strata-ui-rounded-fill", buildRoundedFillImage())
@@ -73,6 +76,7 @@ object UiSurfaceTextureAtlas {
             return true
         } catch (_: Throwable) {
             release(mc)
+            initFailed = true
             return false
         }
     }
@@ -120,6 +124,7 @@ object UiSurfaceTextureAtlas {
         registeredIds.clear()
         textures.clear()
         initialized = false
+        initFailed = false
     }
 
     fun drawRoundedFill(
@@ -132,10 +137,12 @@ object UiSurfaceTextureAtlas {
         argb: Int,
         roundTop: Boolean = true,
         roundBottom: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
     ): Boolean {
         if (w <= 0 || h <= 0 || ((argb ushr 24) and 0xFF) == 0) return true
         // Fast path for thin accents, dividers, and scrollbars where corners are sub-pixel
-        if (min(w, h) <= 4 || radius <= 1.2f || (!roundTop && !roundBottom)) {
+        if (min(w, h) <= 4 || radius <= 1.2f || (!roundTop && !roundBottom) || (!roundLeft && !roundRight)) {
             graphics.fill(x, y, x + w, y + h, argb)
             return true
         }
@@ -155,6 +162,8 @@ object UiSurfaceTextureAtlas {
             sideCorner = r,
             argb = argb,
             drawCenter = true,
+            leftCorner = if (roundLeft) r else 0,
+            rightCorner = if (roundRight) r else 0,
         )
         return true
     }
@@ -369,16 +378,21 @@ object UiSurfaceTextureAtlas {
         sideCorner: Int,
         argb: Int,
         drawCenter: Boolean,
+        leftCorner: Int = sideCorner,
+        rightCorner: Int = sideCorner,
     ) {
-        val rawSide = sideCorner.coerceIn(0, w / 2)
+        val rawLeft = leftCorner.coerceIn(0, w / 2)
+        val rawRight = rightCorner.coerceIn(0, w - rawLeft)
         val rawTop = topCorner.coerceIn(0, h / 2)
         val rawBot = bottomCorner.coerceIn(0, h - rawTop)
         // Keep corners uniform when drawing borders so rounded corners never stretch asymmetrically
-        val cSide = if (!drawCenter && rawTop > 0 && rawBot > 0) min(rawSide, min(rawTop, rawBot)) else rawSide
-        val cTop = if (!drawCenter && rawTop > 0) min(rawTop, cSide) else rawTop
-        val cBot = if (!drawCenter && rawBot > 0) min(rawBot, cSide) else rawBot
+        val minSide = min(rawLeft, rawRight)
+        val cLeft = if (!drawCenter && rawTop > 0 && rawBot > 0) min(rawLeft, min(rawTop, rawBot)) else rawLeft
+        val cRight = if (!drawCenter && rawTop > 0 && rawBot > 0) min(rawRight, min(rawTop, rawBot)) else rawRight
+        val cTop = if (!drawCenter && rawTop > 0) min(rawTop, minSide) else rawTop
+        val cBot = if (!drawCenter && rawBot > 0) min(rawBot, minSide) else rawBot
 
-        val midW = (w - cSide * 2).coerceAtLeast(0)
+        val midW = (w - cLeft - cRight).coerceAtLeast(0)
         val midH = (h - cTop - cBot).coerceAtLeast(0)
         val texMid = texSize - texCorner * 2
 
@@ -397,21 +411,21 @@ object UiSurfaceTextureAtlas {
         }
 
         if (cTop > 0) {
-            slice(x, y, cSide, cTop, 0, 0, texCorner, texCorner)
-            slice(x + cSide, y, midW, cTop, texCorner, 0, texMid, texCorner)
-            slice(x + w - cSide, y, cSide, cTop, texSize - texCorner, 0, texCorner, texCorner)
+            if (cLeft > 0) slice(x, y, cLeft, cTop, 0, 0, texCorner, texCorner)
+            slice(x + cLeft, y, midW, cTop, texCorner, 0, texMid, texCorner)
+            if (cRight > 0) slice(x + w - cRight, y, cRight, cTop, texSize - texCorner, 0, texCorner, texCorner)
         }
         if (midH > 0) {
-            slice(x, y + cTop, cSide, midH, 0, texCorner, texCorner, texMid)
+            if (cLeft > 0) slice(x, y + cTop, cLeft, midH, 0, texCorner, texCorner, texMid)
             if (drawCenter) {
-                slice(x + cSide, y + cTop, midW, midH, texCorner, texCorner, texMid, texMid)
+                slice(x + cLeft, y + cTop, midW, midH, texCorner, texCorner, texMid, texMid)
             }
-            slice(x + w - cSide, y + cTop, cSide, midH, texSize - texCorner, texCorner, texCorner, texMid)
+            if (cRight > 0) slice(x + w - cRight, y + cTop, cRight, midH, texSize - texCorner, texCorner, texCorner, texMid)
         }
         if (cBot > 0) {
-            slice(x, y + h - cBot, cSide, cBot, 0, texSize - texCorner, texCorner, texCorner)
-            slice(x + cSide, y + h - cBot, midW, cBot, texCorner, texSize - texCorner, texMid, texCorner)
-            slice(x + w - cSide, y + h - cBot, cSide, cBot, texSize - texCorner, texSize - texCorner, texCorner, texCorner)
+            if (cLeft > 0) slice(x, y + h - cBot, cLeft, cBot, 0, texSize - texCorner, texCorner, texCorner)
+            slice(x + cLeft, y + h - cBot, midW, cBot, texCorner, texSize - texCorner, texMid, texCorner)
+            if (cRight > 0) slice(x + w - cRight, y + h - cBot, cRight, cBot, texSize - texCorner, texSize - texCorner, texCorner, texCorner)
         }
     }
 
