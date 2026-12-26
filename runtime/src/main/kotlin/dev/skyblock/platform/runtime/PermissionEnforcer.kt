@@ -692,6 +692,8 @@ class TieredChatGateway(
             "/pl",
             "/chat",
             "/secrets",
+            "/rng",
+            "/stats",
         )
 
         val DESTRUCTIVE_SINGLE_COMMANDS: Set<String> = setOf(

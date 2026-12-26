@@ -285,8 +285,9 @@ object SkyblockPlatformMod : ClientModInitializer {
             lastChatComponent = null
             lastChatResult = null
             if (!runtime.hasIncomingChatListeners()) return@register true
+            val raw = FabricSkyblockStateParser.toLegacyFormattedString(message)
             val plain = FabricSkyblockStateParser.stripFormatting(message.string)
-            val result = runtime.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
+            val result = runtime.dispatchIncomingChat(ChatMessage(raw, plain, isActionBar = overlay))
             if (result !is ChatInterceptResult.Cancel) {
                 lastChatComponent = message
                 lastChatResult = result
@@ -301,8 +302,9 @@ object SkyblockPlatformMod : ClientModInitializer {
             lastChatResult = null
             if (!runtime.hooks.hasIncomingChatHooks()) return@register message
             val result = cached ?: run {
+                val raw = FabricSkyblockStateParser.toLegacyFormattedString(message)
                 val plain = FabricSkyblockStateParser.stripFormatting(message.string)
-                runtime.hooks.dispatchIncomingChat(ChatMessage(message.string, plain, isActionBar = overlay))
+                runtime.hooks.dispatchIncomingChat(ChatMessage(raw, plain, isActionBar = overlay))
             }
             if (result is ChatInterceptResult.Rewrite) Component.literal(result.replacementText) else message
         }

@@ -237,6 +237,7 @@ class HostMixinBridge(
     fun dispatchEntityRenderFor(entity: Entity): EntityRenderOverride? {
         val rt = runtimeProvider() ?: return null
         if (!rt.hooks.hasEntityRenderHooks()) return null
+        if (entityRenderGate.isActive()) return null
         val onRenderThread = entityCacheThread === Thread.currentThread() && entityCacheFrameId > 0L
         if (onRenderThread) {
             val slot = entityOverrideFrameCache.lookupSlot(entity.id)
@@ -485,5 +486,45 @@ class HostMixinBridge(
         private val NO_OP_VANILLA_HUD = VanillaHudOverride()
         private val NO_OP_VISUAL_ENV = VisualEnvironmentOverride()
         private val NO_OP_CONTAINER_PRE_RENDER = ContainerScreenRenderResult()
+
+        @JvmStatic
+        fun shouldUseTranslucentEntityRenderType(tintColor: Int?, opacity: Float): Boolean {
+            if (opacity < 0.999f) return true
+            if (tintColor != null) {
+                val alpha = (tintColor ushr 24) and 0xFF
+                if (alpha in 1..254) return true
+            }
+            return false
+        }
+
+        @JvmStatic
+        fun combineEntityTintAndOpacity(baseTint: Int, tintColor: Int?, opacity: Float): Int {
+            var result = baseTint
+            if (tintColor != null) {
+                val normalized = if ((tintColor ushr 24) == 0) {
+                    0xFF000000.toInt() or (tintColor and 0x00FFFFFF)
+                } else {
+                    tintColor
+                }
+                result = multiplyArgb(result, normalized)
+            }
+            if (opacity < 0.999f) {
+                val clamped = opacity.coerceIn(0f, 1f)
+                val origA = (result ushr 24) and 0xFF
+                val scaledA = (origA * clamped).toInt().coerceIn(0, 255)
+                result = (scaledA shl 24) or (result and 0x00FFFFFF)
+            }
+            return result
+        }
+
+        private fun multiplyArgb(c1: Int, c2: Int): Int {
+            if (c1 == -1) return c2
+            if (c2 == -1) return c1
+            val a = (((c1 ushr 24) and 0xFF) * ((c2 ushr 24) and 0xFF)) / 255
+            val r = (((c1 ushr 16) and 0xFF) * ((c2 ushr 16) and 0xFF)) / 255
+            val g = (((c1 ushr 8) and 0xFF) * ((c2 ushr 8) and 0xFF)) / 255
+            val b = ((c1 and 0xFF) * (c2 and 0xFF)) / 255
+            return (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
     }
 }

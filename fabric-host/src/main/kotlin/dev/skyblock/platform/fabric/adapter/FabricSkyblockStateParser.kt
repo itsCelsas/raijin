@@ -46,6 +46,8 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.boss.wither.WitherBoss
 import net.minecraft.world.entity.decoration.ItemFrame
+import net.minecraft.world.entity.item.ItemEntity
+import net.minecraft.world.entity.monster.Enderman
 import net.minecraft.world.entity.monster.zombie.Zombie
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
@@ -241,7 +243,9 @@ object FabricSkyblockStateParser {
         return SkyblockPlatformMod.mixinBridge.entityRenderGate.withSuppressed {
             val living = e as? LivingEntity
             val bb = e.boundingBox
-            val customNameStr = e.customName?.string
+            val customNameComponent = e.customName
+            val customNameStr = customNameComponent?.string
+            val formattedCustomNameStr = customNameComponent?.let { toLegacyFormattedString(it) }
             val playerName = (e as? Player)?.gameProfile?.name
             val displayNameStr = resolveEntityDisplayName(
                 isPlayer = e is Player,
@@ -257,6 +261,12 @@ object FabricSkyblockStateParser {
             val itemFrame = e as? ItemFrame
             val wither = e as? WitherBoss
             val headItem = living?.let { parseItemOrNull(it.getItemBySlot(EquipmentSlot.HEAD)) }
+            val droppedItem = (e as? ItemEntity)?.let { parseItemOrNull(it.item) }
+            val carriedBlockId = (e as? Enderman)?.carriedBlock?.let {
+                BuiltInRegistries.BLOCK.getKey(it.block).toString()
+            }
+            val hurtTime = living?.hurtTime ?: 0
+            val isGlowing = e.isCurrentlyGlowing
             EntitySnapshot(
                 entityId = e.id,
                 uuid = e.stringUUID,
@@ -285,6 +295,11 @@ object FabricSkyblockStateParser {
                 witherInvulnerableTicks = wither?.invulnerableTicks ?: 0,
                 gameProfileName = playerName,
                 bbHeight = e.bbHeight,
+                formattedCustomName = formattedCustomNameStr,
+                droppedItem = droppedItem,
+                carriedBlockId = carriedBlockId,
+                hurtTime = hurtTime,
+                isGlowing = isGlowing,
             )
         }
     }
@@ -609,15 +624,18 @@ object FabricSkyblockStateParser {
         val scoreboard = level.scoreboard
         val objective = scoreboard.getDisplayObjective(DisplaySlot.SIDEBAR) ?: return ScoreboardSnapshot()
         val title = stripFormatting(objective.displayName.string)
-        val entries = scoreboard.listPlayerScores(objective)
-            .sortedByDescending { it.value() }
-            .map { entry ->
-                val team = scoreboard.getPlayersTeam(entry.owner())
-                val formatted = PlayerTeam.formatNameForTeam(team, entry.ownerName()).string
-                stripFormatting(formatted).trim()
+        val plainLines = mutableListOf<String>()
+        val formattedLines = mutableListOf<String>()
+        for (entry in scoreboard.listPlayerScores(objective).sortedByDescending { it.value() }) {
+            val team = scoreboard.getPlayersTeam(entry.owner())
+            val component = PlayerTeam.formatNameForTeam(team, entry.ownerName())
+            val plain = stripFormatting(component.string).trim()
+            if (plain.isNotEmpty()) {
+                plainLines.add(plain)
+                formattedLines.add(toLegacyFormattedString(component).trim())
             }
-            .filter { it.isNotEmpty() }
-        return ScoreboardSnapshot(title = title, lines = entries)
+        }
+        return ScoreboardSnapshot(title = title, lines = plainLines, formattedLines = formattedLines)
     }
 
     private fun extractTablist(mc: Minecraft): TablistSnapshot {

@@ -31,6 +31,8 @@
     "EntityAccessor",
     "EntityMixin",
     "EntityRendererMixin",
+    "LivingEntityRenderStateMixin",
+    "LivingEntityRendererMixin",
     "AvatarRenderStateMixin",
     "AvatarRendererMixin",
     "TextDisplayRendererMixin",

@@ -23,6 +23,7 @@ import net.minecraft.gizmos.TextGizmo
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.Vec3
+import org.joml.Quaternionf
 import org.joml.Vector3f
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -527,7 +528,7 @@ class FabricWorldRenderContext3D(
                 }
                 is WorldDrawCommand.Tracer -> {
                     val cam = cameraState.pos
-                    val start = Vec3(cam.x, cam.y, cam.z)
+                    val start = computeTracerStart(Vec3d(cam.x, cam.y, cam.z), cameraState.orientation).toMc()
                     throughWall.addLine(start, cmd.target.toMc(), cmd.argb, cmd.lineWidth)
                 }
                 is WorldDrawCommand.Beacon -> {
@@ -669,6 +670,23 @@ class FabricWorldRenderContext3D(
                 ),
                 argb,
                 thickness,
+            )
+        }
+    }
+
+    companion object {
+        const val TRACER_NEAR_PLANE_OFFSET: Double = 0.5
+
+        fun computeTracerStart(
+            cameraPos: Vec3d,
+            orientation: Quaternionf,
+            offset: Double = TRACER_NEAR_PLANE_OFFSET,
+        ): Vec3d {
+            val forward = Vector3f(0f, 0f, -1f).rotate(orientation)
+            return Vec3d(
+                cameraPos.x + forward.x * offset,
+                cameraPos.y + forward.y * offset,
+                cameraPos.z + forward.z * offset,
             )
         }
     }

@@ -78,9 +78,10 @@ data class SkyblockItem(
     val mapId: Int? = null,
 )
 
-data class ScoreboardSnapshot(
+data class ScoreboardSnapshot @JvmOverloads constructor(
     val title: String = "",
     val lines: List<String> = emptyList(),
+    val formattedLines: List<String> = lines,
 )
 
 data class TablistSnapshot(
@@ -192,6 +193,11 @@ data class EntitySnapshot(
     val witherInvulnerableTicks: Int = 0,
     val gameProfileName: String? = null,
     val bbHeight: Float = 1.8f,
+    val formattedCustomName: String? = customName,
+    val droppedItem: SkyblockItem? = null,
+    val carriedBlockId: String? = null,
+    val hurtTime: Int = 0,
+    val isGlowing: Boolean = false,
 )
 
 data class PlayerSnapshot(
