@@ -11,7 +11,8 @@ import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
 
 /**
- * Unobstructed Unified HUD Editor screen implementing `03-hud-editor-overlay.svg`.
+ * Unobstructed 2040 Spatial HUD Studio screen with reusable canvas, floating widget inspector pill,
+ * responsive toolbar (Undo/Redo/Help), and zero-allocation per-frame rendering.
  */
 class HudEditorScreen(
     private val controller: HudEditorController,
@@ -22,6 +23,7 @@ class HudEditorScreen(
     private var draggingContextScale: Boolean = false
     private var draggingHiddenScrollbar: Boolean = false
     private val renderer = HudEditorRenderer(SkyblockPlatformMod.runtime, controller)
+    private var reusableCanvas: GuiGraphicsUiCanvas? = null
 
     private fun endAllActiveDrags() {
         draggingHiddenScrollbar = false
@@ -39,6 +41,7 @@ class HudEditorScreen(
         endAllActiveDrags()
         controller.contextMenu = null
         controller.hiddenDrawerOpen = false
+        controller.shortcutsHelpOpen = false
         controller.clearResetConfirm()
         SkyblockPlatformMod.runtime.saveConfigAsync()
         super.removed()
@@ -58,8 +61,9 @@ class HudEditorScreen(
         val hudCtx = SkyblockPlatformMod.versionAdapter.createHudContext(graphics, tokens)
         SkyblockPlatformMod.runtime.renderHudWidgets(hudCtx, previewMode = true)
 
-        // Render SVG-faithful HUD editor overlays, handles, context menu, and bottom bar
-        val canvas = GuiGraphicsUiCanvas(graphics, font)
+        // Reuse GuiGraphicsUiCanvas without per-frame allocations
+        val canvas = reusableCanvas?.also { it.rebind(graphics, font) }
+            ?: GuiGraphicsUiCanvas(graphics, font).also { reusableCanvas = it }
         renderer.render(canvas, width, height, mouseX, mouseY)
     }
 
@@ -69,26 +73,30 @@ class HudEditorScreen(
         val isLeft = event.button() == InputConstants.MOUSE_BUTTON_LEFT
         val isRight = event.button() == InputConstants.MOUSE_BUTTON_RIGHT
 
-        // 1. Bottom bar hit test (shared layout with renderer!)
+        // 1. Toolbar hit test (dismisses stale contextMenu on ANY toolbar click!)
         val bar = controller.computeBottomBarLayout(width, height)
         if (bar.barRect.contains(mx, my)) {
             if (isLeft) {
+                controller.contextMenu = null
+                val clickedHelp = bar.helpRect?.contains(mx, my) == true
+                if (!clickedHelp) controller.shortcutsHelpOpen = false
                 val clickedReset = bar.resetAllRect?.contains(mx, my) == true
                 if (!clickedReset) controller.clearResetConfirm()
                 when {
                     bar.snapRect.contains(mx, my) -> controller.snapEnabled = !controller.snapEnabled
                     bar.gridRect.contains(mx, my) -> controller.showGrid = !controller.showGrid
                     bar.hiddenRect.contains(mx, my) -> {
-                        controller.contextMenu = null
                         controller.hiddenDrawerOpen = !controller.hiddenDrawerOpen
                     }
                     bar.profileRect.contains(mx, my) -> controller.cycleProfile()
                     bar.undoRect?.contains(mx, my) == true -> controller.undo()
+                    bar.redoRect?.contains(mx, my) == true -> controller.redo()
                     clickedReset -> {
                         if (controller.isResetConfirmArmed()) controller.resetAllPositions()
                         else controller.armResetConfirm()
                     }
                     bar.flipRect?.contains(mx, my) == true -> controller.toggleToolbarPosition()
+                    clickedHelp -> controller.shortcutsHelpOpen = !controller.shortcutsHelpOpen
                     bar.doneRect.contains(mx, my) -> onDone()
                 }
             }
@@ -96,7 +104,13 @@ class HudEditorScreen(
         }
         controller.clearResetConfirm()
 
-        // 1b. Hidden Widgets Popover hit test (supports interactive click+drag scrollbar without triggering row clicks!)
+        // 1a. Shortcut Help popover click handling
+        controller.computeShortcutsHelpRect(width, height)?.let { hr ->
+            if (hr.contains(mx, my)) return true
+            controller.shortcutsHelpOpen = false
+        }
+
+        // 1b. Hidden Widgets Popover hit test
         controller.computeHiddenDrawerRect(width, height)?.let { dr ->
             if (dr.contains(mx, my)) {
                 if (isLeft) {
@@ -132,11 +146,10 @@ class HudEditorScreen(
             }
         }
 
-        // 2. Context menu & provider submenu hit test (blocks click-through to widgets beneath)
+        // 2. Context menu & provider submenu hit test
         controller.contextMenu?.let { menu ->
             val layout = controller.computeContextMenuLayout(menu, width, height)
 
-            // Provider picker submenu
             layout.providerSubmenuRect?.let { sub ->
                 if (sub.contains(mx, my)) {
                     if (isLeft) {
@@ -183,6 +196,20 @@ class HudEditorScreen(
             }
         }
 
+        // 2b. Floating Selected Widget Inspector Pill (Center H / Center V / Settings)
+        if (isLeft) {
+            controller.computeSelectedInspectorPill(width, height)?.let { pill ->
+                if (pill.pillRect.contains(mx, my)) {
+                    when {
+                        pill.centerHRect.contains(mx, my) -> controller.alignSelectedCenterHorizontal(width, height)
+                        pill.centerVRect.contains(mx, my) -> controller.alignSelectedCenterVertical(width, height)
+                        pill.settingsRect.contains(mx, my) -> onOpenSettingsFor(pill.moduleId, pill.featureId)
+                    }
+                    return true
+                }
+            }
+        }
+
         // 3. Corner resize handles on selected widget (left-click)
         if (isLeft && controller.beginResize(mx, my, width, height)) {
             return true
@@ -200,7 +227,7 @@ class HudEditorScreen(
         val maxScroll = controller.hiddenDrawerMaxScroll
         if (maxScroll <= 0 || contentH <= 0) return
         val visibleFrac = ((contentH - maxScroll).toDouble() / contentH.toDouble()).coerceIn(0.14, 1.0)
-        val thumbH = (listH * visibleFrac).toInt().coerceIn(18, listH)
+        val thumbH = (listH * visibleFrac).toInt().coerceIn(18.coerceAtMost(listH.coerceAtLeast(4)), listH)
         val travel = (listH - thumbH).coerceAtLeast(1)
         val frac = ((mouseY - listTop - thumbH / 2.0) / travel.toDouble()).coerceIn(0.0, 1.0)
         controller.hiddenDrawerScrollOffset = (frac * maxScroll).toInt().coerceIn(0, maxScroll)
@@ -246,7 +273,7 @@ class HudEditorScreen(
                 return controller.scrollHiddenDrawer(verticalAmount)
             }
         }
-        if (controller.contextMenu == null && !controller.hiddenDrawerOpen) {
+        if (controller.contextMenu == null && !controller.hiddenDrawerOpen && !controller.shortcutsHelpOpen) {
             if (controller.scaleByScroll(mouseX, mouseY, verticalAmount, width, height)) {
                 return true
             }
@@ -265,6 +292,10 @@ class HudEditorScreen(
             }
             if (controller.hiddenDrawerOpen) {
                 controller.hiddenDrawerOpen = false
+                return true
+            }
+            if (controller.shortcutsHelpOpen) {
+                controller.shortcutsHelpOpen = false
                 return true
             }
             onDone()

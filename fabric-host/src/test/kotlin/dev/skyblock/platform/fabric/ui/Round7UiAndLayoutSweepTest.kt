@@ -266,4 +266,103 @@ class Round7UiAndLayoutSweepTest {
 
         runtime.shutdown()
     }
+
+    @Test
+    fun `HUD Studio toolbar has zero collisions down to 285x160 and supports grid snap, coalesced undo, relative anchors, and Bot preservation`(@TempDir dir: Path) {
+        val runtime = PlatformRuntime(dir)
+        runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
+        runtime.enableFeature("platform-core", "hud.stats_bar")
+        val hud = HudEditorController(runtime)
+        val renderer = HudEditorRenderer(runtime, hud)
+        val canvas = makeTestCanvas()
+        val statsReg = hud.widgets().first { it.widget.anchorKey == "hud.stats_bar.main" }
+
+        // 1. Toolbar zero-collision sweep from 285x160 (854x480 Scale 3) up to 960x540
+        for ((vw, vh) in listOf(285 to 160, 320 to 180, 427 to 240, 640 to 360, 960 to 540)) {
+            for (top in listOf(false, true)) {
+                hud.toolbarAtTop = top
+                val bar = hud.computeBottomBarLayout(vw, vh)
+                assertTrue(bar.barRect.x >= 0 && bar.barRect.right <= vw && bar.barRect.y >= 0 && bar.barRect.bottom <= vh,
+                    "Toolbar escaped ${vw}x${vh}: ${bar.barRect}")
+                val buttons = listOfNotNull(
+                    bar.snapRect, bar.gridRect, bar.hiddenRect, bar.profileRect,
+                    bar.undoRect, bar.redoRect, bar.resetAllRect, bar.helpRect, bar.flipRect, bar.doneRect,
+                )
+                for (b in buttons) {
+                    assertTrue(b.x >= bar.barRect.x && b.right <= bar.barRect.right,
+                        "Button $b escaped toolbar ${bar.barRect} at ${vw}x${vh}")
+                }
+                for (i in 0 until buttons.lastIndex) {
+                    assertTrue(
+                        buttons[i].right <= buttons[i + 1].x,
+                        "Toolbar buttons collided at ${vw}x${vh}: ${buttons[i]} overlaps ${buttons[i + 1]}",
+                    )
+                }
+                // Render with selected widget pill & shortcut help popover open without throwing
+                hud.selectedAnchorKey = statsReg.widget.anchorKey
+                hud.shortcutsHelpOpen = false
+                renderer.render(canvas, vw, vh, 0, 0)
+                hud.shortcutsHelpOpen = true
+                val helpRect = hud.computeShortcutsHelpRect(vw, vh)!!
+                assertTrue(helpRect.x >= 0 && helpRect.right <= vw && helpRect.y >= 0 && helpRect.bottom <= vh)
+                renderer.render(canvas, vw, vh, 0, 0)
+                hud.shortcutsHelpOpen = false
+            }
+        }
+        hud.toolbarAtTop = false
+
+        // 2. Grid snapping when showGrid && snapEnabled
+        hud.showGrid = true
+        hud.snapEnabled = true
+        val startRect = hud.widgetRect(statsReg, 960, 540)
+        assertTrue(hud.beginDrag(startRect.centerX.toDouble(), startRect.centerY.toDouble(), 960, 540))
+        // Step = 32 at 960x540; drag so targetX is 162 (within 6px of 160 = 5*32), targetY is 98 (within 6px of 96 = 3*32)
+        val offX = startRect.centerX - startRect.x
+        val offY = startRect.centerY - startRect.y
+        hud.dragTo(162.0 + offX, 98.0 + offY, 960, 540)
+        assertEquals(160.0, hud.anchorFor(statsReg, 960, 540).x, 0.01, "Expected snap to 32px vertical grid line")
+        assertEquals(96.0, hud.anchorFor(statsReg, 960, 540).y, 0.01, "Expected snap to 32px horizontal grid line")
+        hud.endDrag(960, 540)
+
+        // 3. Coalesced undo for rapid nudges within 600ms
+        hud.selectedAnchorKey = statsReg.widget.anchorKey
+        val beforeNudgeX = hud.anchorFor(statsReg, 960, 540).x
+        for (i in 0 until 5) {
+            assertTrue(hud.nudgeSelected(2, 0, 960, 540, nowMs = 10_000L + i * 80L))
+        }
+        assertEquals(beforeNudgeX + 10.0, hud.anchorFor(statsReg, 960, 540).x, 0.01)
+        assertTrue(hud.undo(), "Single undo must revert all 5 rapid nudges together")
+        assertEquals(beforeNudgeX, hud.anchorFor(statsReg, 960, 540).x, 0.01)
+
+        // 4. Empty-canvas click must preserve manualBottomOverride when toolbar was forced to Bottom
+        hud.dragTo(160.0 + offX, 515.0 + offY, 960, 540) // drag into bottom zone
+        hud.beginDrag(startRect.centerX.toDouble(), startRect.centerY.toDouble(), 960, 540)
+        val curRect = hud.widgetRect(statsReg, 960, 540)
+        hud.beginDrag(curRect.centerX.toDouble(), curRect.centerY.toDouble(), 960, 540)
+        hud.dragTo(curRect.centerX.toDouble(), 520.0, 960, 540)
+        hud.endDrag(960, 540)
+        assertTrue(hud.isToolbarAtTop(), "Dragging widget into bottom zone auto-flips toolbar to top")
+        hud.toggleToolbarPosition() // User explicitly clicks Bot!
+        assertFalse(hud.isToolbarAtTop())
+        hud.beginDrag(2.0, 2.0, 960, 540) // Empty canvas click!
+        hud.endDrag(960, 540)
+        assertFalse(hud.isToolbarAtTop(), "Empty canvas click must NOT reset user's explicit Bot toolbar override")
+
+        // 5. 9-point relative right-edge anchoring survives 960x540 -> 640x360 viewport change
+        val rNow = hud.widgetRect(statsReg, 960, 540)
+        assertTrue(hud.beginDrag(rNow.centerX.toDouble(), rNow.centerY.toDouble(), 960, 540))
+        val targetRightX = 960.0 - statsReg.widget.baseWidth - 18.0
+        hud.dragTo(targetRightX + (rNow.centerX - rNow.x), 80.0 + (rNow.centerY - rNow.y), 960, 540)
+        hud.endDrag(960, 540)
+        val projectedSmall = hud.widgetRect(statsReg, 640, 360)
+        assertEquals((640 - 18).toDouble(), projectedSmall.right.toDouble(), 2.0, "Right-anchored widget should preserve 18px right margin at 640x360")
+
+        // 6. Center H / Center V alignment
+        hud.selectedAnchorKey = statsReg.widget.anchorKey
+        assertTrue(hud.alignSelectedCenterHorizontal(640, 360))
+        val centered = hud.widgetRect(statsReg, 640, 360)
+        assertEquals(320.0, centered.centerX.toDouble(), 2.0)
+
+        runtime.shutdown()
+    }
 }
