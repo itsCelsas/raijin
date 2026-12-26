@@ -411,7 +411,7 @@ class HudEditorRenderer(
         UiDrawPrimitives.drawVerticalDivider(canvas, bar.gridRect.right + 5, divY, divH, 0xFF263046.toInt())
 
         drawBarBtn(bar.hiddenRect, "Hidden (${controller.hiddenCount()})", active = controller.hiddenDrawerOpen, tipTitle = "Hidden Widgets", tipBody = "Show or restore hidden HUD widgets.")
-        drawBarBtn(bar.profileRect, runtime.activeProfileName, active = false, tipTitle = "Profile: ${runtime.activeProfileName}", tipBody = "Click to cycle active Strata profile.")
+        drawBarBtn(bar.profileRect, "Profile: ${runtime.activeProfileName}", active = false, tipTitle = "Profile: ${runtime.activeProfileName}", tipBody = "Click to cycle active Strata profile.")
         UiDrawPrimitives.drawVerticalDivider(canvas, bar.profileRect.right + 5, divY, divH, 0xFF263046.toInt())
 
         bar.undoRect?.let { drawBarBtn(it, "Undo", active = false, enabled = controller.canUndo, tipTitle = "Undo (Ctrl+Z)", tipBody = "Revert last HUD move, scale, or reset.") }
@@ -430,11 +430,12 @@ class HudEditorRenderer(
             drawBarBtn(
                 it,
                 if (bar.atTop) "Bot" else "Top",
-                active = controller.toolbarAtTop,
+                active = bar.atTop,
                 tipTitle = if (bar.atTop) "Dock at Bottom" else "Dock at Top",
                 tipBody = "Move the HUD editor toolbar to the ${if (bar.atTop) "bottom" else "top"} of the screen.",
             )
         }
+        UiDrawPrimitives.drawVerticalDivider(canvas, bar.doneRect.x - 5, divY, divH, 0xFF263046.toInt())
 
         val dr = bar.doneRect
         val doneHov = dr.contains(mouseX.toDouble(), mouseY.toDouble())

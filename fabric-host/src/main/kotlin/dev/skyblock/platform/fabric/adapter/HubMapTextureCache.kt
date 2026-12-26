@@ -38,9 +38,20 @@ object HubMapTextureCache {
         }
 
         failedSignature = null
-        release()
-        val dyn = DynamicTexture({ "skyblock-platform-hub-map-$key" }, decoded)
-        mc.textureManager.register(TEXTURE_ID, dyn)
+        release(mc)
+        var dyn: DynamicTexture? = null
+        try {
+            dyn = DynamicTexture({ "skyblock-platform-hub-map-$key" }, decoded)
+            mc.textureManager.register(TEXTURE_ID, dyn)
+        } catch (_: Throwable) {
+            if (dyn != null) {
+                runCatching { dyn.close() }
+            } else {
+                runCatching { decoded.close() }
+            }
+            failedSignature = sig
+            return null
+        }
         activeTexture = dyn
         cachedKey = key
         cachedHash = contentHash

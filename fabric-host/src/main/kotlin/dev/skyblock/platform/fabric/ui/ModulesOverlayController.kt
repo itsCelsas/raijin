@@ -122,6 +122,12 @@ class ModulesOverlayController(
         return scrollOffset != before
     }
 
+    fun totalInstalledCount(): Int =
+        runtime.loadedModules().count { it.featuresById.isNotEmpty() || !it.manifest.isLibraryModule }
+
+    fun totalRawFeatureCount(): Int =
+        runtime.loadedModules().sumOf { it.featuresById.size }
+
     fun installedRows(): List<InstalledModuleAccordionRow> {
         val q = searchOrGitUrl.trim().lowercase()
         val modules = runtime.loadedModules().filter { it.featuresById.isNotEmpty() || !it.manifest.isLibraryModule }

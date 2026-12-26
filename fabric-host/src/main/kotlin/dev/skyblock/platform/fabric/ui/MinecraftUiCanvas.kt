@@ -115,6 +115,9 @@ class GuiGraphicsUiCanvas(
     override fun fillSmoothCircle(cx: Float, cy: Float, radius: Float, argb: Int): Boolean =
         UiSurfaceTextureAtlas.drawCircle(graphics, cx, cy, radius, argb)
 
+    override fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean =
+        UiSurfaceTextureAtlas.drawChevron(graphics, cx, cy, expanded, argb)
+
     override fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean =
         UiSurfaceTextureAtlas.drawHsvSvSquare(graphics, x, y, w, h, hue)
 

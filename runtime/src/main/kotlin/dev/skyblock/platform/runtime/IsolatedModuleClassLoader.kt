@@ -175,6 +175,7 @@ class IsolatedModuleClassLoader(
             "java.util.concurrent.ForkJoinTask",
             "java.util.concurrent.RecursiveTask",
             "java.util.concurrent.RecursiveAction",
+            "java.util.concurrent.CountedCompleter",
         )
     }
 }

@@ -45,9 +45,12 @@ class DevOverlayController(
     var lastConsoleStatus: String? = null
     var idleProfilerExpanded: Boolean = false
 
-    fun featureDisplayName(moduleId: String, featureId: String): String =
-        runtime.getModule(moduleId)?.featuresById?.get(featureId)?.descriptor?.name
+    fun featureDisplayName(moduleId: String, featureId: String): String {
+        val canonicalName = dev.skyblock.platform.sdk.CanonicalSlots.find(featureId)?.displayName
+        if (canonicalName != null) return canonicalName
+        return runtime.getModule(moduleId)?.featuresById?.get(featureId)?.descriptor?.name
             ?: featureId.substringAfterLast('.').replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
 
     fun selectConsoleTab(tab: DevConsoleTab) {
         if (consoleTab != tab) {

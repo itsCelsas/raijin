@@ -212,9 +212,12 @@ object UiTextUtils {
      */
     fun formatKeyCode(keyCode: Int): String = when (keyCode) {
         -102 -> "Middle"
-        -103 -> "Mouse3"
+        -103 -> "Right"
         -104 -> "Mouse4"
         -105 -> "Mouse5"
+        -106 -> "Mouse6"
+        -107 -> "Mouse7"
+        -108 -> "Mouse8"
         in Int.MIN_VALUE..0 -> "None"
         in 4..29 -> ('A' + (keyCode - 4)).toString()
         in 30..38 -> ('1' + (keyCode - 30)).toString()

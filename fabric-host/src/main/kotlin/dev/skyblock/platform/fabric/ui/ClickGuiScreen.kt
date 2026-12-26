@@ -324,6 +324,8 @@ class ClickGuiScreen(
             }
             if (controller.profilePopoverOpen) {
                 controller.profilePopoverOpen = false
+                controller.clearPendingDeleteProfile()
+                controller.newProfileError = null
                 return true
             }
             if (controller.colorPickerPopover != null) {
@@ -414,6 +416,9 @@ class ClickGuiScreen(
                         selectAllArmed = false
                     }
                     onReadClipboard()?.let { clip ->
+                        if (controller.searchQuery.isEmpty() && controller.selectedCategory != null) {
+                            controller.selectedCategory = null
+                        }
                         renderer.searchFocused = true
                         controller.searchQuery += clip.filter { !it.isISOControl() }
                         controller.mainScrollOffset = 0
@@ -470,10 +475,13 @@ class ClickGuiScreen(
             return true
         }
         suppressNextSlashChar = false
-        // Instant type-to-search while browsing ClickGUI feature grid
+        // Instant type-to-search while browsing ClickGUI feature grid (searches across all categories!)
         if (selectAllArmed) {
             controller.searchQuery = ""
             selectAllArmed = false
+        }
+        if (controller.searchQuery.isEmpty() && controller.selectedCategory != null) {
+            controller.selectedCategory = null
         }
         renderer.searchFocused = true
         controller.searchQuery += ch

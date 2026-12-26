@@ -28,6 +28,11 @@ data class PersistedStrataState(
     val uiPreferences: LinkedHashMap<String, String>,
 )
 
+data class ConfigLoadOutcome(
+    val state: PersistedStrataState?,
+    val unsupportedFutureSchemaVersion: Int? = null,
+)
+
 /**
  * Atomic, typed JSON persistence for Strata profiles, feature configs, HUD anchors,
  * ClickGUI theme tint, and UI layout preferences.
@@ -89,15 +94,20 @@ object StrataConfigStore {
     fun load(
         dataRoot: Path,
         onCorruptBackup: (Path, Throwable) -> Unit = { _, _ -> },
-    ): PersistedStrataState? {
+    ): PersistedStrataState? = loadWithOutcome(dataRoot, onCorruptBackup).state
+
+    fun loadWithOutcome(
+        dataRoot: Path,
+        onCorruptBackup: (Path, Throwable) -> Unit = { _, _ -> },
+    ): ConfigLoadOutcome {
         val file = configFile(dataRoot)
-        if (!Files.isRegularFile(file)) return null
+        if (!Files.isRegularFile(file)) return ConfigLoadOutcome(null)
 
         val raw = try {
             Files.readString(file, StandardCharsets.UTF_8)
         } catch (_: IOException) {
             // Do not quarantine config on transient IO / permission errors
-            return null
+            return ConfigLoadOutcome(null)
         }
 
         return try {
@@ -107,7 +117,7 @@ object StrataConfigStore {
             val version = root.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asInt ?: SCHEMA_VERSION
             if (version > SCHEMA_VERSION) {
                 // Newer schema version from a future Strata build: do NOT quarantine or overwrite user config
-                return null
+                return ConfigLoadOutcome(state = null, unsupportedFutureSchemaVersion = version)
             }
             val activeProfile = root.get("activeProfileName")?.asString?.takeIf { it.isNotBlank() } ?: DEFAULT_PROFILE_NAME
 
@@ -142,15 +152,17 @@ object StrataConfigStore {
                 profiles[activeProfile] = newThreadSafeProfile(activeProfile)
             }
 
-            PersistedStrataState(
-                activeProfileName = activeProfile,
-                uiTint = uiTint,
-                profiles = profiles,
-                uiPreferences = prefs,
+            ConfigLoadOutcome(
+                state = PersistedStrataState(
+                    activeProfileName = activeProfile,
+                    uiTint = uiTint,
+                    profiles = profiles,
+                    uiPreferences = prefs,
+                )
             )
         } catch (t: Exception) {
             if (t !is JsonParseException && t !is IllegalStateException && t !is UnsupportedOperationException && t !is NumberFormatException) {
-                return null
+                return ConfigLoadOutcome(null)
             }
             val backup = dataRoot.resolve("$FILE_NAME.corrupt-${System.currentTimeMillis()}")
             try {
@@ -158,7 +170,7 @@ object StrataConfigStore {
             } catch (_: Throwable) {
             }
             onCorruptBackup(backup, t)
-            null
+            ConfigLoadOutcome(null)
         }
     }
 

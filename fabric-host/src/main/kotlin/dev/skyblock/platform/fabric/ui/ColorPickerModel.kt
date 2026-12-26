@@ -169,7 +169,19 @@ class ColorPickerPopoverState(
     }
 
     fun appendHexChar(ch: String): Int? {
-        val clean = ch.filter { it == '#' || it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.uppercase()
+        val sb = StringBuilder()
+        var hasHash = hexBuffer.contains('#')
+        for (c in ch) {
+            if (c == '#') {
+                if (!hasHash && hexBuffer.isEmpty() && sb.isEmpty()) {
+                    sb.append('#')
+                    hasHash = true
+                }
+            } else if (c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F') {
+                sb.append(c.uppercaseChar())
+            }
+        }
+        val clean = sb.toString()
         if (clean.isEmpty()) return null
         val maxLen = if (allowAlpha) 9 else 7
         val remaining = (maxLen - hexBuffer.length).coerceAtLeast(0)

@@ -20,17 +20,23 @@ class HudEditorScreen(
 ) : Screen(Component.literal(StrataBrand.HUD_EDITOR_TITLE)) {
 
     private var draggingContextScale: Boolean = false
+    private var draggingHiddenScrollbar: Boolean = false
     private val renderer = HudEditorRenderer(SkyblockPlatformMod.runtime, controller)
 
-    override fun isPauseScreen(): Boolean = false
-
-    override fun removed() {
+    private fun endAllActiveDrags() {
+        draggingHiddenScrollbar = false
         if (draggingContextScale) {
             draggingContextScale = false
             controller.endContextScaleDrag()
         }
         controller.endResize()
         controller.endDrag(width, height)
+    }
+
+    override fun isPauseScreen(): Boolean = false
+
+    override fun removed() {
+        endAllActiveDrags()
         controller.contextMenu = null
         controller.hiddenDrawerOpen = false
         controller.clearResetConfirm()
@@ -82,7 +88,7 @@ class HudEditorScreen(
                         if (controller.isResetConfirmArmed()) controller.resetAllPositions()
                         else controller.armResetConfirm()
                     }
-                    bar.flipRect?.contains(mx, my) == true -> controller.toolbarAtTop = !controller.toolbarAtTop
+                    bar.flipRect?.contains(mx, my) == true -> controller.toggleToolbarPosition()
                     bar.doneRect.contains(mx, my) -> onDone()
                 }
             }
@@ -90,23 +96,34 @@ class HudEditorScreen(
         }
         controller.clearResetConfirm()
 
-        // 1b. Hidden Widgets Popover hit test
+        // 1b. Hidden Widgets Popover hit test (supports interactive click+drag scrollbar without triggering row clicks!)
         controller.computeHiddenDrawerRect(width, height)?.let { dr ->
             if (dr.contains(mx, my)) {
                 if (isLeft) {
                     val hidden = controller.hiddenWidgets()
+                    val listTop = dr.y + 25
                     val footY = dr.bottom - 22
+                    val listH = (footY - listTop - 2).coerceAtLeast(18)
+                    val hasScrollbar = controller.hiddenDrawerMaxScroll > 0
                     if (my >= footY) {
                         controller.showAllHidden()
                         return true
                     }
-                    var ry = dr.y + 25 - controller.hiddenDrawerScrollOffset
-                    for (reg in hidden) {
-                        if (my >= ry && my < ry + 18 && my >= dr.y + 25 && my < footY) {
-                            controller.showWidget(reg.widget.anchorKey)
-                            return true
+                    if (hasScrollbar && mx >= dr.right - 12 && my >= listTop && my < footY) {
+                        draggingHiddenScrollbar = true
+                        applyHiddenScrollbarDrag(my, listTop, listH, hidden.size * 20)
+                        return true
+                    }
+                    val rowRightLimit = if (hasScrollbar) dr.right - 12 else dr.right
+                    if (mx < rowRightLimit) {
+                        var ry = listTop - controller.hiddenDrawerScrollOffset
+                        for (reg in hidden) {
+                            if (my >= ry && my < ry + 18 && my >= listTop && my < footY) {
+                                controller.showWidget(reg.widget.anchorKey)
+                                return true
+                            }
+                            ry += 20
                         }
-                        ry += 20
                     }
                 }
                 return true
@@ -179,7 +196,24 @@ class HudEditorScreen(
         }
     }
 
+    private fun applyHiddenScrollbarDrag(mouseY: Double, listTop: Int, listH: Int, contentH: Int) {
+        val maxScroll = controller.hiddenDrawerMaxScroll
+        if (maxScroll <= 0 || contentH <= 0) return
+        val visibleFrac = ((contentH - maxScroll).toDouble() / contentH.toDouble()).coerceIn(0.14, 1.0)
+        val thumbH = (listH * visibleFrac).toInt().coerceIn(18, listH)
+        val travel = (listH - thumbH).coerceAtLeast(1)
+        val frac = ((mouseY - listTop - thumbH / 2.0) / travel.toDouble()).coerceIn(0.0, 1.0)
+        controller.hiddenDrawerScrollOffset = (frac * maxScroll).toInt().coerceIn(0, maxScroll)
+    }
+
     override fun mouseDragged(event: MouseButtonEvent, dx: Double, dy: Double): Boolean {
+        if (draggingHiddenScrollbar) {
+            val dr = controller.computeHiddenDrawerRect(width, height) ?: return false
+            val listTop = dr.y + 25
+            val listH = (dr.bottom - 22 - listTop - 2).coerceAtLeast(18)
+            applyHiddenScrollbarDrag(event.y(), listTop, listH, controller.hiddenWidgets().size * 20)
+            return true
+        }
         if (draggingContextScale) {
             val menu = controller.contextMenu ?: return false
             val layout = controller.computeContextMenuLayout(menu, width, height)
@@ -200,12 +234,7 @@ class HudEditorScreen(
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-            if (draggingContextScale) {
-                draggingContextScale = false
-                controller.endContextScaleDrag()
-            }
-            controller.endResize()
-            controller.endDrag(width, height)
+            endAllActiveDrags()
         }
         return true
     }
@@ -229,6 +258,7 @@ class HudEditorScreen(
         val key = event.key()
         val ctrlDown = event.hasControlDown() || event.hasControlDownWithQuirk()
         if (key == InputConstants.KEY_ESCAPE) {
+            endAllActiveDrags()
             if (controller.contextMenu != null) {
                 controller.contextMenu = null
                 return true
@@ -241,9 +271,11 @@ class HudEditorScreen(
             return true
         }
         if (ctrlDown && key == InputConstants.KEY_Z) {
+            endAllActiveDrags()
             return if (event.hasShiftDown()) controller.redo() else controller.undo()
         }
         if (ctrlDown && key == InputConstants.KEY_Y) {
+            endAllActiveDrags()
             return controller.redo()
         }
         if (key == InputConstants.KEY_G) {
@@ -251,21 +283,23 @@ class HudEditorScreen(
             return true
         }
         if (key == InputConstants.KEY_H || key == InputConstants.KEY_DELETE) {
+            endAllActiveDrags()
             val sel = controller.selectedAnchorKey ?: return false
             controller.hideWidget(sel)
             return true
         }
         if (key == InputConstants.KEY_R) {
+            endAllActiveDrags()
             val sel = controller.selectedAnchorKey ?: return false
             controller.resetPosition(sel)
             return true
         }
         val step = if (event.hasShiftDown()) 5 else 1
         return when (key) {
-            InputConstants.KEY_LEFT -> controller.nudgeSelected(-step, 0, width, height)
-            InputConstants.KEY_RIGHT -> controller.nudgeSelected(step, 0, width, height)
-            InputConstants.KEY_UP -> controller.nudgeSelected(0, -step, width, height)
-            InputConstants.KEY_DOWN -> controller.nudgeSelected(0, step, width, height)
+            InputConstants.KEY_LEFT -> { endAllActiveDrags(); controller.nudgeSelected(-step, 0, width, height) }
+            InputConstants.KEY_RIGHT -> { endAllActiveDrags(); controller.nudgeSelected(step, 0, width, height) }
+            InputConstants.KEY_UP -> { endAllActiveDrags(); controller.nudgeSelected(0, -step, width, height) }
+            InputConstants.KEY_DOWN -> { endAllActiveDrags(); controller.nudgeSelected(0, step, width, height) }
             else -> super.keyPressed(event)
         }
     }

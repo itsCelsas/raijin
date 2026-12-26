@@ -327,7 +327,8 @@ class BytecodeSandboxVerifier {
             owner == "java/util/concurrent/ForkJoinPool" ||
             owner == "java/util/concurrent/ForkJoinTask" ||
             owner == "java/util/concurrent/RecursiveTask" ||
-            owner == "java/util/concurrent/RecursiveAction"
+            owner == "java/util/concurrent/RecursiveAction" ||
+            owner == "java/util/concurrent/CountedCompleter"
         ) {
             return "Raw thread and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
         }
@@ -364,6 +365,7 @@ class BytecodeSandboxVerifier {
             "completeAsync",
             "orTimeout",
             "completeOnTimeout",
+            "defaultExecutor",
         )
 
         private val FORBIDDEN_SYSTEM_METHODS = setOf(

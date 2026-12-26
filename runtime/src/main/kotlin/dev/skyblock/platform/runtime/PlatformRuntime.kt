@@ -306,7 +306,15 @@ class PlatformRuntime(
     private val configWriterExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "strata-config-writer").apply { isDaemon = true }
     }
+    private val configSaveLock = Any()
+    private val configWriteLock = Any()
+    private var configSaveSeq: Long = 0L
+    private var lastWrittenSaveSeq: Long = 0L
     private val moduleTrackers = ConcurrentHashMap<String, FeatureResourceTracker>()
+
+    @Volatile
+    var configReadOnlyFutureSchema: Boolean = false
+        private set
 
     val boundary = FeatureBoundary(
         onFeatureTrip = { key, error, swept ->
@@ -463,38 +471,69 @@ class PlatformRuntime(
         }
     }
 
-    /**
-     * Snapshots config synchronously on the caller's thread and offloads JSON encoding, disk write,
-     * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls.
-     */
-    fun saveConfigAsync() {
-        val state = capturePersistedStateSnapshot()
-        configDirty = false
-        lastConfigSaveMs = System.currentTimeMillis()
-        if (!configWriterExecutor.isShutdown) {
-            configWriterExecutor.execute {
-                if (!writePersistedState(state)) {
-                    configDirty = true
-                }
+    private fun writePersistedStateGuarded(seq: Long, state: PersistedStrataState): Boolean {
+        if (configReadOnlyFutureSchema) return false
+        synchronized(configWriteLock) {
+            if (seq < lastWrittenSaveSeq) {
+                // Newer snapshot already hit disk; skip stale overwrite
+                return true
             }
-        } else {
-            if (!writePersistedState(state)) {
-                configDirty = true
+            val ok = writePersistedState(state)
+            if (ok) {
+                lastWrittenSaveSeq = seq
             }
+            return ok
         }
     }
 
-    @Synchronized
+    /**
+     * Snapshots config synchronously under a serialized lock and offloads JSON encoding, disk write,
+     * and `fsync` to a dedicated single-threaded background writer so the render/tick thread never stalls
+     * and out-of-order snapshots can never overwrite newer writes.
+     */
+    fun saveConfigAsync() {
+        if (configReadOnlyFutureSchema) return
+        val seq: Long
+        val state: PersistedStrataState
+        synchronized(configSaveLock) {
+            seq = ++configSaveSeq
+            state = capturePersistedStateSnapshot()
+            configDirty = false
+            lastConfigSaveMs = System.currentTimeMillis()
+            if (!configWriterExecutor.isShutdown) {
+                try {
+                    configWriterExecutor.execute {
+                        if (!writePersistedStateGuarded(seq, state)) {
+                            configDirty = true
+                        }
+                    }
+                    return
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    // Fall through to guarded sync write during shutdown
+                }
+            }
+        }
+        if (!writePersistedStateGuarded(seq, state)) {
+            configDirty = true
+        }
+    }
+
     fun saveConfig(): Boolean {
-        val state = capturePersistedStateSnapshot()
-        val ok = writePersistedState(state)
+        if (configReadOnlyFutureSchema) return false
+        val seq: Long
+        val state: PersistedStrataState
+        synchronized(configSaveLock) {
+            seq = ++configSaveSeq
+            state = capturePersistedStateSnapshot()
+        }
+        val ok = writePersistedStateGuarded(seq, state)
         if (ok) configDirty = false
         return ok
     }
 
     @Synchronized
     private fun loadConfigFromDisk() {
-        val loaded = StrataConfigStore.load(dataRoot) { backupPath, err ->
+        val outcome = StrataConfigStore.loadWithOutcome(dataRoot) { backupPath, err ->
             recordDiagnostic(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
@@ -505,7 +544,22 @@ class PlatformRuntime(
                     detail = err.message ?: err::class.simpleName ?: "Malformed JSON",
                 )
             )
-        } ?: return
+        }
+        if (outcome.unsupportedFutureSchemaVersion != null) {
+            configReadOnlyFutureSchema = true
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = "strata-core",
+                    featureId = null,
+                    title = "Newer strata-config.json schema (v${outcome.unsupportedFutureSchemaVersion})",
+                    detail = "Running in read-only config mode to avoid overwriting your newer Strata config.",
+                )
+            )
+            return
+        }
+        val loaded = outcome.state ?: return
 
         synchronized(profiles) {
             profiles.clear()
@@ -735,6 +789,19 @@ class PlatformRuntime(
             )
             true
         } catch (t: Throwable) {
+            // Roll back any partial registration so no zombie record remains pointing to a closed ClassLoader
+            val partial = loadedModules.remove(manifest.id)
+            partial?.featuresById?.keys?.forEach { fid ->
+                val fKey = FeatureKey(manifest.id, fid)
+                boundary.removeFeature(fKey)
+                featureContexts.remove(fKey)
+                activeSchedulers.remove(fKey)
+            }
+            featureContexts.keys.filter { it.moduleId == manifest.id }.forEach { fKey ->
+                boundary.removeFeature(fKey)
+                featureContexts.remove(fKey)
+                activeSchedulers.remove(fKey)
+            }
             moduleTrackers.remove(manifest.id)?.sweepAll()
             runCatching { loader.close() }
             recordDiagnostic(
@@ -1116,6 +1183,10 @@ class PlatformRuntime(
                 count++
             }
         }
+        if (cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, UNSET_KEYBIND_SENTINEL) != UNSET_KEYBIND_SENTINEL) {
+            cfg.set(FEATURE_TOGGLE_KEYBIND_KEY, UNSET_KEYBIND_SENTINEL)
+            count++
+        }
         return count
     }
 
@@ -1270,19 +1341,44 @@ class PlatformRuntime(
     fun resolveEffectiveKeybindCode(kb: RegisteredKeybind): Int {
         val cfg = getFeatureConfig(kb.key.moduleId, kb.key.featureId)
         val schema = getFeatureSchema(kb.key.moduleId, kb.key.featureId)
-        val matchingField = schema.fields.filterIsInstance<KeybindField>()
-            .firstOrNull { it.key == kb.keybindId }
-            ?: schema.fields.filterIsInstance<KeybindField>().firstOrNull()
+        val kbFields = schema.fields.filterIsInstance<KeybindField>()
+        val exactMatch = kbFields.firstOrNull { it.key == kb.keybindId }
+        val matchingField = if (exactMatch != null) {
+            exactMatch
+        } else {
+            val featureRegisteredCount = activeKeybinds.count { it.key == kb.key }
+            if (featureRegisteredCount <= 1 && kbFields.size == 1) kbFields.first() else null
+        }
         if (matchingField != null && cfg != null) {
             return cfg.getKeybind(matchingField.key, matchingField.defaultValue)
         }
         return kb.defaultKeyCode
     }
 
+    private fun resolveFeatureToggleKeyCode(moduleId: String, featureId: String): Int {
+        val cfg = getFeatureConfig(moduleId, featureId) ?: return -1
+        val explicitToggle = cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, UNSET_KEYBIND_SENTINEL)
+        if (explicitToggle != UNSET_KEYBIND_SENTINEL) {
+            return explicitToggle
+        }
+        val schema = getFeatureSchema(moduleId, featureId)
+        val firstKbField = schema.fields.filterIsInstance<KeybindField>().firstOrNull()
+        if (firstKbField != null) {
+            val fKey = FeatureKey(moduleId, featureId)
+            // If feature is disabled or has no registered keybind callback, let its primary KeybindField toggle it
+            if (featureState(moduleId, featureId) != LifecycleState.ENABLED || activeKeybinds.none { it.key == fKey }) {
+                return cfg.getKeybind(firstKbField.key, firstKbField.defaultValue)
+            }
+            return -1
+        }
+        val defaultBind = loadedModules[moduleId]?.featuresById?.get(featureId)?.descriptor?.defaultKeybind
+        return parseDefaultKeybindName(defaultBind)
+    }
+
     /**
-     * Collects all currently bound input codes across registered feature keybinds AND
-     * universal feature-toggle keybinds (`_strata_toggle_keybind`), including negative
-     * encoded mouse button bindings (`-102` = Middle, `-104` = Mouse4, `-105` = Mouse5, etc.).
+     * Collects all currently bound input codes across registered feature keybinds,
+     * feature default keybinds, disabled KeybindField fallbacks, and universal feature-toggle
+     * keybinds (`_strata_toggle_keybind`), including negative encoded SDL3 mouse buttons.
      */
     fun activeEncodedKeybindCodes(): Set<Int> {
         val codes = linkedSetOf<Int>()
@@ -1292,8 +1388,7 @@ class PlatformRuntime(
         }
         for (mod in loadedModules.values.toList()) {
             for (fid in mod.featuresById.keys) {
-                val cfg = getFeatureConfig(mod.manifest.id, fid) ?: continue
-                val toggleCode = cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, -1)
+                val toggleCode = resolveFeatureToggleKeyCode(mod.manifest.id, fid)
                 if (isBindableCode(toggleCode)) codes.add(toggleCode)
             }
         }
@@ -1313,8 +1408,7 @@ class PlatformRuntime(
             for (fid in mod.featuresById.keys) {
                 val fKey = FeatureKey(mod.manifest.id, fid)
                 if (fKey in handledFeatures) continue
-                val cfg = getFeatureConfig(mod.manifest.id, fid) ?: continue
-                if (cfg.getKeybind(FEATURE_TOGGLE_KEYBIND_KEY, -1) == keyCode) {
+                if (resolveFeatureToggleKeyCode(mod.manifest.id, fid) == keyCode) {
                     toggleFeature(mod.manifest.id, fid)
                 }
             }
@@ -1325,9 +1419,11 @@ class PlatformRuntime(
         code > 0 || (code in -108..-101)
 
     fun shutdown() {
-        configWriterExecutor.shutdown()
+        synchronized(configSaveLock) {
+            configWriterExecutor.shutdown()
+        }
         runCatching { configWriterExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS) }
-        if (configDirty) {
+        if (configDirty && !configReadOnlyFutureSchema) {
             saveConfig()
         }
         loadedModules().map { it.manifest.id }.forEach { unloadModule(it) }
@@ -1776,6 +1872,45 @@ class PlatformRuntime(
 
     companion object {
         const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_strata_toggle_keybind"
+        const val UNSET_KEYBIND_SENTINEL: Int = -9999
         val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete")
+
+        fun parseDefaultKeybindName(raw: String?): Int {
+            val clean = raw?.trim()?.uppercase()?.ifEmpty { null } ?: return -1
+            if (clean.length == 1) {
+                val c = clean[0]
+                return when (c) {
+                    in 'A'..'Z' -> 4 + (c - 'A')
+                    in '1'..'9' -> 30 + (c - '1')
+                    '0' -> 39
+                    else -> -1
+                }
+            }
+            return when (clean) {
+                "SPACE" -> 44
+                "TAB" -> 43
+                "ENTER", "RETURN" -> 40
+                "LSHIFT" -> 225
+                "RSHIFT" -> 229
+                "LCTRL" -> 224
+                "RCTRL" -> 228
+                "LALT" -> 226
+                "RALT" -> 230
+                "MIDDLE" -> -102
+                "MOUSE4" -> -104
+                "MOUSE5" -> -105
+                "MOUSE6" -> -106
+                "MOUSE7" -> -107
+                "MOUSE8" -> -108
+                else -> if (clean.startsWith("F")) {
+                    val n = clean.removePrefix("F").toIntOrNull()
+                    when {
+                        n != null && n in 1..12 -> 57 + n
+                        n != null && n in 13..24 -> 91 + n
+                        else -> -1
+                    }
+                } else -1
+            }
+        }
     }
 }

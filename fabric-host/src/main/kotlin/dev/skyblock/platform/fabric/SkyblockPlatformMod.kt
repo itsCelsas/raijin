@@ -415,8 +415,8 @@ object SkyblockPlatformMod : ClientModInitializer {
                     },
                     showStatus = {
                         val mods = runtime.loadedModules()
-                        val featureMods = mods.count { it.featuresById.isNotEmpty() }
-                        val libMods = mods.count { it.manifest.isLibraryModule && it.featuresById.isEmpty() }
+                        val featureMods = mods.count { it.featuresById.isNotEmpty() || !it.manifest.isLibraryModule }
+                        val libMods = mods.count { it.manifest.isLibraryModule }
                         val totalCatalogSlots = clickGuiController.totalCatalogSlotCount()
                         val enabledFeatures = mods.sumOf { m ->
                             m.featuresById.keys.count { fid ->
@@ -428,10 +428,10 @@ object SkyblockPlatformMod : ClientModInitializer {
                                 runtime.featureState(m.manifest.id, fid) == dev.skyblock.platform.sdk.LifecycleState.CRASHED_PAUSED
                             }
                         }
-                        val libPart = if (libMods > 0) "+$libMods lib" else ""
+                        val libPart = if (libMods > 0) " ($libMods lib)" else ""
                         val crashPart = if (crashed > 0) " · $crashed crashed" else ""
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} ${runtime.activeProfileName} · ${featureMods}${libPart} mods · $enabledFeatures/$totalCatalogSlots on$crashPart"
+                            "${StrataBrand.CHAT_PREFIX} ${runtime.activeProfileName} · ${featureMods} mods${libPart} · $enabledFeatures/$totalCatalogSlots on$crashPart"
                         )
                     },
                     saveConfig = {

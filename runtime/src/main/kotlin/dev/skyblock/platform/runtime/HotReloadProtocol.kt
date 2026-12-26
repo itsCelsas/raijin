@@ -224,16 +224,20 @@ class LocalWorkspaceWatcher(
                     val changed = event.context() as? Path ?: continue
                     if (changed.fileName.toString() == targetFileName) {
                         val targetPath = watchDir.resolve(changed)
-                        val scheduled = debounceScheduler.schedule({
-                            if (!active.get()) return@schedule
-                            val result = runtime.runOnMainThreadBlocking {
-                                runtime.loadModuleFromArchive(
-                                    targetPath,
-                                    ModuleChannel.LOCAL_DEV,
-                                )
-                            }
-                            onReload(result)
-                        }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        val scheduled = try {
+                            debounceScheduler.schedule({
+                                if (!active.get()) return@schedule
+                                val result = runtime.runOnMainThreadBlocking {
+                                    runtime.loadModuleFromArchive(
+                                        targetPath,
+                                        ModuleChannel.LOCAL_DEV,
+                                    )
+                                }
+                                onReload(result)
+                            }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        } catch (_: java.util.concurrent.RejectedExecutionException) {
+                            break
+                        }
                         pendingReload.getAndSet(scheduled)?.cancel(false)
                     }
                 }

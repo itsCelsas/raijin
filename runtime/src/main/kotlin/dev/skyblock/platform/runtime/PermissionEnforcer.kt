@@ -202,12 +202,24 @@ class JdkWebSocketTransport(
             }
 
             override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
-                if (textBuffer.length + data.length > maxInboundMessageChars) {
+                if (data.length > maxInboundMessageChars - textBuffer.length) {
                     textBuffer.setLength(0)
+                    textBuffer.trimToSize()
                     open.set(false)
                     disposed.set(true)
-                    runCatching { webSocket.sendClose(1009, "Message too large") }
-                    runCatching { webSocket.abort() }
+                    try {
+                        webSocket.sendClose(1009, "Message too large").whenComplete { _, _ ->
+                            try {
+                                webSocket.abort()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        try {
+                            webSocket.abort()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     listener.onError("Inbound WebSocket message exceeded max size ($maxInboundMessageChars chars)")
                     return null
                 }
@@ -215,6 +227,9 @@ class JdkWebSocketTransport(
                 if (last) {
                     val complete = textBuffer.toString()
                     textBuffer.setLength(0)
+                    if (textBuffer.capacity() > 65_536) {
+                        textBuffer.trimToSize()
+                    }
                     listener.onMessage(complete)
                 }
                 webSocket.request(1)

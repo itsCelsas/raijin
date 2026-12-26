@@ -77,14 +77,17 @@ class BuiltinCoreModule : SkyblockModule {
 
                     ctx.fillRoundedRect(0, 0, baseWidth, baseHeight, 4, ctx.theme.hudSurfaceTint)
                     ctx.drawOutlineRect(0, 0, baseWidth, baseHeight, ctx.theme.panelBorder, 1)
-                    // Subtle colored bottom accent segments per stat
-                    ctx.fillRect(4, baseHeight - 2, 62, 2, 0xFFF85149.toInt())
-                    ctx.fillRect(76, baseHeight - 2, 62, 2, 0xFF3FB950.toInt())
+                    // Subtle colored bottom accent segments per stat with horizontally centered values
+                    ctx.fillRect(4, baseHeight - 2, 64, 2, 0xFFF85149.toInt())
+                    ctx.fillRect(76, baseHeight - 2, 64, 2, 0xFF3FB950.toInt())
                     ctx.fillRect(148, baseHeight - 2, 64, 2, ctx.theme.hudAccentOrNeutral)
 
-                    ctx.drawText(hpStr, 8, 5, 0xFFF85149.toInt())
-                    ctx.drawText(midStr, 78, 5, 0xFF3FB950.toInt())
-                    ctx.drawText(rightStr, 148, 5, ctx.theme.hudAccentOrNeutral)
+                    val hpX = 4 + ((64 - ctx.textWidth(hpStr)) / 2).coerceAtLeast(0)
+                    val midX = 76 + ((64 - ctx.textWidth(midStr)) / 2).coerceAtLeast(0)
+                    val rightX = 148 + ((64 - ctx.textWidth(rightStr)) / 2).coerceAtLeast(0)
+                    ctx.drawText(hpStr, hpX, 5, 0xFFF85149.toInt())
+                    ctx.drawText(midStr, midX, 5, 0xFF3FB950.toInt())
+                    ctx.drawText(rightStr, rightX, 5, ctx.theme.hudAccentOrNeutral)
                 }
             })
         }

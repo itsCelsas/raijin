@@ -172,7 +172,27 @@ class ClickGuiController(
     var devConsoleOpen: Boolean = false
     var themeViewOpen: Boolean = false
     var profilePopoverOpen: Boolean = false
+    var pendingConfirmDeleteProfile: String? = null
+    var pendingConfirmDeleteProfileExpiresAtMs: Long = 0L
+    var newProfileError: String? = null
     var devOverlayVisible: Boolean = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
+
+    fun armConfirmDeleteProfile(profileName: String, nowMs: Long = System.currentTimeMillis()) {
+        pendingConfirmDeleteProfile = profileName
+        pendingConfirmDeleteProfileExpiresAtMs = nowMs + 4000L
+    }
+
+    fun isConfirmDeleteProfileArmed(profileName: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (pendingConfirmDeleteProfileExpiresAtMs > 0L && nowMs > pendingConfirmDeleteProfileExpiresAtMs) {
+            clearPendingDeleteProfile()
+        }
+        return pendingConfirmDeleteProfile == profileName
+    }
+
+    fun clearPendingDeleteProfile() {
+        pendingConfirmDeleteProfile = null
+        pendingConfirmDeleteProfileExpiresAtMs = 0L
+    }
 
     // Flagship Command Window navigation state
     var selectedCategory: FeatureCategory? = null
@@ -658,10 +678,28 @@ class ClickGuiController(
         if (displayName.lowercase().contains(query)) return null
         val descIdx = description.lowercase().indexOf(query)
         if (descIdx >= 0) {
-            // If match appears far along in description (likely past truncation), surface a contextual snippet
+            // If match appears far along in description (likely past truncation), surface a whole-word contextual snippet
             if (descIdx >= 38) {
-                val start = (descIdx - 14).coerceAtLeast(0)
-                val end = (descIdx + query.length + 20).coerceAtMost(description.length)
+                var start = (descIdx - 14).coerceAtLeast(0)
+                if (start > 0 && !description[start - 1].isWhitespace()) {
+                    val prevSpace = description.lastIndexOf(' ', start - 1)
+                    val nextSpace = description.indexOf(' ', start)
+                    start = when {
+                        prevSpace >= 0 && descIdx - (prevSpace + 1) <= 22 -> prevSpace + 1
+                        nextSpace in (start + 1) until descIdx -> nextSpace + 1
+                        else -> descIdx
+                    }
+                }
+                var end = (descIdx + query.length + 20).coerceAtMost(description.length)
+                if (end < description.length && !description[end].isWhitespace()) {
+                    val nextSpace = description.indexOf(' ', end)
+                    val prevSpace = description.lastIndexOf(' ', end - 1)
+                    end = when {
+                        nextSpace in (end + 1)..(end + 12) -> nextSpace
+                        prevSpace > descIdx + query.length -> prevSpace
+                        else -> end
+                    }
+                }
                 val prefix = if (start > 0) "..." else ""
                 val suffix = if (end < description.length) "..." else ""
                 return "$prefix${description.substring(start, end).trim()}$suffix"
@@ -794,20 +832,14 @@ class ClickGuiController(
 
     fun totalCatalogSlotCount(): Int =
         FeatureCategory.entries.sumOf { cat ->
-            val saved = searchQuery
-            if (saved.isEmpty()) {
-                rowsForCategory(cat).size
-            } else {
-                // Count canonical + non-canonical without query filtering
-                val canonicalCount = CanonicalSlots.byCategory(cat).count { slot ->
-                    runtime.activeProviderForSlot(slot.id) != null ||
-                        registry.providersForSlot(slot.id, includeAlpha = false).isNotEmpty()
-                }
-                val customCount = runtime.loadedModules().sumOf { mod ->
-                    mod.featuresById.values.count { !it.descriptor.canonical && it.descriptor.category == cat }
-                }
-                canonicalCount + customCount
+            val canonicalCount = CanonicalSlots.byCategory(cat).count { slot ->
+                runtime.activeProviderForSlot(slot.id) != null ||
+                    registry.providersForSlot(slot.id, includeAlpha = false).isNotEmpty()
             }
+            val customCount = runtime.loadedModules().sumOf { mod ->
+                mod.featuresById.values.count { !it.descriptor.canonical && it.descriptor.category == cat }
+            }
+            canonicalCount + customCount
         }
 
     fun expandFirstSearchMatch(): Boolean {
@@ -849,6 +881,8 @@ class ClickGuiController(
         colorPickerPopover = null
         dropdownPopover = null
         profilePopoverOpen = false
+        clearPendingDeleteProfile()
+        newProfileError = null
     }
 
     // --- Interactive Color Picker Popover ---
@@ -1331,6 +1365,8 @@ class ClickGuiController(
 
     fun beginNewProfileEdit() {
         capturingKeybind = null
+        clearPendingDeleteProfile()
+        newProfileError = null
         activeTextEdit = ActiveTextEdit(
             moduleId = "_strata",
             featureId = "_profile",
@@ -1345,11 +1381,18 @@ class ClickGuiController(
         val edit = activeTextEdit ?: return false
         if (edit.isNewProfileDraft) {
             val name = edit.buffer.trim()
-            if (name.isNotEmpty() && runtime.createProfile(name)) {
-                runtime.switchProfile(name)
-                profilePopoverOpen = false
+            if (name.isEmpty()) {
+                newProfileError = "Enter a profile name"
+                return true
             }
-            activeTextEdit = null
+            if (runtime.createProfile(name, copyFromCurrent = true)) {
+                runtime.switchProfile(name)
+                newProfileError = null
+                profilePopoverOpen = false
+                activeTextEdit = null
+            } else {
+                newProfileError = "Name exists or is reserved"
+            }
             return true
         }
         val config = runtime.getFeatureConfig(edit.moduleId, edit.featureId)
@@ -1393,6 +1436,7 @@ class ClickGuiController(
 
     fun cancelTextEdit() {
         activeTextEdit = null
+        newProfileError = null
     }
 
     fun toggleStringListExpanded(moduleId: String, featureId: String, fieldKey: String) {

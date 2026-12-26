@@ -26,6 +26,7 @@ object UiSurfaceTextureAtlas {
     private const val SHADOW_TEX = 96
     private const val SHADOW_CORNER = 36
     private const val CIRCLE_TEX = 64
+    private const val CHEVRON_TEX = 32
     private const val HUE_W = 256
     private const val HUE_H = 8
     private const val SV_MASK_W = 128
@@ -38,6 +39,8 @@ object UiSurfaceTextureAtlas {
     private val ID_ROUNDED_BORDER_SM = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_border_sm")
     private val ID_SOFT_SHADOW = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_soft_shadow")
     private val ID_CIRCLE = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_circle")
+    private val ID_CHEVRON_DOWN = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_chevron_down")
+    private val ID_CHEVRON_RIGHT = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_chevron_right")
     private val ID_HUE_STRIP = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_hsv_hue")
     private val ID_SV_SAT_MASK = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_hsv_sv_sat_mask")
     private val ID_CHECKER = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_alpha_checker")
@@ -61,6 +64,8 @@ object UiSurfaceTextureAtlas {
             register(tm, ID_ROUNDED_BORDER_SM, "strata-ui-rounded-border-sm", buildRoundedBorderImage(strokeW = 3.8f))
             register(tm, ID_SOFT_SHADOW, "strata-ui-soft-shadow", buildSoftShadowImage())
             register(tm, ID_CIRCLE, "strata-ui-circle", buildCircleImage())
+            register(tm, ID_CHEVRON_DOWN, "strata-ui-chevron-down", buildChevronImage(down = true))
+            register(tm, ID_CHEVRON_RIGHT, "strata-ui-chevron-right", buildChevronImage(down = false))
             register(tm, ID_HUE_STRIP, "strata-ui-hue", buildHueStripImage())
             register(tm, ID_SV_SAT_MASK, "strata-ui-sv-sat-mask", buildSvSatMaskImage())
             register(tm, ID_CHECKER, "strata-ui-checker", buildCheckerImage())
@@ -78,10 +83,26 @@ object UiSurfaceTextureAtlas {
         label: String,
         img: NativeImage,
     ) {
-        val dyn = DynamicTexture({ label }, img)
-        tm.register(id, dyn)
-        registeredIds.add(id)
-        textures.add(dyn)
+        var dyn: DynamicTexture? = null
+        try {
+            dyn = DynamicTexture({ label }, img)
+            tm.register(id, dyn)
+            registeredIds.add(id)
+            textures.add(dyn)
+        } catch (t: Throwable) {
+            if (dyn != null) {
+                try {
+                    dyn.close()
+                } catch (_: Throwable) {
+                }
+            } else {
+                try {
+                    img.close()
+                } catch (_: Throwable) {
+                }
+            }
+            throw t
+        }
     }
 
     fun release(mc: Minecraft? = null) {
@@ -223,9 +244,10 @@ object UiSurfaceTextureAtlas {
     ): Boolean {
         if (radius <= 0f || ((argb ushr 24) and 0xFF) == 0) return true
         if (!ensureInitialized()) return false
-        val d = (radius * 2f).roundToInt().coerceAtLeast(2)
-        val x = (cx - d / 2f).roundToInt()
-        val y = (cy - d / 2f).roundToInt()
+        // Even diameter ensures concentric outer/inner circles share the exact same center pixel
+        val d = (radius.roundToInt() * 2).coerceAtLeast(2)
+        val x = cx.roundToInt() - d / 2
+        val y = cy.roundToInt() - d / 2
         graphics.blit(
             RenderPipelines.GUI_TEXTURED,
             ID_CIRCLE,
@@ -234,6 +256,31 @@ object UiSurfaceTextureAtlas {
             d, d,
             CIRCLE_TEX, CIRCLE_TEX,
             CIRCLE_TEX, CIRCLE_TEX,
+            argb,
+        )
+        return true
+    }
+
+    fun drawChevron(
+        graphics: GuiGraphicsExtractor,
+        cx: Float,
+        cy: Float,
+        expanded: Boolean,
+        argb: Int,
+    ): Boolean {
+        if (((argb ushr 24) and 0xFF) == 0) return true
+        if (!ensureInitialized()) return false
+        val size = 8
+        val x = cx.roundToInt() - size / 2
+        val y = cy.roundToInt() - size / 2
+        graphics.blit(
+            RenderPipelines.GUI_TEXTURED,
+            if (expanded) ID_CHEVRON_DOWN else ID_CHEVRON_RIGHT,
+            x, y,
+            0f, 0f,
+            size, size,
+            CHEVRON_TEX, CHEVRON_TEX,
+            CHEVRON_TEX, CHEVRON_TEX,
             argb,
         )
         return true
@@ -285,21 +332,25 @@ object UiSurfaceTextureAtlas {
     fun drawAlphaChecker(graphics: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int): Boolean {
         if (w <= 0 || h <= 0) return true
         if (!ensureInitialized()) return false
-        var drawnX = 0
-        val tileH = min(CHECKER_H, h)
-        while (drawnX < w) {
-            val chunkW = min(CHECKER_W, w - drawnX)
-            graphics.blit(
-                RenderPipelines.GUI_TEXTURED,
-                ID_CHECKER,
-                x + drawnX, y,
-                0f, 0f,
-                chunkW, h,
-                chunkW, tileH,
-                CHECKER_W, CHECKER_H,
-                0xFFFFFFFF.toInt(),
-            )
-            drawnX += chunkW
+        var drawnY = 0
+        while (drawnY < h) {
+            val chunkH = min(CHECKER_H, h - drawnY)
+            var drawnX = 0
+            while (drawnX < w) {
+                val chunkW = min(CHECKER_W, w - drawnX)
+                graphics.blit(
+                    RenderPipelines.GUI_TEXTURED,
+                    ID_CHECKER,
+                    x + drawnX, y + drawnY,
+                    0f, 0f,
+                    chunkW, chunkH,
+                    chunkW, chunkH,
+                    CHECKER_W, CHECKER_H,
+                    0xFFFFFFFF.toInt(),
+                )
+                drawnX += chunkW
+            }
+            drawnY += chunkH
         }
         return true
     }
@@ -378,18 +429,51 @@ object UiSurfaceTextureAtlas {
     private fun buildRoundedFillImage(): NativeImage {
         val img = NativeImage(RECT_TEX, RECT_TEX, false)
         val half = RECT_TEX / 2f
-        val r = RECT_CORNER.toFloat() - 1.5f
+        val r = RECT_CORNER.toFloat() - 2f
         for (y in 0 until RECT_TEX) {
             for (x in 0 until RECT_TEX) {
                 val inCornerZone = (x < RECT_CORNER || x >= RECT_TEX - RECT_CORNER) &&
                     (y < RECT_CORNER || y >= RECT_TEX - RECT_CORNER)
                 val alpha = if (!inCornerZone) {
-                    // Keep straight 9-slice edge strips fully opaque so flat seams have zero half-alpha gap
                     255
                 } else {
-                    val d = roundedBoxSdf(x + 0.5f - half, y + 0.5f - half, half, half, r)
+                    val d = roundedBoxSdf(x + 0.5f - half, y + 0.5f - half, half + 0.25f, half + 0.25f, r)
                     ((1f - smoothstep(-0.75f, 0.75f, d)) * 255f).roundToInt().coerceIn(0, 255)
                 }
+                img.setPixel(x, y, (alpha shl 24) or 0x00FFFFFF)
+            }
+        }
+        return img
+    }
+
+    private fun distToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val abx = bx - ax
+        val aby = by - ay
+        val denom = abx * abx + aby * aby
+        val t = if (denom > 1e-6f) (((px - ax) * abx + (py - ay) * aby) / denom).coerceIn(0f, 1f) else 0f
+        return hypot((px - (ax + t * abx)).toDouble(), (py - (ay + t * aby)).toDouble()).toFloat()
+    }
+
+    private fun buildChevronImage(down: Boolean): NativeImage {
+        val img = NativeImage(CHEVRON_TEX, CHEVRON_TEX, false)
+        val strokeHalf = 2.6f
+        val aa = 1.4f
+        for (y in 0 until CHEVRON_TEX) {
+            for (x in 0 until CHEVRON_TEX) {
+                val px = x + 0.5f
+                val py = y + 0.5f
+                val d = if (down) {
+                    min(
+                        distToSegment(px, py, 6.5f, 11.5f, 16.0f, 21.0f),
+                        distToSegment(px, py, 16.0f, 21.0f, 25.5f, 11.5f),
+                    )
+                } else {
+                    min(
+                        distToSegment(px, py, 11.5f, 6.5f, 21.0f, 16.0f),
+                        distToSegment(px, py, 21.0f, 16.0f, 11.5f, 25.5f),
+                    )
+                }
+                val alpha = ((1f - smoothstep(strokeHalf - aa, strokeHalf + aa, d)) * 255f).roundToInt().coerceIn(0, 255)
                 img.setPixel(x, y, (alpha shl 24) or 0x00FFFFFF)
             }
         }

@@ -52,6 +52,7 @@ interface UiCanvas {
     ): Boolean = false
 
     fun fillSmoothCircle(cx: Float, cy: Float, radius: Float, argb: Int): Boolean = false
+    fun drawChevronSprite(cx: Float, cy: Float, expanded: Boolean, argb: Int): Boolean = false
     fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean = false
     fun drawHsvHueStrip(x: Int, y: Int, w: Int, h: Int): Boolean = false
     fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean = false
@@ -358,27 +359,27 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Crisp symmetrical vector chevron pointing down (expanded=true) or right (expanded=false).
+     * Crisp anti-aliased SDF chevron pointing down (expanded=true) or right (expanded=false),
+     * with a continuous connected-pixel fallback for headless canvases.
      */
     fun drawChevron(canvas: UiCanvas, cx: Float, cy: Float, expanded: Boolean, argb: Int) {
+        if (canvas.drawChevronSprite(cx, cy, expanded, argb)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val x = (cx * d).roundToInt()
         val y = (cy * d).roundToInt()
-        val t = max(1, (1.05f * d).roundToInt())
-        val step = max(1, (1.35f * d).roundToInt())
+        val halfSpan = max(2, (2.2f * d).roundToInt())
+        val thick = max(1, (0.9f * d).roundToInt())
         canvas.withPhysicalPixels {
             if (expanded) {
-                canvas.fillPhysicalRect(x - step * 2, y - step, t, t, argb)
-                canvas.fillPhysicalRect(x + step * 2 - t, y - step, t, t, argb)
-                canvas.fillPhysicalRect(x - step, y, t, t, argb)
-                canvas.fillPhysicalRect(x + step - t, y, t, t, argb)
-                canvas.fillPhysicalRect(x - t / 2, y + step, t, t, argb)
+                for (i in 0..halfSpan) {
+                    canvas.fillPhysicalRect(x - halfSpan + i, y - halfSpan / 2 + i, thick, thick, argb)
+                    canvas.fillPhysicalRect(x + halfSpan - i, y - halfSpan / 2 + i, thick, thick, argb)
+                }
             } else {
-                canvas.fillPhysicalRect(x - step, y - step * 2, t, t, argb)
-                canvas.fillPhysicalRect(x, y - step, t, t, argb)
-                canvas.fillPhysicalRect(x + step, y - t / 2, t, t, argb)
-                canvas.fillPhysicalRect(x, y + step - t, t, t, argb)
-                canvas.fillPhysicalRect(x - step, y + step * 2 - t, t, t, argb)
+                for (i in 0..halfSpan) {
+                    canvas.fillPhysicalRect(x - halfSpan / 2 + i, y - halfSpan + i, thick, thick, argb)
+                    canvas.fillPhysicalRect(x - halfSpan / 2 + i, y + halfSpan - i, thick, thick, argb)
+                }
             }
         }
     }
@@ -571,7 +572,7 @@ object UiDrawPrimitives {
         val match = clipped.substring(idx, (idx + q.length).coerceAtMost(clipped.length))
         val after = clipped.substring((idx + q.length).coerceAtMost(clipped.length))
         val beforeW = if (before.isEmpty()) 0 else canvas.measureStyledText(before, scale, bold)
-        val matchW = canvas.measureStyledText(match, scale, bold)
+        val matchW = canvas.measureStyledText(match, scale, bold = true)
         val lh = canvas.lineHeight(scale)
         fillRoundedRect(
             canvas,
@@ -587,7 +588,10 @@ object UiDrawPrimitives {
         }
         canvas.drawStyledText(match, x + beforeW, y, blendOver(highlightArgb, 0xFFFFFF, 0.35), scale, shadow = false, bold = true)
         if (after.isNotEmpty()) {
-            canvas.drawStyledText(after, x + beforeW + matchW, y, argb, scale, shadow = false, bold = bold)
+            val remainingW = (maxWidth - beforeW - matchW).coerceAtLeast(0)
+            if (remainingW > 0) {
+                drawTextTruncated(canvas, after, x + beforeW + matchW, y, remainingW, argb, scale, shadow = false, bold = bold)
+            }
         }
         return clipped
     }

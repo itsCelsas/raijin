@@ -85,34 +85,39 @@ class HostMixinBridge(
     val playerInteractGate = ReentrancyGate()
     val entityDataGate = ReentrancyGate()
 
-    @Volatile
-    private var cachedVisualEnv: VisualEnvironmentOverride? = null
-    private val visualEnvGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private data class VisualEnvCacheSlot(
+        val generation: Long,
+        val value: VisualEnvironmentOverride?,
+    )
+
+    private val visualEnvSlot = java.util.concurrent.atomic.AtomicReference(VisualEnvCacheSlot(0L, null))
 
     @Volatile
     private var clientThread: Thread? = null
 
+    @Volatile
     private var entityCacheFrameId: Long = 0L
     private val entityOverrideFrameCache = HashMap<Int, EntityRenderOverride?>(256)
+    @Volatile
     private var entityCacheThread: Thread? = null
 
     fun refreshVisualEnvironmentCache() {
         clientThread = Thread.currentThread()
         val rt = runtimeProvider()
-        val gen = visualEnvGeneration.get()
+        val before = visualEnvSlot.get()
         val computed = if (rt != null && rt.hooks.hasVisualEnvironmentHooks()) {
             rt.hooks.dispatchVisualEnvironment()
         } else {
             NO_OP_VISUAL_ENV
         }
-        if (visualEnvGeneration.get() == gen) {
-            cachedVisualEnv = computed
-        }
+        visualEnvSlot.compareAndSet(before, VisualEnvCacheSlot(before.generation, computed))
     }
 
     fun invalidateVisualEnvironmentCache() {
-        visualEnvGeneration.incrementAndGet()
-        cachedVisualEnv = null
+        while (true) {
+            val cur = visualEnvSlot.get()
+            if (visualEnvSlot.compareAndSet(cur, VisualEnvCacheSlot(cur.generation + 1L, null))) break
+        }
         if (entityCacheThread === Thread.currentThread()) {
             entityOverrideFrameCache.clear()
         } else {
@@ -339,17 +344,24 @@ class HostMixinBridge(
     fun dispatchVisualEnvironment(): VisualEnvironmentOverride {
         val rt = runtimeProvider() ?: return NO_OP_VISUAL_ENV
         if (!rt.hooks.hasVisualEnvironmentHooks()) return NO_OP_VISUAL_ENV
-        cachedVisualEnv?.let { return it }
-        // Never invoke module VisualEnvironmentHooks off the client thread (e.g. OpenAL sound thread)
+        val before = visualEnvSlot.get()
+        before.value?.let { return it }
+        // Never invoke module VisualEnvironmentHooks off the client thread (including during startup before first tick)
         val ct = clientThread
-        if (ct != null && Thread.currentThread() !== ct) {
-            return cachedVisualEnv ?: NO_OP_VISUAL_ENV
+        val onClientThread = if (ct != null) {
+            Thread.currentThread() === ct
+        } else {
+            try {
+                net.minecraft.client.Minecraft.getInstance().isSameThread
+            } catch (_: Throwable) {
+                true // Headless unit test JVM with no Minecraft instance
+            }
         }
-        val gen = visualEnvGeneration.get()
+        if (!onClientThread) {
+            return visualEnvSlot.get().value ?: NO_OP_VISUAL_ENV
+        }
         val fresh = rt.hooks.dispatchVisualEnvironment()
-        if (visualEnvGeneration.get() == gen) {
-            cachedVisualEnv = fresh
-        }
+        visualEnvSlot.compareAndSet(before, VisualEnvCacheSlot(before.generation, fresh))
         return fresh
     }
 

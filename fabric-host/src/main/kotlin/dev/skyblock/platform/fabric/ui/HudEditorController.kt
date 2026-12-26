@@ -94,16 +94,42 @@ class HudEditorController(
 
     private val undoStack = ArrayDeque<List<HudAnchor>>()
     private val redoStack = ArrayDeque<List<HudAnchor>>()
+    private var undoProfileName: String = runtime.activeProfileName
     private var dragSnapshotBefore: HudAnchor? = null
     private var resizeSnapshotBefore: HudAnchor? = null
     private var contextScaleSnapshotBefore: HudAnchor? = null
     private var autoFlippedToTop: Boolean = false
+    private var manualBottomOverride: Boolean = false
     var pendingResetConfirmUntilMs: Long = 0L
     var hiddenDrawerScrollOffset: Int = 0
     var hiddenDrawerMaxScroll: Int = 0
 
-    val canUndo: Boolean get() = undoStack.isNotEmpty()
-    val canRedo: Boolean get() = redoStack.isNotEmpty()
+    private fun ensureUndoProfileMatches() {
+        val current = runtime.activeProfileName
+        if (current != undoProfileName) {
+            undoProfileName = current
+            undoStack.clear()
+            redoStack.clear()
+            contextMenu = null
+            draggingAnchorKey = null
+            resizingAnchorKey = null
+            resizingCorner = null
+            activeSnapLines.clear()
+            clearResetConfirm()
+        }
+    }
+
+    val canUndo: Boolean
+        get() {
+            ensureUndoProfileMatches()
+            return undoStack.isNotEmpty()
+        }
+
+    val canRedo: Boolean
+        get() {
+            ensureUndoProfileMatches()
+            return redoStack.isNotEmpty()
+        }
 
     fun isResetConfirmArmed(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (pendingResetConfirmUntilMs > 0L && nowMs > pendingResetConfirmUntilMs) {
@@ -146,6 +172,7 @@ class HudEditorController(
     }
 
     private fun pushUndoBatch(beforeBatch: List<HudAnchor>) {
+        ensureUndoProfileMatches()
         if (beforeBatch.isEmpty()) return
         undoStack.addLast(beforeBatch)
         while (undoStack.size > 40) undoStack.removeFirst()
@@ -153,6 +180,7 @@ class HudEditorController(
     }
 
     fun undo(): Boolean {
+        ensureUndoProfileMatches()
         val batch = undoStack.removeLastOrNull() ?: return false
         val redoBatch = batch.mapNotNull { prev -> runtime.hudAnchor(prev.anchorKey) }
         if (redoBatch.isNotEmpty()) redoStack.addLast(redoBatch)
@@ -164,6 +192,7 @@ class HudEditorController(
     }
 
     fun redo(): Boolean {
+        ensureUndoProfileMatches()
         val batch = redoStack.removeLastOrNull() ?: return false
         val undoBatch = batch.mapNotNull { next -> runtime.hudAnchor(next.anchorKey) }
         if (undoBatch.isNotEmpty()) undoStack.addLast(undoBatch)
@@ -213,7 +242,18 @@ class HudEditorController(
         )
     }
 
-    fun isToolbarAtTop(): Boolean = toolbarAtTop || autoFlippedToTop
+    fun isToolbarAtTop(): Boolean = toolbarAtTop || (autoFlippedToTop && !manualBottomOverride)
+
+    fun toggleToolbarPosition() {
+        if (isToolbarAtTop()) {
+            toolbarAtTop = false
+            autoFlippedToTop = false
+            manualBottomOverride = true
+        } else {
+            toolbarAtTop = true
+            manualBottomOverride = false
+        }
+    }
 
     fun computeBottomBarLayout(viewportWidth: Int, viewportHeight: Int): HudBottomBarLayout {
         val compact = viewportWidth <= 720 || viewportHeight <= 400
@@ -225,16 +265,29 @@ class HudEditorController(
         val snapW = if (compact) 42 else 48
         val gridW = if (compact) 38 else 44
         val hiddenW = if (compact) 68 else 78
-        val profileW = if (compact) 54 else 66
+        val profileW = if (compact) 84 else 98
         val undoW = if (compact) 40 else 46
         val resetW = if (compact) 50 else 58
         val flipW = if (compact) 38 else 44
         val doneW = if (compact) 52 else 62
 
-        val idealW = emblemPad + snapW + gridW + hiddenW + profileW + undoW + resetW + flipW + doneW + 64
+        val idealW = emblemPad + snapW + 4 + gridW + 10 + hiddenW + 4 + profileW + 10 + undoW + 4 + resetW + 4 + flipW + 10 + doneW + 6
         val bw = idealW.coerceAtMost((viewportWidth - 16).coerceAtLeast(260))
         val bx = (viewportWidth - bw) / 2
-        val by = if (atTop) edgeMargin else (viewportHeight - bh - edgeMargin).coerceAtLeast(8)
+        var by = if (atTop) edgeMargin else (viewportHeight - bh - edgeMargin).coerceAtLeast(8)
+        if (atTop) {
+            val maxOverlapBottom = widgets().mapNotNull { reg ->
+                val a = anchorFor(reg, viewportWidth, viewportHeight)
+                if (!a.visible) return@mapNotNull null
+                val wr = widgetRect(reg, viewportWidth, viewportHeight)
+                val horizOverlap = bx < wr.right && (bx + bw) > wr.x
+                val vertOverlap = by < wr.bottom && (by + bh) > wr.y
+                if (horizOverlap && vertOverlap && wr.bottom < viewportHeight / 3) wr.bottom else null
+            }.maxOrNull()
+            if (maxOverlapBottom != null) {
+                by = (maxOverlapBottom + 6).coerceAtMost((viewportHeight - bh - edgeMargin).coerceAtLeast(8))
+            }
+        }
         val barRect = UiRect(bx, by, bw, bh)
 
         val btnH = bh - 8
@@ -246,13 +299,13 @@ class HudEditorController(
         val profileRect = UiRect(cx, btnY, profileW, btnH); cx += profileW + 10
         val doneRect = UiRect(bx + bw - doneW - 6, btnY, doneW, btnH)
 
-        val undoRect = if (cx + undoW + 6 < doneRect.x) {
+        val undoRect = if (cx + undoW + 10 <= doneRect.x) {
             UiRect(cx, btnY, undoW, btnH).also { cx += undoW + 4 }
         } else null
-        val resetAllRect = if (cx + resetW + 6 < doneRect.x) {
+        val resetAllRect = if (cx + resetW + 10 <= doneRect.x) {
             UiRect(cx, btnY, resetW, btnH).also { cx += resetW + 4 }
         } else null
-        val flipRect = if (cx + flipW + 6 < doneRect.x) {
+        val flipRect = if (cx + flipW + 10 <= doneRect.x) {
             UiRect(cx, btnY, flipW, btnH)
         } else null
 
@@ -483,6 +536,7 @@ class HudEditorController(
     ): Boolean {
         contextMenu = null
         hiddenDrawerOpen = false
+        manualBottomOverride = false
         val hit = hitTest(mouseX, mouseY, viewportWidth, viewportHeight) ?: run {
             selectedAnchorKey = null
             return false
@@ -500,6 +554,7 @@ class HudEditorController(
         val key = draggingAnchorKey ?: return
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return
         val current = anchorFor(reg, viewportWidth, viewportHeight)
+        if (!current.visible) return
         var targetX = mouseX - dragOffsetX
         var targetY = mouseY - dragOffsetY
         val w = reg.widget.baseWidth * current.scale
@@ -613,7 +668,7 @@ class HudEditorController(
         runtime.updateHudAnchor(updated)
 
         // Auto-dodge bottom toolbar to top when dragging a widget into the bottom 60px hotbar zone
-        autoFlippedToTop = !toolbarAtTop && (updated.y + h > viewportHeight - 60)
+        autoFlippedToTop = !toolbarAtTop && !manualBottomOverride && (updated.y + h > viewportHeight - 60)
     }
 
     fun endDrag(viewportWidth: Int = 0, viewportHeight: Int = 0) {
@@ -622,7 +677,7 @@ class HudEditorController(
         draggingAnchorKey = null
         activeSnapLines.clear()
         // Keep toolbar flipped to top if a visible widget remains dropped in the bottom dock zone
-        autoFlippedToTop = if (!toolbarAtTop && viewportHeight > 0) {
+        autoFlippedToTop = if (!toolbarAtTop && !manualBottomOverride && viewportHeight > 0) {
             widgets().any { reg ->
                 val a = anchorFor(reg, viewportWidth, viewportHeight)
                 a.visible && (a.y + reg.widget.baseHeight * a.scale > viewportHeight - 54)
@@ -651,6 +706,7 @@ class HudEditorController(
         pushUndoBatch(beforeBatch)
         clearResetConfirm()
         autoFlippedToTop = false
+        manualBottomOverride = false
         contextMenu = null
     }
 
@@ -771,5 +827,6 @@ class HudEditorController(
         redoStack.clear()
         clearResetConfirm()
         runtime.switchProfile(next)
+        undoProfileName = runtime.activeProfileName
     }
 }
