@@ -537,15 +537,13 @@ object UiDrawPrimitives {
         canvas.fillRect(rect.x, rect.bottom - 1, rect.w, 1, 0x24FFFFFF)
 
         val n = samples.size
-        val barW = max(1, rect.w / n.coerceAtLeast(1))
         val observedPeak = samples.maxOrNull()?.coerceAtLeast(0f) ?: 0f
         val cap = if (autoScaleFloor != null) {
             max(observedPeak * 1.18f, autoScaleFloor).coerceAtLeast(0.02f)
         } else {
             max(maxScale, observedPeak).coerceAtLeast(0.05f)
         }
-        val usedW = barW * n
-        val startX = rect.right - usedW
+        val slotW = rect.w.toFloat() / n.coerceAtLeast(1).toFloat()
         for (i in 0 until n) {
             val v = samples[i].coerceAtLeast(0f)
             val norm = (v / cap).coerceIn(0.08f, 1f)
@@ -555,10 +553,13 @@ object UiDrawPrimitives {
                 v >= warnThreshold -> warnArgb
                 else -> lineArgb
             }
-            val bx = startX + i * barW
+            val bx0 = rect.x + (i * slotW).roundToInt()
+            val bx1 = rect.x + ((i + 1) * slotW).roundToInt()
+            val gap = if (bx1 - bx0 >= 3) 1 else 0
+            val bw = (bx1 - bx0 - gap).coerceAtLeast(1).coerceAtMost((rect.right - bx0).coerceAtLeast(1))
             val by = rect.bottom - bh
-            canvas.fillGradient(bx, by, (barW - 1).coerceAtLeast(1), bh, col, multiplyAlpha(col, 0.25))
-            canvas.fillRect(bx, by, (barW - 1).coerceAtLeast(1), 1, blendOver(col, 0xFFFFFF, 0.30))
+            canvas.fillGradient(bx0, by, bw, bh, col, multiplyAlpha(col, 0.25))
+            canvas.fillRect(bx0, by, bw, 1, blendOver(col, 0xFFFFFF, 0.30))
         }
 
         // Optional dashed reference line (for example 16.67ms 60 FPS frame budget)

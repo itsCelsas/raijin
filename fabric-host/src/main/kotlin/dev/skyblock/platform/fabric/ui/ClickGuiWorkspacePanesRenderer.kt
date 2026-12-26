@@ -41,13 +41,8 @@ internal object ClickGuiWorkspacePanesRenderer {
 
         var curY = pane.y + (if (compact) 8 else 14)
         canvas.drawFontText("Modules", innerX.toFloat(), curY.toFloat(), pal.textPrimary, if (compact) 1.05f else 1.24f, shadow = false, family = UiFontFamily.SEMIBOLD)
-        val totalLoaded = controller.runtime.loadedModules().size
         val packsCount = modCtrl.totalInstalledCount()
         val libsCount = modCtrl.libraryModules().size
-        val countBadge = "Strata · Fabric ${ctx.runningMcVersion} · $totalLoaded loaded ($packsCount packs · $libsCount libs)"
-        val cbClip = UiTextUtils.truncate(countBadge, (innerW - 76).coerceAtLeast(60)) { canvas.measureFontText(it, 0.72f, UiFontFamily.MONO) }
-        val cbW = canvas.measureFontText(cbClip, 0.72f, UiFontFamily.MONO)
-        UiDrawPrimitives.drawMonoText(canvas, cbClip, (innerX + innerW - cbW).toFloat(), (curY + 3).toFloat(), pal.textMuted, 0.72f)
         curY += (if (compact) 18 else 22)
 
         // Responsive wrapped Tabs (`Packs`, `Registry`, `Libraries`, `Alpha`) — arithmetic matches header badge!
@@ -148,22 +143,29 @@ internal object ClickGuiWorkspacePanesRenderer {
             return
         }
 
-        data class CapChip(val label: String, val color: Int, val detail: String)
+        data class CapChip(val label: String, val dotColor: Int, val detail: String, val neutral: Boolean = false)
         fun capabilityChipsFor(row: InstalledModuleAccordionRow): List<CapChip> {
             val perms = row.record.manifest.permissions
             val chips = mutableListOf<CapChip>()
-            if (perms.httpDomains.isNotEmpty()) chips.add(CapChip("HTTP (${perms.httpDomains.size})", 0xFF38BDF8.toInt(), perms.httpDomains.joinToString(", ")))
-            if (perms.websocketDomains.isNotEmpty()) chips.add(CapChip("WS (${perms.websocketDomains.size})", 0xFFA371F7.toInt(), perms.websocketDomains.joinToString(", ")))
-            if (perms.chat.isNotEmpty()) chips.add(CapChip("Chat (${perms.chat.size})", 0xFFF59E0B.toInt(), perms.chat.joinToString(", ")))
+            if (perms.httpDomains.isNotEmpty() || perms.websocketDomains.isNotEmpty()) {
+                val netParts = buildList {
+                    if (perms.httpDomains.isNotEmpty()) add("HTTP: ${perms.httpDomains.joinToString(", ")}")
+                    if (perms.websocketDomains.isNotEmpty()) add("WebSocket: ${perms.websocketDomains.joinToString(", ")}")
+                }
+                chips.add(CapChip("Network", 0xFF38BDF8.toInt(), netParts.joinToString(" · ")))
+            }
+            if (perms.chat.isNotEmpty()) {
+                chips.add(CapChip("Chat", 0xFFF59E0B.toInt(), "Chat access: ${perms.chat.joinToString(", ")}"))
+            }
             if (perms.clipboard.isNotEmpty()) {
-                val cl = perms.clipboard.joinToString("/") { if (it == ClipboardPermission.READ) "R" else "W" }
-                chips.add(CapChip("Clipboard $cl", 0xFFF472B6.toInt(), "Clipboard access: $cl"))
+                val cl = perms.clipboard.joinToString(" & ") { if (it == ClipboardPermission.READ) "Read" else "Write" }
+                chips.add(CapChip("Clipboard", 0xFFF472B6.toInt(), "Clipboard: $cl"))
             }
             if (row.record.manifest.isLibraryModule) {
-                chips.add(CapChip("Shared Lib", 0xFF818CF8.toInt(), "Exports shared library packages used by other modules."))
+                chips.add(CapChip("Library", 0xFF818CF8.toInt(), "Shared library module used by other packs."))
             }
             if (chips.isEmpty()) {
-                chips.add(CapChip("Zero Permissions", 0xFF3FB950.toInt(), "Requires no network, chat, or clipboard capabilities."))
+                chips.add(CapChip("No special permissions", 0xFF3FB950.toInt(), "Runs isolated with no network, chat, or clipboard access.", neutral = true))
             }
             return chips
         }
@@ -172,8 +174,14 @@ internal object ClickGuiWorkspacePanesRenderer {
         val chipAreaW = (contentW - 42).coerceAtLeast(80)
         fun wrappedChipsFor(row: InstalledModuleAccordionRow): Pair<List<CapChip>, ClickGuiLayoutMath.WrappedResult> {
             val chips = capabilityChipsFor(row)
-            val widths = chips.map { (canvas.measureFontText(it.label, 0.72f, UiFontFamily.MONO) + 12).coerceAtLeast(36) }
-            val layout = ClickGuiLayoutMath.layoutWrappedChips(0, 0, chipAreaW, widths, rowHeight = 15, gapX = 5, gapY = 4)
+            val widths = chips.map { chip ->
+                if (chip.neutral) {
+                    (canvas.measureFontText(chip.label, 0.74f, UiFontFamily.REGULAR) + 16).coerceAtLeast(60)
+                } else {
+                    (canvas.measureFontText(chip.label, 0.74f, UiFontFamily.MEDIUM) + 18).coerceAtLeast(44)
+                }
+            }
+            val layout = ClickGuiLayoutMath.layoutWrappedChips(0, 0, chipAreaW, widths, rowHeight = 16, gapX = 5, gapY = 4)
             return chips to layout
         }
 
@@ -286,7 +294,7 @@ internal object ClickGuiWorkspacePanesRenderer {
 
                     val subY = cRect.y + 25
                     UiDrawPrimitives.drawIcon(canvas, trustIcon, metaX.toFloat(), subY + 0.5f, 9.5f, trustCol)
-                    val metaStr = "$trustLabel · v${rec.manifest.version} · ${row.enabledCount}/${row.totalCount} on"
+                    val metaStr = "$trustLabel · v${rec.manifest.version}"
                     val metaClip = UiTextUtils.truncate(metaStr, (cRect.right - metaX - 24).coerceAtLeast(48)) { canvas.measureFontText(it, 0.76f, UiFontFamily.MONO) }
                     UiDrawPrimitives.drawMonoText(canvas, metaClip, (metaX + 13).toFloat(), subY.toFloat(), pal.textSecondary, 0.76f)
 
@@ -301,7 +309,7 @@ internal object ClickGuiWorkspacePanesRenderer {
                         for (wi in wrapBtns.items) btns[wi.index].second(wi.rect)
                     }
 
-                    // Scannable Color-Coded Capability Chips (wrapped cleanly so narrow viewports never hide permissions!)
+                    // Calm understated permission pills (hover reveals exact domains/scopes)
                     val chipRowY = if (narrowCard) cRect.y + 70 else cRect.y + 46
                     val (chips, chipLayout) = wrappedChipsFor(row)
                     for (wi in chipLayout.items) {
@@ -309,9 +317,15 @@ internal object ClickGuiWorkspacePanesRenderer {
                         val cr = UiRect(cRect.x + 10 + wi.rect.x, chipRowY + wi.rect.y, wi.rect.w, wi.rect.h)
                         val crVis = clipVertical(cr, bodyTop, bodyBottom)
                         if (crVis.h <= 0) continue
-                        UiDrawPrimitives.fillRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, UiDrawPrimitives.multiplyAlpha(chip.color, 0.16))
-                        UiDrawPrimitives.strokeRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, UiDrawPrimitives.multiplyAlpha(chip.color, 0.45))
-                        UiDrawPrimitives.drawMonoText(canvas, chip.label, cr.x + 6f, cr.y + 3.5f, chip.color, 0.72f)
+                        if (chip.neutral) {
+                            UiDrawPrimitives.drawIcon(canvas, UiIcon.SHIELD_CHECK, cr.x + 1f, cr.y + 3f, 9.5f, 0xCC3FB950.toInt())
+                            canvas.drawFontText(chip.label, cr.x + 14f, cr.y + 3f, pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
+                        } else {
+                            UiDrawPrimitives.fillRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, 0x16FFFFFF)
+                            UiDrawPrimitives.strokeRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, 0x26FFFFFF)
+                            UiDrawPrimitives.fillCircle(canvas, cr.x + 7f, cr.y + cr.h / 2f, 2.2f, chip.dotColor)
+                            canvas.drawFontText(chip.label, cr.x + 13f, cr.y + 3.2f, pal.textSecondary, 0.74f, shadow = false, family = UiFontFamily.MEDIUM)
+                        }
                         if (ctx.hoveredInLayer(crVis, UiClickLayer.MODULES_OVERLAY)) {
                             ctx.requestTooltip(chip.label, displayName, listOf(chip.detail), null, cr)
                         }
@@ -579,10 +593,9 @@ internal object ClickGuiWorkspacePanesRenderer {
         val scaleWrap = ClickGuiLayoutMath.layoutWrappedChips(innerX + 12, 0, contentW - 24, scaleWidths, rowHeight = 22, gapX = 6, gapY = 6)
         val scaleCardH = 28 + scaleWrap.totalHeight + 12
 
-        val previewCardH = if (contentW >= 340) 94 else 72
         val slidersCardH = 82
         val togglesCardH = 94
-        val totalH = previewCardH + 8 + presetCardH + 8 + accentCardH + 8 + slidersCardH + 8 + scaleCardH + 8 + togglesCardH + 8
+        val totalH = presetCardH + 8 + accentCardH + 8 + slidersCardH + 8 + scaleCardH + 8 + togglesCardH + 8
 
         controller.themeMaxScroll = (totalH - bodyH).coerceAtLeast(0)
         controller.themeScrollOffset = controller.themeScrollOffset.coerceIn(0, controller.themeMaxScroll)
@@ -592,44 +605,7 @@ internal object ClickGuiWorkspacePanesRenderer {
         try {
             var y = bodyTop - controller.themeScrollOffset
 
-            // A. Live Interactive Material & HUD Preview Card
-            val prevRect = UiRect(innerX, y, contentW, previewCardH)
-            if (prevRect.bottom > bodyTop && prevRect.y < bodyBottom) {
-                UiDrawPrimitives.drawGlassSurface(canvas, prevRect.x.toFloat(), prevRect.y.toFloat(), prevRect.w.toFloat(), prevRect.h.toFloat(), 8f, pal.cardBg, pal.accentBorder, sheenAlpha = 0x14, rimAlpha = 0x26)
-                canvas.drawAmbientGlow(prevRect.x + 60f, prevRect.y + 30f, 90f, 44f, UiDrawPrimitives.multiplyAlpha(pal.accent, 0.14))
-                canvas.drawFontText("LIVE PREVIEW", (prevRect.x + 12).toFloat(), (prevRect.y + 9).toFloat(), pal.accent, 0.72f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                val contrast = ColorMath.contrastRatio(pal.accentInk, pal.accentFill)
-                val wcagTxt = String.format("CTA %.1f:1 AA", contrast)
-                UiDrawPrimitives.drawMonoText(canvas, wcagTxt, (prevRect.right - canvas.measureFontText(wcagTxt, 0.72f, UiFontFamily.MONO) - 12).toFloat(), (prevRect.y + 9).toFloat(), 0xFF3FB950.toInt(), 0.72f)
-
-                val sampleCardW = if (contentW >= 380) (contentW - 34) / 2 else contentW - 24
-                val scRect = UiRect(prevRect.x + 12, prevRect.y + 24, sampleCardW, prevRect.h - 34)
-                UiDrawPrimitives.drawGlassSurface(canvas, scRect.x.toFloat(), scRect.y.toFloat(), scRect.w.toFloat(), scRect.h.toFloat(), 7f, pal.cardEnabledBg, pal.accentBorder)
-                UiDrawPrimitives.drawAccentBar(canvas, (scRect.x + 2).toFloat(), (scRect.y + 8).toFloat(), 2.5f, (scRect.h - 16).toFloat(), pal.accent)
-                canvas.drawFontText("Dungeon Map", (scRect.x + 11).toFloat(), (scRect.y + 9).toFloat(), pal.textPrimary, 0.88f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                UiDrawPrimitives.drawToggleSwitch(canvas, (scRect.right - 36).toFloat(), (scRect.y + 8).toFloat(), 26f, 14f, true, pal.accent, animKey = "theme:prev_tog")
-                if (scRect.h >= 46) {
-                    val sy = scRect.y + 30
-                    UiDrawPrimitives.fillRoundedRect(canvas, (scRect.x + 11).toFloat(), sy.toFloat(), (scRect.w - 58).toFloat(), 4f, 2f, pal.inputBg)
-                    UiDrawPrimitives.fillRoundedRect(canvas, (scRect.x + 11).toFloat(), sy.toFloat(), ((scRect.w - 58) * 0.72f), 4f, 2f, pal.accent)
-                    UiDrawPrimitives.drawMonoText(canvas, "72%", (scRect.right - 34).toFloat(), (sy - 3).toFloat(), pal.textSecondary, 0.74f)
-                }
-
-                // Mini Live Stats Bar HUD pill preview on the right when wide
-                if (contentW >= 380) {
-                    val hudRect = UiRect(scRect.right + 10, prevRect.y + 24, contentW - 34 - sampleCardW, prevRect.h - 34)
-                    UiDrawPrimitives.drawGlassSurface(canvas, hudRect.x.toFloat(), hudRect.y.toFloat(), hudRect.w.toFloat(), hudRect.h.toFloat(), 7f, 0xD8111622.toInt(), 0x55475569)
-                    canvas.drawFontText("HUD Pill", (hudRect.x + 10).toFloat(), (hudRect.y + 8).toFloat(), pal.textMuted, 0.72f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                    val hudTxt = "14,200 HP · 6,840 MANA"
-                    val clipHud = UiTextUtils.truncate(hudTxt, hudRect.w - 20) { canvas.measureFontText(it, 0.78f, UiFontFamily.MONO) }
-                    UiDrawPrimitives.drawMonoText(canvas, clipHud, (hudRect.x + 10).toFloat(), (hudRect.y + 24).toFloat(), pal.accent, 0.78f)
-                    UiDrawPrimitives.fillRoundedRect(canvas, (hudRect.x + 10).toFloat(), (hudRect.bottom - 10).toFloat(), (hudRect.w - 20).toFloat(), 3f, 1.5f, 0x26FFFFFF)
-                    UiDrawPrimitives.fillRoundedRect(canvas, (hudRect.x + 10).toFloat(), (hudRect.bottom - 10).toFloat(), ((hudRect.w - 20) * 0.84f), 3f, 1.5f, pal.accent)
-                }
-            }
-            y += previewCardH + 8
-
-            // B. Curated Material Presets (`Obsidian Glass`, `Midnight Frost`, `Carbon OLED`, `Slate Studio`)
+            // A. Curated Material Presets (`Obsidian Glass`, `Midnight Frost`, `Carbon OLED`, `Slate Studio`)
             val pCard = UiRect(innerX, y, contentW, presetCardH)
             if (pCard.bottom > bodyTop && pCard.y < bodyBottom) {
                 UiDrawPrimitives.drawGlassSurface(canvas, pCard.x.toFloat(), pCard.y.toFloat(), pCard.w.toFloat(), pCard.h.toFloat(), 8f, pal.cardBg, pal.borderSubtle)
@@ -805,10 +781,11 @@ internal object ClickGuiWorkspacePanesRenderer {
         canvas.drawFontText("Keybinds", innerX.toFloat(), curY.toFloat(), pal.textPrimary, if (compact) 1.05f else 1.24f, shadow = false, family = UiFontFamily.SEMIBOLD)
         val allEntries = controller.allKeybindEntries()
         val conflicts = allEntries.count { it.conflictsWith.isNotEmpty() }
-        val badgeText = if (conflicts > 0) "$conflicts conflict${if (conflicts == 1) "" else "s"}" else "${allEntries.size} bound · 0 conflicts"
-        val badgeCol = if (conflicts > 0) 0xFFF85149.toInt() else 0xFF3FB950.toInt()
-        val bw = canvas.measureFontText(badgeText, 0.76f, UiFontFamily.MONO)
-        UiDrawPrimitives.drawMonoText(canvas, badgeText, (innerX + innerW - bw).toFloat(), (curY + 3).toFloat(), badgeCol, 0.76f)
+        if (conflicts > 0) {
+            val badgeText = "$conflicts conflict${if (conflicts == 1) "" else "s"}"
+            val bw = canvas.measureFontText(badgeText, 0.76f, UiFontFamily.MONO)
+            UiDrawPrimitives.drawMonoText(canvas, badgeText, (innerX + innerW - bw).toFloat(), (curY + 3).toFloat(), 0xFFF85149.toInt(), 0.76f)
+        }
         curY += (if (compact) 20 else 24)
 
         // Search bar
@@ -920,8 +897,11 @@ internal object ClickGuiWorkspacePanesRenderer {
                     val cHit = UiRect(clrRect.x, clrRect.y.coerceAtLeast(bodyTop), clrRect.w, (clrRect.bottom.coerceAtMost(bodyBottom) - clrRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                     if (cHit.h > 0) {
                         ctx.addClick(cHit, UiClickLayer.COLUMNS, onLeft = {
+                            controller.pushConfigUndoSnapshot(entry.moduleId, entry.featureId, entry.bindLabel)
                             controller.runtime.getFeatureConfig(entry.moduleId, entry.featureId)?.set(entry.fieldKey, -1)
-                            controller.showToast("Cleared keybind for ${entry.featureName}")
+                            controller.showToast("Cleared keybind for ${entry.featureName}", undoLabel = "Undo") {
+                                controller.undoLastConfigChange()
+                            }
                         })
                     }
                 }

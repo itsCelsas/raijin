@@ -32,7 +32,8 @@ internal object ClickGuiOverlaysRenderer {
         val controller = ctx.controller
         // Soft backdrop scrim separates Color Picker cleanly from underlying bright controls
         canvas.fillRect(0, 0, ctx.viewportWidth, ctx.viewportHeight, 0x5204060D)
-        val layout = picker.computeLayout(ctx.viewportWidth, ctx.viewportHeight, ctx.viewportHeight - 4, controller.recentColors)
+        val maxBottom = (ctx.shellRect.bottom - 6).coerceAtLeast(180).coerceAtMost(ctx.viewportHeight - 6)
+        val layout = picker.computeLayout(ctx.viewportWidth, ctx.viewportHeight, maxBottom, controller.recentColors)
         val pop = layout.popoverRect
 
         UiDrawPrimitives.drawSoftShadow(canvas, pop.x.toFloat(), pop.y.toFloat(), pop.w.toFloat(), pop.h.toFloat(), 9f, offsetY = 6f, spread = 14f, maxAlpha = 0xAA)
@@ -40,35 +41,30 @@ internal object ClickGuiOverlaysRenderer {
         // Register popover background swallow FIRST so interactive controls inside win reverse hit-testing!
         ctx.addClick(pop, UiClickLayer.COLOR_PICKER, onLeft = {})
 
-        // Header: Label + Live WCAG contrast badge when editing UI Accent + Close icon
+        // Header: Label + Close icon
         val curArgb = picker.currentArgb()
-        val labelMax = if (picker.target == ColorPickerTarget.ThemeAccent) pop.w - 94 else pop.w - 36
+        val labelMax = pop.w - 36
         val titleClip = UiTextUtils.truncate(picker.label, labelMax) { canvas.measureFontText(it, 0.86f, UiFontFamily.SEMIBOLD) }
         canvas.drawFontText(titleClip, (pop.x + 10).toFloat(), (pop.y + 8).toFloat(), pal.textPrimary, 0.86f, shadow = false, family = UiFontFamily.SEMIBOLD)
-
-        if (picker.target == ColorPickerTarget.ThemeAccent) {
-            val (btnFill, btnInk) = ColorMath.accessibleAccentButton(curArgb)
-            val ratio = ColorMath.contrastRatio(btnInk, btnFill)
-            val badge = String.format("%.1f:1 AA", ratio)
-            val bw = canvas.measureFontText(badge, 0.68f, UiFontFamily.MONO) + 8
-            val br = UiRect(pop.right - 26 - bw, pop.y + 6, bw, 13)
-            UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3.5f, 0x283FB950)
-            UiDrawPrimitives.drawMonoText(canvas, badge, br.x + 4f, br.y + 2.5f, 0xFF4ADE80.toInt(), 0.68f)
-        }
 
         val closeR = UiRect(pop.right - 20, pop.y + 5, 15, 15)
         UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, closeR.x + 2.5f, closeR.y + 2.5f, 10f, pal.textMuted)
         ctx.addClick(closeR, UiClickLayer.COLOR_PICKER, onLeft = { controller.closeColorPicker() })
 
-        // SV Square (256px smooth gradient + crisp border + inset dual dark+white reticle so high-V colors never collide with top border!)
+        // SV Square (256px smooth gradient + crisp border + clipped dual dark+white reticle)
         val sv = layout.svBoxRect
         canvas.drawHsvSvSquare(sv.x, sv.y, sv.w, sv.h, picker.hue)
-        UiDrawPrimitives.strokeRoundedRect(canvas, sv.x.toFloat(), sv.y.toFloat(), sv.w.toFloat(), sv.h.toFloat(), 3f, 0x66FFFFFF)
         val rx = (sv.x + (picker.saturation * sv.w)).coerceIn((sv.x + 4).toFloat(), (sv.right - 4).toFloat())
         val ry = (sv.y + ((1f - picker.value) * sv.h)).coerceIn((sv.y + 4).toFloat(), (sv.bottom - 4).toFloat())
-        UiDrawPrimitives.fillCircle(canvas, rx, ry, 5f, 0xCC090D16.toInt())
-        UiDrawPrimitives.fillCircle(canvas, rx, ry, 3.8f, 0xFFFFFFFF.toInt())
-        UiDrawPrimitives.fillCircle(canvas, rx, ry, 2.2f, (0xFF000000.toInt()) or (curArgb and 0x00FFFFFF))
+        canvas.pushScissor(sv.x, sv.y, sv.w, sv.h)
+        try {
+            UiDrawPrimitives.fillCircle(canvas, rx, ry, 5f, 0xCC090D16.toInt())
+            UiDrawPrimitives.fillCircle(canvas, rx, ry, 3.8f, 0xFFFFFFFF.toInt())
+            UiDrawPrimitives.fillCircle(canvas, rx, ry, 2.2f, (0xFF000000.toInt()) or (curArgb and 0x00FFFFFF))
+        } finally {
+            canvas.popScissor()
+        }
+        UiDrawPrimitives.strokeRoundedRect(canvas, sv.x.toFloat(), sv.y.toFloat(), sv.w.toFloat(), sv.h.toFloat(), 3f, 0x66FFFFFF)
         ctx.addClick(sv, UiClickLayer.COLOR_PICKER, onLeft = {
             controller.beginColorPickerDrag(ColorPickerDragChannel.SV_BOX, sv, ctx.mouseX.toDouble(), ctx.mouseY.toDouble())
         })
@@ -122,10 +118,20 @@ internal object ClickGuiOverlaysRenderer {
         UiDrawPrimitives.drawActionButton(canvas, layout.resetBtnRect, "Reset", pal.inputBg, pal.borderSubtle, pal.textSecondary, 4.5f, 0.74f)
         ctx.addClick(layout.resetBtnRect, UiClickLayer.COLOR_PICKER, onLeft = { controller.resetColorPickerToDefault() })
 
-        // Preset Swatches
+        // Preset Swatches with crisp active selection ring
+        val curRgb = curArgb and 0x00FFFFFF
         for ((swRect, swCol) in layout.swatchRects) {
+            val selected = (swCol and 0x00FFFFFF) == curRgb && (!picker.allowAlpha || ((swCol ushr 24) and 0xFF) == ((curArgb ushr 24) and 0xFF))
             UiDrawPrimitives.fillRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 3.5f, swCol)
-            UiDrawPrimitives.strokeRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 3.5f, 0x44FFFFFF)
+            UiDrawPrimitives.strokeRoundedRect(
+                canvas,
+                (swRect.x - if (selected) 1 else 0).toFloat(),
+                (swRect.y - if (selected) 1 else 0).toFloat(),
+                (swRect.w + if (selected) 2 else 0).toFloat(),
+                (swRect.h + if (selected) 2 else 0).toFloat(),
+                if (selected) 4.5f else 3.5f,
+                if (selected) 0xFFFFFFFF.toInt() else 0x44FFFFFF,
+            )
             ctx.addClick(swRect, UiClickLayer.COLOR_PICKER, onLeft = {
                 picker.setFromArgb(swCol)
                 controller.applyColorPickerArgb(picker.currentArgb())
@@ -137,8 +143,17 @@ internal object ClickGuiOverlaysRenderer {
             val ry = layout.recentSwatchRects.first().first.y
             canvas.drawFontText("Recent", (pop.x + 10).toFloat(), (ry + 2).toFloat(), pal.textMuted, 0.70f, shadow = false, family = UiFontFamily.MEDIUM)
             for ((rr, rCol) in layout.recentSwatchRects) {
+                val selected = (rCol and 0x00FFFFFF) == curRgb && (!picker.allowAlpha || rCol == curArgb)
                 UiDrawPrimitives.fillRoundedRect(canvas, rr.x.toFloat(), rr.y.toFloat(), rr.w.toFloat(), rr.h.toFloat(), 3f, rCol)
-                UiDrawPrimitives.strokeRoundedRect(canvas, rr.x.toFloat(), rr.y.toFloat(), rr.w.toFloat(), rr.h.toFloat(), 3f, 0x44FFFFFF)
+                UiDrawPrimitives.strokeRoundedRect(
+                    canvas,
+                    (rr.x - if (selected) 1 else 0).toFloat(),
+                    (rr.y - if (selected) 1 else 0).toFloat(),
+                    (rr.w + if (selected) 2 else 0).toFloat(),
+                    (rr.h + if (selected) 2 else 0).toFloat(),
+                    if (selected) 4f else 3f,
+                    if (selected) 0xFFFFFFFF.toInt() else 0x44FFFFFF,
+                )
                 ctx.addClick(rr, UiClickLayer.COLOR_PICKER, onLeft = {
                     picker.setFromArgb(rCol)
                     controller.applyColorPickerArgb(picker.currentArgb())
@@ -156,12 +171,13 @@ internal object ClickGuiOverlaysRenderer {
         // Constrain popover cleanly to the sidebar rail width so it never spills across the right-hand Inspector preview!
         val w = max(anchor.w, min(192, ctx.railRect.w - 8)).coerceIn(148, (ctx.viewportWidth - 16).coerceAtLeast(148))
         val rowH = 26
-        val maxListH = (ctx.viewportHeight - anchor.bottom - 94).coerceIn(52, 168)
+        val autoRowH = 24
+        val maxListH = (ctx.viewportHeight - anchor.bottom - 118).coerceIn(52, 156)
         val contentListH = profiles.size * (rowH + 3)
         val listH = min(contentListH, maxListH).coerceAtLeast(rowH)
         val draftOpen = controller.activeTextEdit?.let { it.isNewProfileDraft || it.isProfileRenameDraft || it.isProfileImportDraft } == true
         val footerH = if (draftOpen) (if (controller.newProfileError != null) 56 else 42) else 34
-        val totalH = 26 + listH + footerH + 8
+        val totalH = 24 + listH + autoRowH + 4 + footerH + 8
 
         val px = anchor.x.coerceIn(8, (ctx.viewportWidth - w - 8).coerceAtLeast(8))
         val py = (anchor.bottom + 4).coerceIn(8, (ctx.viewportHeight - totalH - 8).coerceAtLeast(8))
@@ -173,28 +189,8 @@ internal object ClickGuiOverlaysRenderer {
         ctx.addClick(pop, UiClickLayer.PROFILE_POPOVER, onLeft = {})
 
         canvas.drawFontText("PROFILES", (pop.x + 10).toFloat(), (pop.y + 8).toFloat(), pal.textMuted, 0.72f, shadow = false, family = UiFontFamily.SEMIBOLD)
-        // Auto-area cycle chip for active profile (full Hypixel area presets)
-        val activeAreas = runtime.getProfileAutoAreas(runtime.activeProfileName)
-        val areaLabel = if (activeAreas.isEmpty()) "Auto: Off" else "Auto: ${activeAreas.first()}"
-        val areaW = (canvas.measureFontText(areaLabel, 0.68f, UiFontFamily.MONO) + 10).coerceIn(52, pop.w - 72)
-        val areaRect = UiRect(pop.right - areaW - 8, pop.y + 5, areaW, 16)
-        val aHov = ctx.hoveredInLayer(areaRect, UiClickLayer.PROFILE_POPOVER)
-        UiDrawPrimitives.drawActionButton(
-            canvas, areaRect, areaLabel,
-            if (activeAreas.isNotEmpty()) pal.accentSoft else if (aHov) pal.cardHoverBg else pal.inputBg,
-            if (activeAreas.isNotEmpty()) pal.accentBorder else pal.borderSubtle,
-            if (activeAreas.isNotEmpty()) pal.accent else pal.textMuted,
-            4f, 0.68f, family = UiFontFamily.MONO,
-        )
-        ctx.addClick(areaRect, UiClickLayer.PROFILE_POPOVER, onLeft = {
-            val cycle = listOf(emptySet<String>()) + dev.skyblock.platform.runtime.PlatformRuntime.AUTO_AREA_PRESETS.map { setOf(it) }
-            val curIdx = cycle.indexOfFirst { it == activeAreas }.let { if (it < 0) 0 else it }
-            val next = cycle[(curIdx + 1) % cycle.size]
-            runtime.setProfileAutoAreas(runtime.activeProfileName, next)
-            controller.showToast(if (next.isEmpty()) "Disabled auto-area switch" else "Auto-switch ${runtime.activeProfileName} in ${next.first()}")
-        })
 
-        val listTop = pop.y + 24
+        val listTop = pop.y + 22
         val listBottom = listTop + listH
         controller.profilePopoverMaxScroll = (contentListH - listH).coerceAtLeast(0)
         controller.profilePopoverScrollOffset = controller.profilePopoverScrollOffset.coerceIn(0, controller.profilePopoverMaxScroll)
@@ -250,15 +246,6 @@ internal object ClickGuiOverlaysRenderer {
                     })
                     rx = expR.x - 3
 
-                    if (!hov && isDefault) {
-                        val cnt = "${runtime.profileEnabledCount(name)} on"
-                        val cw = canvas.measureFontText(cnt, 0.68f, UiFontFamily.MONO)
-                        if (rx - r.x - cw > 48) {
-                            UiDrawPrimitives.drawMonoText(canvas, cnt, (rx - cw - 2).toFloat(), r.y + 8f, pal.textMuted, 0.68f)
-                            rx -= cw + 6
-                        }
-                    }
-
                     val nameMaxW = (rx - r.x - 10).coerceAtLeast(36)
                     val clip = UiTextUtils.truncate(name, nameMaxW) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
                     canvas.drawFontText(clip, (r.x + 8).toFloat(), r.y + 7.5f, if (active) pal.textPrimary else pal.textSecondary, 0.82f, shadow = false, family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM)
@@ -274,8 +261,40 @@ internal object ClickGuiOverlaysRenderer {
             canvas.popScissor()
         }
 
+        // Self-explanatory island auto-switch selector for the active profile
+        val autoY = listBottom + 4
+        UiDrawPrimitives.drawHorizontalDivider(canvas, pop.x + 8, autoY - 2, pop.w - 16, pal.borderSubtle)
+        val activeAreas = runtime.getProfileAutoAreas(runtime.activeProfileName)
+        val areaVal = if (activeAreas.isEmpty()) "Manual" else activeAreas.first()
+        val autoRect = UiRect(pop.x + 8, autoY + 2, pop.w - 16, 20)
+        val aHov = ctx.hoveredInLayer(autoRect, UiClickLayer.PROFILE_POPOVER)
+        if (aHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, autoRect.x.toFloat(), autoRect.y.toFloat(), autoRect.w.toFloat(), autoRect.h.toFloat(), 4.5f, pal.cardHoverBg)
+        }
+        canvas.drawFontText("Auto-switch", (autoRect.x + 4).toFloat(), autoRect.y + 5f, pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.MEDIUM)
+        val valClip = UiTextUtils.truncate(areaVal, (autoRect.w - 78).coerceAtLeast(36)) { canvas.measureFontText(it, 0.74f, UiFontFamily.MEDIUM) }
+        val valW = canvas.measureFontText(valClip, 0.74f, UiFontFamily.MEDIUM)
+        canvas.drawFontText(valClip, (autoRect.right - valW - 14).toFloat(), autoRect.y + 5f, if (activeAreas.isNotEmpty()) pal.accent else pal.textSecondary, 0.74f, shadow = false, family = UiFontFamily.MEDIUM)
+        UiDrawPrimitives.drawIcon(canvas, UiIcon.CHEVRON_RIGHT, (autoRect.right - 11).toFloat(), autoRect.y + 5.5f, 8.5f, pal.textMuted)
+        ctx.addClick(autoRect, UiClickLayer.PROFILE_POPOVER, onLeft = {
+            val cycle = listOf(emptySet<String>()) + dev.skyblock.platform.runtime.PlatformRuntime.AUTO_AREA_PRESETS.map { setOf(it) }
+            val curIdx = cycle.indexOfFirst { it == activeAreas }.let { if (it < 0) 0 else it }
+            val next = cycle[(curIdx + 1) % cycle.size]
+            runtime.setProfileAutoAreas(runtime.activeProfileName, next)
+            controller.showToast(if (next.isEmpty()) "Auto-switch set to Manual" else "Auto-switch ${runtime.activeProfileName} in ${next.first()}")
+        })
+        if (aHov) {
+            ctx.requestTooltip(
+                "Auto-switch by Island",
+                "${runtime.activeProfileName}: $areaVal",
+                listOf("Click to cycle which SkyBlock island automatically activates this profile."),
+                null,
+                autoRect,
+            )
+        }
+
         // Footer: `+ New Profile` & `Import` (or inline input box when creating / renaming / importing)
-        val footY = listBottom + 6
+        val footY = autoRect.bottom + 6
         UiDrawPrimitives.drawHorizontalDivider(canvas, pop.x + 8, footY - 3, pop.w - 16, pal.borderSubtle)
         if (draftOpen) {
             val ed = controller.activeTextEdit!!
@@ -412,7 +431,7 @@ internal object ClickGuiOverlaysRenderer {
         )
         val escChip = UiRect(box.right - 34, box.y + 10, 24, 16)
         UiDrawPrimitives.fillRoundedRect(canvas, escChip.x.toFloat(), escChip.y.toFloat(), escChip.w.toFloat(), escChip.h.toFloat(), 4f, pal.inputBg)
-        UiDrawPrimitives.drawMonoText(canvas, "ESC", escChip.x + 4f, escChip.y + 4f, pal.textMuted, 0.68f)
+        UiDrawPrimitives.drawMonoText(canvas, "Esc", escChip.x + 4.5f, escChip.y + 4f, pal.textMuted, 0.68f)
         ctx.addClick(escChip, UiClickLayer.SECURITY_MODAL, onLeft = { controller.closeCommandPalette() })
 
         UiDrawPrimitives.drawHorizontalDivider(canvas, box.x + 1, box.y + 38, box.w - 2, pal.borderSubtle)
@@ -434,12 +453,18 @@ internal object ClickGuiOverlaysRenderer {
                 }
                 if (selected) UiDrawPrimitives.drawAccentBar(canvas, (r.x + 1).toFloat(), (r.y + 5).toFloat(), 2.5f, (r.h - 10).toFloat(), pal.accent)
                 UiDrawPrimitives.drawIcon(canvas, entry.icon, r.x + 9f, r.y + 8f, 11f, entry.accentArgb ?: if (selected) pal.accent else pal.textMuted)
-                val bw = canvas.measureFontText(entry.badge, 0.70f, UiFontFamily.MONO) + 10
-                val br = UiRect(r.right - bw - 6, r.y + 7, bw, 14)
-                UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3.5f, 0x20FFFFFF)
-                UiDrawPrimitives.drawMonoText(canvas, entry.badge, br.x + 5f, br.y + 3f, entry.accentArgb ?: pal.textSecondary, 0.70f)
+                val showStatePill = entry.badge == "ON"
+                val rightReserve = if (showStatePill) {
+                    val bw = canvas.measureFontText("ON", 0.68f, UiFontFamily.MONO) + 10
+                    val br = UiRect(r.right - bw - 6, r.y + 7, bw, 14)
+                    UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3.5f, 0x243FB950)
+                    UiDrawPrimitives.drawMonoText(canvas, "ON", br.x + 5f, br.y + 3f, 0xFF3FB950.toInt(), 0.68f)
+                    bw + 14
+                } else {
+                    10
+                }
 
-                val maxTitleW = (br.x - r.x - 32).coerceAtLeast(48)
+                val maxTitleW = (r.w - 26 - rightReserve).coerceAtLeast(48)
                 val tClip = UiTextUtils.truncate(entry.title, maxTitleW) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
                 canvas.drawFontText(tClip, (r.x + 26).toFloat(), (r.y + 4).toFloat(), pal.textPrimary, 0.84f, shadow = false, family = UiFontFamily.SEMIBOLD)
                 val sClip = UiTextUtils.truncate(entry.subtitle, maxTitleW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }

@@ -335,7 +335,7 @@ class HudEditorController(
     }
 
     private fun clearRelativeAnchor(anchorKey: String) {
-        runtime.setUiPreference(relPrefKey(anchorKey), "")
+        runtime.removeUiPreference(relPrefKey(anchorKey))
     }
 
     private fun applyRelativeProjection(reg: RegisteredHudWidget, raw: HudAnchor, vw: Int, vh: Int): HudAnchor {

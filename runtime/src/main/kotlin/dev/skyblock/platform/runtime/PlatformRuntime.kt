@@ -305,6 +305,7 @@ class PlatformRuntime(
     private val asyncExecutor = HostScheduler.newDaemonExecutor()
     private val moduleAsyncPermits = ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
     private val modulePendingAsyncCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val moduleStorages = ConcurrentHashMap<String, ScopedStorageImpl>()
     private val pendingMainThreadFutures = ConcurrentHashMap.newKeySet<java.util.concurrent.CompletableFuture<*>>()
     @Volatile
     private var shuttingDown: Boolean = false
@@ -673,6 +674,11 @@ class PlatformRuntime(
     fun setUiPreference(key: String, value: String) {
         synchronized(uiPreferences) { uiPreferences[key] = value }
         markConfigDirty()
+    }
+
+    fun removeUiPreference(key: String) {
+        val removed = synchronized(uiPreferences) { uiPreferences.remove(key) != null }
+        if (removed) markConfigDirty()
     }
 
     fun markConfigDirty() {
@@ -1367,6 +1373,7 @@ class PlatformRuntime(
             }
             moduleAsyncPermits.remove(moduleId)
             modulePendingAsyncCounts.remove(moduleId)
+            moduleStorages.remove(moduleId)
         }
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
@@ -1531,10 +1538,18 @@ class PlatformRuntime(
         getModule(moduleId)?.featuresById?.get(featureId)?.configSchema() ?: ConfigSchema.EMPTY
 
     fun resetFeatureConfigKey(moduleId: String, featureId: String, configKey: String): Boolean {
-        val field = getFeatureSchema(moduleId, featureId).field(configKey) ?: return false
-        val def = field.defaultValue ?: return false
-        if (def == Unit) return false
         val cfg = getFeatureConfig(moduleId, featureId) ?: return false
+        if (configKey == FEATURE_TOGGLE_KEYBIND_KEY) {
+            cfg.set(FEATURE_TOGGLE_KEYBIND_KEY, UNSET_KEYBIND_SENTINEL)
+            return true
+        }
+        val field = getFeatureSchema(moduleId, featureId).field(configKey) ?: return false
+        val def = if (field is KeybindField) {
+            normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+        } else {
+            field.defaultValue
+        } ?: return false
+        if (def == Unit) return false
         cfg.set(configKey, def)
         return true
     }
@@ -1544,7 +1559,11 @@ class PlatformRuntime(
         val cfg = getFeatureConfig(moduleId, featureId) ?: return 0
         var count = 0
         for (field in schema.fields) {
-            val def = field.defaultValue
+            val def = if (field is KeybindField) {
+                normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+            } else {
+                field.defaultValue
+            }
             if (def != null && def != Unit) {
                 cfg.set(field.key, def)
                 count++
@@ -1858,11 +1877,16 @@ class PlatformRuntime(
         return out.toByteArray()
     }
 
+    private fun storageForModule(moduleId: String): ScopedStorageImpl =
+        moduleStorages.computeIfAbsent(moduleId) {
+            ScopedStorageImpl(moduleId, dataRoot.resolve("modules").resolve(moduleId))
+        }
+
     private fun createModuleContext(
         manifest: ModuleManifest,
         explicitTracker: FeatureResourceTracker? = null,
     ): ModuleContext {
-        val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
+        val storage = storageForModule(manifest.id)
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
         val modTracker = explicitTracker ?: moduleTrackers.computeIfAbsent(manifest.id) {
             FeatureResourceTracker(FeatureKey(manifest.id, "_module"))
@@ -1896,7 +1920,7 @@ class PlatformRuntime(
     private fun createFeatureContext(manifest: ModuleManifest, feature: SkyblockFeature): RuntimeFeatureContext {
         val key = FeatureKey(manifest.id, feature.descriptor.id)
         val tracker = boundary.trackerFor(key)
-        val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
+        val storage = storageForModule(manifest.id)
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
         val webSocket = DomainPinnedWebSocketClient(
             moduleId = manifest.id,
@@ -1965,11 +1989,18 @@ class PlatformRuntime(
                 }
             }
         }
-        // Migrate untouched legacy GLFW keybind defaults (e.g. L=76 -> 15, R=82 -> 21) into canonical SDL3 scancodes
-        for ((fieldKey, pair) in legacyKeybindMap) {
-            val cur = (configMap[fieldKey] as? Number)?.toInt()
-            if (cur == pair.first) {
-                configMap[fieldKey] = pair.second
+        // One-time migration of untouched legacy GLFW keybind defaults (e.g. L=76 -> 15, R=82 -> 21) into canonical SDL3 scancodes.
+        // Marked per profile+feature so deliberate player binds to SDL3 Delete (76) or Up (82) are preserved across restarts.
+        if (legacyKeybindMap.isNotEmpty()) {
+            val migKey = "$LEGACY_KB_MIGRATED_PREFIX${activeProfileName}.$key"
+            if (getUiPreference(migKey) == null) {
+                for ((fieldKey, pair) in legacyKeybindMap) {
+                    val cur = (configMap[fieldKey] as? Number)?.toInt()
+                    if (cur == pair.first) {
+                        configMap[fieldKey] = pair.second
+                    }
+                }
+                setUiPreference(migKey, "1")
             }
         }
         val configValues = ProfileBackedConfigValues(
@@ -2350,6 +2381,7 @@ class PlatformRuntime(
         const val MAX_SHARE_JSON_BYTES: Int = 512 * 1024
         const val PROFILE_AUTO_AREAS_PREFIX: String = "profile.autoAreas."
         const val HUD_REL_ANCHOR_PREFIX: String = "hud.rel."
+        const val LEGACY_KB_MIGRATED_PREFIX: String = "migrated.legacyKb."
         const val FAVORITES_PREF_KEY: String = "clickgui.favorites"
         val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete", "rename", "duplicate", "export", "import")
         val AUTO_AREA_PRESETS: List<String> = listOf("Catacombs", "Kuudra", "Hub", "Garden", "Mining", "Crimson Isle")
@@ -2440,6 +2472,18 @@ class PlatformRuntime(
                 "SPACE" -> 44
                 "TAB" -> 43
                 "ENTER", "RETURN" -> 40
+                "ESC", "ESCAPE" -> 41
+                "BACKSPACE", "BKSP" -> 42
+                "INSERT", "INS" -> 73
+                "HOME" -> 74
+                "PAGEUP", "PGUP" -> 75
+                "DELETE", "DEL" -> 76
+                "END" -> 77
+                "PAGEDOWN", "PGDN" -> 78
+                "RIGHT_ARROW" -> 79
+                "LEFT" -> 80
+                "DOWN" -> 81
+                "UP" -> 82
                 "LSHIFT" -> 225
                 "RSHIFT" -> 229
                 "LCTRL" -> 224

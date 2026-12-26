@@ -154,9 +154,18 @@ class ClickGuiRenderer(
             roundLeft = false,
             roundRight = true,
         )
-        // Subtle top-edge specular glass sheen across the entire Command Center
-        canvas.fillGradient(shell.x + 8, shell.y + 1, (shell.w - 16).coerceAtLeast(16), 28, 0x12FFFFFF, 0x00FFFFFF)
-        canvas.fillRect(shell.x + 12, shell.y + 1, (shell.w - 24).coerceAtLeast(16), 1, 0x24FFFFFF)
+        // Analytical SDF-clipped top-edge specular glass sheen (zero corner overhang or hard cutoff)
+        canvas.fillRoundedTopSheen(
+            shell.x.toFloat(),
+            shell.y.toFloat(),
+            shell.w.toFloat(),
+            26f,
+            11f,
+            0x18FFFFFF,
+            roundTop = true,
+            roundLeft = true,
+            roundRight = true,
+        )
         UiDrawPrimitives.strokeRoundedRect(
             canvas,
             shell.x.toFloat(),

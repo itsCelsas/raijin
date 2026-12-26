@@ -24,30 +24,34 @@ internal object ClickGuiSidebarRenderer {
             UiClickLayer.COLUMNS
         }
 
-        // Soft radial ambient glow behind the Strata brand mark
-        canvas.drawAmbientGlow(
-            cx = (rail.x + pad + 18).toFloat(),
-            cy = (rail.y + 22).toFloat(),
-            radiusX = 72f,
-            radiusY = 48f,
-            argb = UiDrawPrimitives.multiplyAlpha(pal.accent, 0.16),
-        )
+        // Subtle radial accent glow clipped cleanly inside the left rail (zero hard cutoff outside corners)
+        canvas.pushScissor(rail.x + 2, rail.y + 2, (rail.w - 4).coerceAtLeast(16), 88.coerceAtMost(rail.h - 4))
+        try {
+            canvas.drawAmbientGlow(
+                cx = (rail.x + pad + 24).toFloat(),
+                cy = (rail.y + 26).toFloat(),
+                radiusX = 52f,
+                radiusY = 30f,
+                argb = UiDrawPrimitives.multiplyAlpha(pal.accent, 0.11),
+            )
+        } finally {
+            canvas.popScissor()
+        }
 
-        // 1. Brand Header (official 1:1 HiDPI Strata mark + Strata SemiBold + 26.3 Mono badge + Ctrl+K button)
+        // 1. Brand Header (official 1:1 HiDPI Strata mark + vertically centered Strata SemiBold + Quick Search button)
         val logoSize = if (compact) 18 else 24
         val headerY = rail.y + (if (compact) 8 else 12)
         UiDrawPrimitives.drawStrataEmblem(canvas, (rail.x + pad).toFloat(), headerY.toFloat(), logoSize.toFloat())
 
         val brandX = (rail.x + pad + logoSize + 7).toFloat()
         val brandScale = if (compact) 1.02f else 1.20f
-        val brandY = headerY + (logoSize - canvas.lineHeight(brandScale)) / 2f - 0.5f
+        val brandY = headerY + (logoSize - canvas.lineHeight(brandScale)) / 2f + (if (compact) 2.5f else 3.75f)
         canvas.drawFontText("Strata", brandX, brandY, pal.textPrimary, brandScale, shadow = false, family = UiFontFamily.SEMIBOLD)
 
-        // Compact OS-aware Command Palette button right-aligned in brand header (Ctrl+K on Linux/Win, ⌘K on macOS)
+        // Clean magnifying-glass Quick Command Palette button (avoids cryptic "^K" glyph)
         val isMacOs = System.getProperty("os.name", "").lowercase().contains("mac")
-        val cmdLabel = if (isMacOs) "K" else "^K"
-        val cmdW = if (rail.w >= 148) (if (isMacOs) 30 else 28) else 20
-        val cmdH = 18
+        val cmdW = 20
+        val cmdH = 19
         val cmdRect = UiRect(rail.right - pad - cmdW, headerY + (logoSize - cmdH) / 2, cmdW, cmdH)
         val cmdHover = ctx.hoveredInLayer(cmdRect, navLayer)
         UiDrawPrimitives.fillRoundedRect(
@@ -68,20 +72,10 @@ internal object ClickGuiSidebarRenderer {
             5f,
             if (cmdHover) pal.accentBorder else pal.borderSubtle,
         )
-        if (cmdW >= 26) {
-            if (isMacOs) {
-                UiDrawPrimitives.drawIcon(canvas, UiIcon.COMMAND, cmdRect.x + 4f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
-                UiDrawPrimitives.drawMonoText(canvas, "K", cmdRect.x + 16f, cmdRect.y + 5f, if (cmdHover) pal.textPrimary else pal.textSecondary, 0.76f)
-            } else {
-                val cw = canvas.measureFontText(cmdLabel, 0.74f, UiFontFamily.MONO)
-                UiDrawPrimitives.drawMonoText(canvas, cmdLabel, cmdRect.x + (cmdRect.w - cw) / 2f, cmdRect.y + 5f, if (cmdHover) pal.textPrimary else pal.textSecondary, 0.74f)
-            }
-        } else {
-            UiDrawPrimitives.drawIcon(canvas, UiIcon.SEARCH, cmdRect.x + 5.5f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
-        }
+        UiDrawPrimitives.drawIcon(canvas, UiIcon.SEARCH, cmdRect.x + 5.2f, cmdRect.y + 4.8f, 9.5f, if (cmdHover) pal.textPrimary else pal.textMuted)
         ctx.addClick(cmdRect, navLayer, onLeft = { controller.openCommandPalette() })
         if (cmdHover) {
-            ctx.requestTooltip("Command Palette", if (isMacOs) "⌘K" else "Ctrl+K", listOf("Jump to any feature, setting, profile, or workspace action."), null, cmdRect)
+            ctx.requestTooltip("Quick Search", if (isMacOs) "⌘K" else "Ctrl+K", listOf("Jump to any feature, setting, profile, or workspace view."), null, cmdRect)
         }
 
         // 2. Profile Selector Pill
@@ -159,7 +153,6 @@ internal object ClickGuiSidebarRenderer {
                 label = "Modules",
                 icon = UiIcon.PACKAGES,
                 active = controller.modulesOverlayOpen,
-                badge = "${controller.runtime.loadedModules().size}",
             ) {
                 controller.closePopovers(); controller.cancelTransientEditors()
                 controller.devConsoleOpen = false; controller.themeViewOpen = false; controller.keybindsViewOpen = false
@@ -334,7 +327,6 @@ internal object ClickGuiSidebarRenderer {
             fun drawCatRow(
                 label: String,
                 icon: UiIcon,
-                countText: String,
                 active: Boolean,
                 onSelect: () -> Unit,
             ) {
@@ -370,8 +362,7 @@ internal object ClickGuiSidebarRenderer {
                     }
                     val iconSz = if (compact) 9.5f else 10.5f
                     UiDrawPrimitives.drawIcon(canvas, icon, rect.x + 7f, rect.y + (rowH - iconSz) / 2f, iconSz, iconCol)
-                    val countW = canvas.measureFontText(countText, 0.74f, UiFontFamily.MONO)
-                    val availW = (rect.w - 24 - countW - 6).coerceAtLeast(20)
+                    val availW = (rect.w - 26).coerceAtLeast(24)
                     val clipped = UiTextUtils.truncate(label, availW) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
                     canvas.drawFontText(
                         clipped,
@@ -381,14 +372,6 @@ internal object ClickGuiSidebarRenderer {
                         0.82f,
                         shadow = false,
                         family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM,
-                    )
-                    UiDrawPrimitives.drawMonoText(
-                        canvas,
-                        countText,
-                        (rect.right - countW - 5).toFloat(),
-                        rect.y + (rowH - canvas.lineHeight(0.74f)) / 2f,
-                        if (active) pal.accent else pal.textMuted,
-                        0.74f,
                     )
                     if (clippedHit.h > 0) {
                         ctx.addClick(clippedHit, navLayer, onLeft = onSelect)
@@ -400,7 +383,6 @@ internal object ClickGuiSidebarRenderer {
             drawCatRow(
                 label = "All Features",
                 icon = UiIcon.CAT_ALL,
-                countText = "$totalEnabled/$totalFeatures",
                 active = inFeatureGrid && controller.selectedCategory == null && controller.moduleFilterId == null,
             ) {
                 controller.closePopovers(); controller.cancelTransientEditors()
@@ -411,12 +393,10 @@ internal object ClickGuiSidebarRenderer {
                 controller.focusedCardIndex = -1
             }
 
-            for ((cat, rows) in activeCategories) {
-                val en = rows.count { it.enabled }
+            for ((cat, _) in activeCategories) {
                 drawCatRow(
                     label = cat.displayName,
                     icon = ClickGuiLayoutMath.iconForCategory(cat),
-                    countText = if (en > 0) "$en/${rows.size}" else "${rows.size}",
                     active = inFeatureGrid && controller.selectedCategory == cat && controller.moduleFilterId == null,
                 ) {
                     controller.closePopovers(); controller.cancelTransientEditors()

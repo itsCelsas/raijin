@@ -713,10 +713,11 @@ object UiSurfaceTextureAtlas {
         val half = RECT_TEX / 2f
         val r = RECT_CORNER.toFloat() - 2f
         for (y in 0 until RECT_TEX) {
-            // Smooth top-down gradient: gentle peak just inside the top border, fading to 0 by bottom
+            // Smooth continuous top-down specular falloff with zero discrete step dip near corners
             val vNorm = (y + 0.5f) / RECT_TEX.toFloat()
-            val grad = (1f - smoothstep(0.0f, 0.85f, vNorm)) * 0.65f
-            val innerRim = if (y in 2..4) 0.35f else 0f
+            val grad = (1f - smoothstep(0.0f, 0.88f, vNorm)) * 0.72f
+            val rimDelta = (y + 0.5f - 2.5f) / 1.8f
+            val innerRim = kotlin.math.exp(-(rimDelta * rimDelta)) * 0.28f
             val intensity = (grad + innerRim).coerceIn(0f, 1f)
             for (x in 0 until RECT_TEX) {
                 val d = roundedBoxSdf(x + 0.5f - half, y + 0.5f - half, half - 1.5f, half - 1.5f, (r - 1f).coerceAtLeast(1f))

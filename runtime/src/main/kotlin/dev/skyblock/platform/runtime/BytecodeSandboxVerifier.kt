@@ -404,8 +404,12 @@ class BytecodeSandboxVerifier {
         if (owner.startsWith("java/lang/invoke/") && owner !in allowedBootstrapOwners) {
             return "MethodHandles/VarHandles are blocked by the sandbox" to "Remove MethodHandles usage; use normal Kotlin/Java calls."
         }
-        if (owner == "sun/misc/Unsafe" || owner.startsWith("jdk/internal/misc/Unsafe") || owner.startsWith("java/lang/foreign/")) {
-            return "Unsafe / native memory access is blocked by the sandbox" to "Use managed SDK APIs instead of Unsafe."
+        if (owner == "sun/misc/Unsafe" ||
+            owner.startsWith("jdk/internal/misc/Unsafe") ||
+            owner.startsWith("java/lang/foreign/") ||
+            owner.startsWith("java/lang/classfile/")
+        ) {
+            return "Unsafe, native memory, and ClassFile APIs are blocked by the sandbox" to "Use managed SDK APIs instead."
         }
         if (owner.startsWith("java/lang/instrument/") ||
             owner.startsWith("java/lang/management/") ||
@@ -456,8 +460,16 @@ class BytecodeSandboxVerifier {
             owner.startsWith("java/util/zip/ZipFile\$") ||
             owner == "java/util/zip/ZipInputStream" ||
             owner.startsWith("java/util/zip/ZipInputStream\$") ||
+            owner == "java/util/zip/GZIPInputStream" ||
+            owner.startsWith("java/util/zip/GZIPInputStream\$") ||
             owner == "java/util/zip/Inflater" ||
             owner.startsWith("java/util/zip/Inflater\$") ||
+            owner == "java/util/zip/InflaterInputStream" ||
+            owner.startsWith("java/util/zip/InflaterInputStream\$") ||
+            owner == "java/util/zip/Deflater" ||
+            owner.startsWith("java/util/zip/Deflater\$") ||
+            owner == "java/util/zip/DeflaterInputStream" ||
+            owner.startsWith("java/util/zip/DeflaterInputStream\$") ||
             owner == "java/util/jar/JarFile" ||
             owner.startsWith("java/util/jar/JarFile\$") ||
             owner == "java/util/jar/JarInputStream" ||
@@ -512,6 +524,8 @@ class BytecodeSandboxVerifier {
             owner == "java/lang/ThreadLocal" ||
             owner.startsWith("java/lang/ThreadLocal\$") ||
             owner == "java/lang/InheritableThreadLocal" ||
+            owner == "java/lang/ref/Cleaner" ||
+            owner.startsWith("java/lang/ref/Cleaner\$") ||
             owner == "java/util/Timer" ||
             owner == "java/util/concurrent/Executors" ||
             owner == "java/util/concurrent/ThreadPoolExecutor" ||

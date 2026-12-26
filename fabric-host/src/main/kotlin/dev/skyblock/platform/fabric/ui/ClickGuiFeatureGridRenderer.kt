@@ -34,22 +34,11 @@ internal object ClickGuiFeatureGridRenderer {
         canvas.drawFontText(titleText, innerX.toFloat(), headerY.toFloat(), pal.textPrimary, titleScale, shadow = false, family = UiFontFamily.SEMIBOLD)
 
         val rows = controller.activeCatalogRows()
-        val enabledCount = rows.count { it.enabled }
-        val summaryText = "$enabledCount/${rows.size} active"
-        val summaryW = canvas.measureFontText(summaryText, 0.78f, UiFontFamily.MONO)
-        UiDrawPrimitives.drawMonoText(
-            canvas,
-            summaryText,
-            (innerX + innerW - summaryW).toFloat(),
-            headerY + (canvas.lineHeight(titleScale) - canvas.lineHeight(0.78f)) / 2f,
-            pal.textMuted,
-            0.78f,
-        )
 
         // Clear module filter chip if active
         if (controller.moduleFilterId != null) {
             val clearW = 58
-            val clearRect = UiRect(innerX + innerW - summaryW - clearW - 8, headerY - 1, clearW, 17)
+            val clearRect = UiRect(innerX + innerW - clearW, headerY - 1, clearW, 17)
             val hover = ctx.hoveredInLayer(clearRect, UiClickLayer.COLUMNS)
             UiDrawPrimitives.drawActionButton(
                 canvas,

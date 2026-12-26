@@ -125,11 +125,12 @@ class StrataBrandingAndCommandsTest {
         clickRenderer.render(dockCanvas, 960, 540, 0, 0)
         assertTrue(dockCanvas.texts.any { it.contains("Search Strata") }, "Expected 'Search Strata...' in dock, saw: ${dockCanvas.texts}")
 
-        // 2. Modules overlay footer branding
+        // 2. Modules overlay keeps clean Strata sidebar branding without cluttered version header
         gui.modulesOverlayOpen = true
         val modCanvas = TextRecordingCanvas()
         clickRenderer.render(modCanvas, 960, 540, 0, 0)
-        assertTrue(modCanvas.texts.any { it.startsWith("Strata · Fabric") }, "Expected Strata footer in Modules overlay, saw: ${modCanvas.texts}")
+        assertTrue(modCanvas.texts.any { it == "Strata" }, "Expected Strata sidebar branding in Modules view, saw: ${modCanvas.texts}")
+        assertTrue(modCanvas.texts.any { it == "Modules" }, "Expected Modules title, saw: ${modCanvas.texts}")
         gui.modulesOverlayOpen = false
 
         // 3. Standard security modal branding

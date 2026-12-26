@@ -159,14 +159,17 @@ class FeatureBoundary(
             val count = minOf(total, SPARKLINE_SAMPLES.toLong()).toInt()
             val ordered = FloatArray(count)
             val head = ringIdx.get()
+            var windowPeak = 0f
             for (i in 0 until count) {
                 val idx = ((head - count + i) and (SPARKLINE_SAMPLES - 1))
-                ordered[i] = ring[idx]
+                val sample = ring[idx]
+                ordered[i] = sample
+                if (sample > windowPeak) windowPeak = sample
             }
             return MetricsSnapshot(
                 lastMs = lastNs.get() / 1_000_000.0,
                 emaMs = emaNs.get() / 1_000_000.0,
-                peakMs = peakNs.get() / 1_000_000.0,
+                peakMs = if (count > 0) windowPeak.toDouble() else 0.0,
                 calls = total,
                 crashes = crashes.get(),
                 recentSamplesMs = ordered,

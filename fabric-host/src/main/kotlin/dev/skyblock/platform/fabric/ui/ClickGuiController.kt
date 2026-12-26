@@ -472,17 +472,22 @@ class ClickGuiController(
     fun column(category: FeatureCategory): ColumnLayoutState? =
         columns.firstOrNull { it.category == category }
 
-    fun resolvedScale(mcGuiScale: Int = 2): Double = if (autoScale) {
-        // Auto-normalize to exact integer 2.0 physical px/virtual px across Scale 2, 3, and 4
-        // so native-DPI 2x FreeType fonts map 1.000:1 to physical monitor pixels with zero aliasing!
-        when (mcGuiScale.coerceAtLeast(1)) {
-            1 -> 1.0
-            2 -> 1.0
-            3 -> 2.0 / 3.0
-            else -> (2.0 / mcGuiScale.toDouble()).coerceIn(0.45, 0.72)
+    private fun normalizedBaseScale(mcGuiScale: Int): Double = when (mcGuiScale.coerceAtLeast(1)) {
+        1 -> 1.0
+        2 -> 1.0
+        3 -> 2.0 / 3.0
+        else -> (2.0 / mcGuiScale.toDouble()).coerceIn(0.45, 0.72)
+    }
+
+    fun resolvedScale(mcGuiScale: Int = 2): Double {
+        // Normalize across Minecraft GUI scales 2, 3, and 4 so neither Auto nor 1.0x ever explodes
+        // into an oversized single-column window at Scale 3 or 4.
+        val base = normalizedBaseScale(mcGuiScale)
+        return if (autoScale) {
+            base
+        } else {
+            (base * clickGuiScale.coerceIn(0.55, 1.25)).coerceIn(0.42, 1.25)
         }
-    } else {
-        clickGuiScale.coerceIn(0.55, 1.25)
     }
 
     /**
@@ -541,6 +546,18 @@ class ClickGuiController(
         }
     }
 
+    private fun searchRelevanceRank(row: CatalogFeatureRow, queryLower: String): Int {
+        val title = row.displayName.lowercase()
+        if (title.startsWith(queryLower)) return 0
+        if (title.split(' ', '-', '_', '/').any { it.startsWith(queryLower) }) return 1
+        if (title.contains(queryLower)) return 2
+        if (row.description.lowercase().contains(queryLower)) return 3
+        if (row.matchedFieldLabels.isNotEmpty() || row.matchedKeybindBadge != null) return 4
+        if (row.featureId.lowercase().contains(queryLower)) return 5
+        if (row.category.displayName.lowercase().contains(queryLower)) return 6
+        return 7
+    }
+
     fun activeCatalogRows(): List<CatalogFeatureRow> {
         val modIdFilter = moduleFilterId
         val all = if (modIdFilter != null) {
@@ -557,7 +574,7 @@ class ClickGuiController(
                 }
             }
         }
-        return all.filter { row ->
+        val filtered = all.filter { row ->
             val catOk = selectedCategory == null || row.category == selectedCategory
             val filterOk = when (featureFilter) {
                 FeatureListFilter.ALL -> true
@@ -567,6 +584,12 @@ class ClickGuiController(
             }
             catOk && filterOk
         }
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) return filtered
+        return filtered.sortedWith(
+            compareBy<CatalogFeatureRow> { searchRelevanceRank(it, q) }
+                .thenBy { it.displayName.lowercase() }
+        )
     }
 
     fun scrollKeybinds(deltaSteps: Double): Boolean {
@@ -1501,7 +1524,8 @@ class ClickGuiController(
         val nextBody = picker.hexCaret.insert(body, hexDigits, maxLength = maxDigits)
         picker.hexBuffer = "#$nextBody"
         picker.hexCaret.caretIndex = nextBody.length.coerceAtMost(picker.hexCaret.caretIndex) + 1
-        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
+        // Do not expand 3-digit shorthand mid-typing; commit expands shorthand on Enter/blur
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha, picker.alpha, allowShorthand = false)
         if (parsed != null) {
             picker.setFromArgb(parsed)
             picker.hexBuffer = "#$nextBody"
@@ -1530,8 +1554,11 @@ class ClickGuiController(
         val nextBody = picker.hexCaret.backspace(body)
         picker.hexBuffer = "#$nextBody"
         picker.hexCaret.caretIndex = picker.hexCaret.caretIndex + 1
-        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha, picker.alpha, allowShorthand = false)
         if (parsed != null) {
+            (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+                pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+            }
             applyColorPickerArgb(parsed)
         }
         return true
@@ -1548,8 +1575,13 @@ class ClickGuiController(
         val nextBody = picker.hexCaret.deleteForward(body)
         picker.hexBuffer = "#$nextBody"
         picker.hexCaret.caretIndex = picker.hexCaret.caretIndex + 1
-        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
-        if (parsed != null) applyColorPickerArgb(parsed)
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha, picker.alpha, allowShorthand = false)
+        if (parsed != null) {
+            (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+                pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+            }
+            applyColorPickerArgb(parsed)
+        }
         return true
     }
 

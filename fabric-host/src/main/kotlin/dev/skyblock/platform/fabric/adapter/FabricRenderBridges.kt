@@ -42,23 +42,23 @@ class FabricHudRenderContext2D(
 ) : HudRenderContext2D {
 
     private var reusableCanvas: GuiGraphicsUiCanvas? = null
+    private var cachedGuiScale: Int = GuiGraphicsUiCanvas.resolveGuiScale()
+    private val formatScratch: StringBuilder = StringBuilder(64)
 
     fun rebind(newGraphics: GuiGraphicsExtractor, newFont: Font, newTheme: UiThemeTokens): FabricHudRenderContext2D {
         graphics = newGraphics
         font = newFont
         theme = newTheme
-        reusableCanvas?.rebind(newGraphics, newFont, GuiGraphicsUiCanvas.resolveGuiScale())
+        val scale = GuiGraphicsUiCanvas.resolveGuiScale()
+        cachedGuiScale = scale
+        reusableCanvas?.rebind(newGraphics, newFont, scale)
         return this
     }
 
     internal val uiCanvas: GuiGraphicsUiCanvas
         get() {
             val existing = reusableCanvas
-            return if (existing != null) {
-                existing.rebind(graphics, font, GuiGraphicsUiCanvas.resolveGuiScale())
-            } else {
-                GuiGraphicsUiCanvas(graphics, font, GuiGraphicsUiCanvas.resolveGuiScale()).also { reusableCanvas = it }
-            }
+            return existing ?: GuiGraphicsUiCanvas(graphics, font, cachedGuiScale).also { reusableCanvas = it }
         }
 
     internal fun drawGlassHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, bgArgb: Int, borderArgb: Int) {
@@ -211,35 +211,36 @@ class FabricHudRenderContext2D(
         var currentColor = defaultArgb
         var bold = false
         var cursorX = startX
-        val seg = StringBuilder()
+        val seg = formatScratch
+        seg.setLength(0)
         val canvas = uiCanvas
 
-        fun flush() {
-            if (seg.isEmpty()) return
-            val part = seg.toString()
-            seg.setLength(0)
-            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
-            canvas.drawFontText(part, cursorX, y, currentColor, scale = scale, shadow = shadow, family = fam)
-            cursorX += canvas.measureFontText(part, scale = scale, family = fam)
-        }
-
         var i = 0
-        while (i < text.length) {
+        val len = text.length
+        while (i < len) {
             val ch = text[i]
-            if (ch == '§' && i + 1 < text.length) {
+            if (ch == '§' && i + 1 < len) {
+                if (seg.isNotEmpty()) {
+                    val part = seg.toString()
+                    seg.setLength(0)
+                    val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+                    canvas.drawFontText(part, cursorX, y, currentColor, scale = scale, shadow = shadow, family = fam)
+                    cursorX += canvas.measureFontText(part, scale = scale, family = fam)
+                }
                 val code = text[i + 1].lowercaseChar()
-                flush()
                 when (code) {
                     'l' -> bold = true
                     'r' -> {
                         bold = false
                         currentColor = defaultArgb
                     }
-                    in MC_FORMAT_COLORS -> {
-                        bold = false
-                        currentColor = alphaMask or (MC_FORMAT_COLORS[code] ?: (defaultArgb and 0x00FFFFFF))
+                    else -> {
+                        val rgb = mcFormatColorRgb(code)
+                        if (rgb >= 0) {
+                            bold = false
+                            currentColor = alphaMask or rgb
+                        }
                     }
-                    else -> Unit // ignore italic/underline/obfuscated codes gracefully
                 }
                 i += 2
             } else {
@@ -247,33 +248,36 @@ class FabricHudRenderContext2D(
                 i++
             }
         }
-        flush()
+        if (seg.isNotEmpty()) {
+            val part = seg.toString()
+            seg.setLength(0)
+            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+            canvas.drawFontText(part, cursorX, y, currentColor, scale = scale, shadow = shadow, family = fam)
+        }
     }
 
     private fun measureFormattedStrataText(text: String, scale: Float): Int {
         var bold = false
         var total = 0
-        val seg = StringBuilder()
+        val seg = formatScratch
+        seg.setLength(0)
         val canvas = uiCanvas
 
-        fun flush() {
-            if (seg.isEmpty()) return
-            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
-            total += canvas.measureFontText(seg.toString(), scale = scale, family = fam)
-            seg.setLength(0)
-        }
-
         var i = 0
-        while (i < text.length) {
+        val len = text.length
+        while (i < len) {
             val ch = text[i]
-            if (ch == '§' && i + 1 < text.length) {
+            if (ch == '§' && i + 1 < len) {
+                if (seg.isNotEmpty()) {
+                    val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+                    total += canvas.measureFontText(seg.toString(), scale = scale, family = fam)
+                    seg.setLength(0)
+                }
                 val code = text[i + 1].lowercaseChar()
-                flush()
                 when (code) {
                     'l' -> bold = true
                     'r' -> bold = false
-                    in MC_FORMAT_COLORS -> bold = false
-                    else -> Unit
+                    else -> if (mcFormatColorRgb(code) >= 0) bold = false
                 }
                 i += 2
             } else {
@@ -281,7 +285,11 @@ class FabricHudRenderContext2D(
                 i++
             }
         }
-        flush()
+        if (seg.isNotEmpty()) {
+            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+            total += canvas.measureFontText(seg.toString(), scale = scale, family = fam)
+            seg.setLength(0)
+        }
         return total
     }
 
@@ -296,24 +304,25 @@ class FabricHudRenderContext2D(
         @Volatile
         var useStrataHudFont: Boolean = true
 
-        private val MC_FORMAT_COLORS = mapOf(
-            '0' to 0x1E293B,
-            '1' to 0x3B82F6,
-            '2' to 0x22C55E,
-            '3' to 0x06B6D4,
-            '4' to 0xEF4444,
-            '5' to 0xA855F7,
-            '6' to 0xF59E0B,
-            '7' to 0xCBD5E1,
-            '8' to 0x94A3B8,
-            '9' to 0x60A5FA,
-            'a' to 0x4ADE80,
-            'b' to 0x38BDF8,
-            'c' to 0xF87171,
-            'd' to 0xF472B6,
-            'e' to 0xFACC15,
-            'f' to 0xF8FAFC,
-        )
+        private fun mcFormatColorRgb(code: Char): Int = when (code) {
+            '0' -> 0x1E293B
+            '1' -> 0x3B82F6
+            '2' -> 0x22C55E
+            '3' -> 0x06B6D4
+            '4' -> 0xEF4444
+            '5' -> 0xA855F7
+            '6' -> 0xF59E0B
+            '7' -> 0xCBD5E1
+            '8' -> 0x94A3B8
+            '9' -> 0x60A5FA
+            'a' -> 0x4ADE80
+            'b' -> 0x38BDF8
+            'c' -> 0xF87171
+            'd' -> 0xF472B6
+            'e' -> 0xFACC15
+            'f' -> 0xF8FAFC
+            else -> -1
+        }
 
         private const val MAX_ITEM_CACHE = 512
         private val itemCacheLock = Any()
