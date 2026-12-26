@@ -186,6 +186,15 @@ object StrataConfigStore {
         }
     }
 
+    fun serializeProfileJson(profile: ConfigProfile): String =
+        gson.toJson(serializeProfile(profile))
+
+    fun deserializeProfileJson(name: String, json: String): ConfigProfile {
+        val parsed = JsonParser.parseString(json)
+        if (!parsed.isJsonObject) throw JsonParseException("Profile payload must be a JSON object")
+        return deserializeProfile(name, parsed.asJsonObject)
+    }
+
     private fun serializeProfile(profile: ConfigProfile): JsonObject = JsonObject().apply {
         add("enabledFeatures", JsonArray().apply {
             profile.enabledFeatures.sorted().forEach { add(it) }

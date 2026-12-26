@@ -114,7 +114,7 @@ object StrataBrand {
                         literal("use")
                             .executes { actions.showProfileUsage("Usage: /strata profile use <name>"); 1 }
                             .then(
-                                argument("name", StringArgumentType.word())
+                                argument("name", StringArgumentType.greedyString())
                                     .suggests { _, builder ->
                                         for (p in actions.profileSuggestions()) builder.suggest(p)
                                         builder.buildFuture()
@@ -129,7 +129,7 @@ object StrataBrand {
                         literal("create")
                             .executes { actions.showProfileUsage("Usage: /strata profile create <name>"); 1 }
                             .then(
-                                argument("name", StringArgumentType.word())
+                                argument("name", StringArgumentType.greedyString())
                                     .executes { ctx ->
                                         actions.createProfile(StringArgumentType.getString(ctx, "name"))
                                         1
@@ -140,7 +140,7 @@ object StrataBrand {
                         literal("delete")
                             .executes { actions.showProfileUsage("Usage: /strata profile delete <name>"); 1 }
                             .then(
-                                argument("name", StringArgumentType.word())
+                                argument("name", StringArgumentType.greedyString())
                                     .suggests { _, builder ->
                                         for (p in actions.profileSuggestions()) builder.suggest(p)
                                         builder.buildFuture()

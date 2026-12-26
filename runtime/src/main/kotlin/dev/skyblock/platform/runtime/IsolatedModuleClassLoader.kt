@@ -84,6 +84,23 @@ class IsolatedModuleClassLoader(
         }
     }
 
+    override fun getResource(name: String): URL? {
+        if (name.lowercase().endsWith(".class") || name.contains("..")) return null
+        return findResource(name)
+    }
+
+    override fun getResources(name: String): java.util.Enumeration<URL> {
+        if (name.lowercase().endsWith(".class") || name.contains("..")) {
+            return java.util.Collections.emptyEnumeration()
+        }
+        return findResources(name)
+    }
+
+    override fun getResourceAsStream(name: String): java.io.InputStream? {
+        val url = getResource(name) ?: return null
+        return runCatching { url.openStream() }.getOrNull()
+    }
+
     internal fun loadExportedClass(name: String): Class<*> = loadClass(name, false)
 
     private fun isJdkOrKotlinNamespace(name: String): Boolean =
@@ -95,6 +112,7 @@ class IsolatedModuleClassLoader(
 
     private fun isAllowedHostClass(name: String): Boolean {
         if (ALLOWED_INDY_BOOTSTRAP_CLASSES.contains(name)) return true
+        if (ALLOWED_KOTLIN_IO_CLASSES.contains(name)) return true
         if (BLOCKED_EXACT_CLASSES.contains(name)) return false
         if (BLOCKED_PREFIXES.any { name.startsWith(it) }) return false
         return ALLOWED_PREFIXES.any { name.startsWith(it) }
@@ -116,6 +134,12 @@ class IsolatedModuleClassLoader(
             "java.lang.invoke.MethodHandles\$Lookup",
             "java.lang.runtime.ObjectMethods",
             "java.lang.runtime.SwitchBootstraps",
+        )
+
+        private val ALLOWED_KOTLIN_IO_CLASSES = setOf(
+            "kotlin.io.CloseableKt",
+            "kotlin.io.ByteStreamsKt",
+            "kotlin.io.TextStreamsKt",
         )
 
         private val ALLOWED_PREFIXES = listOf(
@@ -146,17 +170,36 @@ class IsolatedModuleClassLoader(
             "java.lang.management.",
             "java.lang.foreign.",
             "java.lang.StackWalker\$",
+            "java.lang.Thread\$",
+            "java.lang.ThreadLocal\$",
+            "java.lang.ProcessBuilder\$",
+            "java.lang.ProcessHandle\$",
+            "java.lang.Module\$",
+            "java.lang.ModuleLayer\$",
             "java.nio.file.",
             "java.nio.channels.",
             "java.net.",
             "javax.net.",
+            "javax.xml.",
+            "javax.naming.",
+            "javax.script.",
+            "javax.sql.",
+            "java.sql.",
             "java.util.logging.",
+            "java.util.prefs.",
             "java.util.Formatter\$",
             "java.util.ServiceLoader\$",
+            "java.util.ResourceBundle\$",
             "java.util.zip.ZipFile\$",
             "java.util.jar.JarFile\$",
             "java.util.concurrent.CompletableFuture\$",
             "java.util.concurrent.SubmissionPublisher\$",
+            "java.util.concurrent.StructuredTaskScope\$",
+            "java.io.ObjectInputStream",
+            "java.io.ObjectOutputStream",
+            "java.io.ObjectInputFilter",
+            "kotlin.io.",
+            "kotlin.reflect.",
             "sun.",
             "jdk.",
             "net.minecraft.",
@@ -173,14 +216,20 @@ class IsolatedModuleClassLoader(
             "java.lang.ProcessHandle",
             "java.lang.ProcessHandle\$Info",
             "java.lang.ClassLoader",
+            "java.lang.Module",
+            "java.lang.ModuleLayer",
             "java.lang.StackWalker",
             "java.lang.Thread",
             "java.lang.ThreadGroup",
+            "java.lang.ThreadLocal",
+            "java.lang.InheritableThreadLocal",
             "java.util.Timer",
             "java.util.Formatter",
             "java.util.ServiceLoader",
+            "java.util.ResourceBundle",
             "java.util.zip.ZipFile",
             "java.util.jar.JarFile",
+            "java.util.stream.StreamSupport",
             "java.util.concurrent.Executors",
             "java.util.concurrent.ThreadPoolExecutor",
             "java.util.concurrent.ScheduledThreadPoolExecutor",
@@ -191,6 +240,7 @@ class IsolatedModuleClassLoader(
             "java.util.concurrent.CountedCompleter",
             "java.util.concurrent.CompletableFuture",
             "java.util.concurrent.SubmissionPublisher",
+            "java.util.concurrent.StructuredTaskScope",
         )
     }
 }

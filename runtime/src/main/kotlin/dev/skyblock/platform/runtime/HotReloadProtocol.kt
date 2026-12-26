@@ -71,7 +71,11 @@ class HotReloadServer(
                     return@createContext
                 }
                 val tokenHeader = exchange.requestHeaders.getFirst("X-Platform-Dev-Token")
-                if (tokenHeader != authToken) {
+                val tokenOk = tokenHeader != null && java.security.MessageDigest.isEqual(
+                    tokenHeader.toByteArray(StandardCharsets.UTF_8),
+                    authToken.toByteArray(StandardCharsets.UTF_8),
+                )
+                if (!tokenOk) {
                     exchange.sendResponseHeaders(403, -1)
                     exchange.close()
                     return@createContext

@@ -59,12 +59,25 @@ class BytecodeSandboxVerifier {
     fun verifyArchive(archivePath: Path): SandboxVerificationResult {
         val violations = mutableListOf<SandboxViolation>()
         var scanned = 0
+        var totalBytesRead = 0L
 
         if (Files.isDirectory(archivePath)) {
             Files.walk(archivePath).use { stream ->
                 stream
                     .filter { Files.isRegularFile(it) && it.toString().endsWith(".class") }
                     .forEach { classFile ->
+                        val size = Files.size(classFile)
+                        if (size > MAX_CLASS_ENTRY_BYTES) {
+                            throw IllegalArgumentException(
+                                "Class file '$classFile' exceeds max allowed size ($size > $MAX_CLASS_ENTRY_BYTES bytes)"
+                            )
+                        }
+                        totalBytesRead += size
+                        if (totalBytesRead > MAX_TOTAL_ARCHIVE_BYTES) {
+                            throw IllegalArgumentException(
+                                "Archive decompressed class bytes exceed limit ($totalBytesRead > $MAX_TOTAL_ARCHIVE_BYTES bytes)"
+                            )
+                        }
                         scanned++
                         val rel = archivePath.relativize(classFile).toString()
                         violations.addAll(scanClassBytes(rel, Files.readAllBytes(classFile)))
@@ -79,15 +92,41 @@ class BytecodeSandboxVerifier {
                         // Skip module-info.class
                         if (entry.name == "module-info.class" || entry.name.endsWith("/module-info.class")) continue
                         scanned++
-                        jar.getInputStream(entry).use { input ->
-                            violations.addAll(scanClassBytes(entry.name, input.readAllBytes()))
+                        val bytes = jar.getInputStream(entry).use { input ->
+                            readBoundedClassBytes(entry.name, input, MAX_CLASS_ENTRY_BYTES, MAX_TOTAL_ARCHIVE_BYTES - totalBytesRead)
                         }
+                        totalBytesRead += bytes.size
+                        violations.addAll(scanClassBytes(entry.name, bytes))
                     }
                 }
             }
         }
 
         return SandboxVerificationResult(scannedClasses = scanned, violations = violations)
+    }
+
+    private fun readBoundedClassBytes(
+        entryName: String,
+        input: java.io.InputStream,
+        maxEntryBytes: Int,
+        remainingArchiveBytes: Long,
+    ): ByteArray {
+        val cap = minOf(maxEntryBytes.toLong(), remainingArchiveBytes).coerceAtLeast(0L).toInt()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > cap) {
+                throw IllegalArgumentException(
+                    "Class entry '$entryName' exceeded decompressed byte cap ($cap bytes; possible zip bomb)"
+                )
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     fun verifyClassBytes(entryName: String, classBytes: ByteArray): SandboxVerificationResult {
@@ -100,6 +139,7 @@ class BytecodeSandboxVerifier {
         val reader = ClassReader(bytes)
 
         var currentClassName = entryName.removeSuffix(".class").replace('/', '.')
+        var currentClassInternalName = entryName.removeSuffix(".class")
         var currentSourceFile: String? = null
 
         fun reportIfForbidden(
@@ -162,6 +202,7 @@ class BytecodeSandboxVerifier {
                 interfaces: Array<out String>?,
             ) {
                 currentClassName = name.replace('/', '.')
+                currentClassInternalName = name
                 if (superName != null) reportIfForbidden("<class>", null, superName)
                 interfaces?.forEach { reportIfForbidden("<class>", null, it) }
             }
@@ -198,17 +239,34 @@ class BytecodeSandboxVerifier {
 
                 return object : MethodVisitor(Opcodes.ASM9) {
                     private var currentLine: Int? = null
+                    private var prevLdcClassInternal: String? = null
+                    private var prevLdcResourcePath: String? = null
+
+                    private fun resetOwnResourcePattern() {
+                        prevLdcClassInternal = null
+                        prevLdcResourcePath = null
+                    }
 
                     override fun visitLineNumber(line: Int, start: Label) {
                         currentLine = line
                     }
 
+                    override fun visitInsn(opcode: Int) = resetOwnResourcePattern()
+                    override fun visitIntInsn(opcode: Int, operand: Int) = resetOwnResourcePattern()
+                    override fun visitVarInsn(opcode: Int, varIndex: Int) = resetOwnResourcePattern()
+                    override fun visitJumpInsn(opcode: Int, label: Label) = resetOwnResourcePattern()
+                    override fun visitIincInsn(varIndex: Int, increment: Int) = resetOwnResourcePattern()
+                    override fun visitTableSwitchInsn(min: Int, max: Int, dflt: Label, vararg labels: Label) = resetOwnResourcePattern()
+                    override fun visitLookupSwitchInsn(dflt: Label, keys: IntArray, labels: Array<out Label>) = resetOwnResourcePattern()
+
                     override fun visitTypeInsn(opcode: Int, type: String) {
+                        resetOwnResourcePattern()
                         val t = if (type.startsWith("[")) Type.getType(type) else Type.getObjectType(type)
                         checkType(t, name, currentLine)
                     }
 
                     override fun visitFieldInsn(opcode: Int, owner: String, fieldName: String, desc: String) {
+                        resetOwnResourcePattern()
                         reportIfForbidden(name, currentLine, owner, fieldName)
                         checkType(Type.getType(desc), name, currentLine)
                     }
@@ -220,7 +278,16 @@ class BytecodeSandboxVerifier {
                         desc: String,
                         isInterface: Boolean,
                     ) {
-                        reportIfForbidden(name, currentLine, owner, methodName)
+                        val isSafeOwnAssetStream = owner == "java/lang/Class" &&
+                            methodName == "getResourceAsStream" &&
+                            prevLdcClassInternal == currentClassInternalName &&
+                            prevLdcResourcePath != null &&
+                            !prevLdcResourcePath!!.contains("..") &&
+                            !prevLdcResourcePath!!.lowercase().endsWith(".class")
+                        resetOwnResourcePattern()
+                        if (!isSafeOwnAssetStream) {
+                            reportIfForbidden(name, currentLine, owner, methodName)
+                        }
                         checkType(Type.getMethodType(desc), name, currentLine)
                     }
 
@@ -259,6 +326,7 @@ class BytecodeSandboxVerifier {
                         bootstrapMethodHandle: Handle,
                         vararg bootstrapMethodArguments: Any,
                     ) {
+                        resetOwnResourcePattern()
                         val visited = java.util.IdentityHashMap<Any, Boolean>()
                         inspectBootstrapArg(bootstrapMethodHandle, visited)
                         checkType(Type.getMethodType(desc), name, currentLine)
@@ -268,6 +336,16 @@ class BytecodeSandboxVerifier {
                     }
 
                     override fun visitLdcInsn(value: Any?) {
+                        when {
+                            value is Type && value.sort == Type.OBJECT -> {
+                                prevLdcClassInternal = value.internalName
+                                prevLdcResourcePath = null
+                            }
+                            value is String && prevLdcClassInternal != null -> {
+                                prevLdcResourcePath = value
+                            }
+                            else -> resetOwnResourcePattern()
+                        }
                         inspectBootstrapArg(value)
                     }
 
@@ -290,12 +368,20 @@ class BytecodeSandboxVerifier {
         // Reflection & Unsafe & Instrumentation
         if (owner.startsWith("java/lang/reflect/") ||
             owner.startsWith("sun/reflect/") ||
-            owner.startsWith("jdk/internal/reflect/")
+            owner.startsWith("jdk/internal/reflect/") ||
+            owner.startsWith("kotlin/reflect/")
         ) {
             return "Reflection APIs are blocked by the sandbox" to "Use typed SDK interfaces instead of reflection."
         }
         if (owner == "java/lang/Class" && member in FORBIDDEN_CLASS_METHODS) {
             return "Reflective Class.$member access is blocked by the sandbox" to "Use direct SDK types instead of reflective Class inspection."
+        }
+        if (owner == "java/lang/Module" ||
+            owner.startsWith("java/lang/Module\$") ||
+            owner == "java/lang/ModuleLayer" ||
+            owner.startsWith("java/lang/ModuleLayer\$")
+        ) {
+            return "JVM Module/ModuleLayer inspection is blocked by the sandbox" to "Use typed SDK interfaces instead of Module/ModuleLayer."
         }
         if (owner.startsWith("java/lang/invoke/") && owner !in allowedBootstrapOwners) {
             return "MethodHandles/VarHandles are blocked by the sandbox" to "Remove MethodHandles usage; use normal Kotlin/Java calls."
@@ -303,12 +389,20 @@ class BytecodeSandboxVerifier {
         if (owner == "sun/misc/Unsafe" || owner.startsWith("jdk/internal/misc/Unsafe") || owner.startsWith("java/lang/foreign/")) {
             return "Unsafe / native memory access is blocked by the sandbox" to "Use managed SDK APIs instead of Unsafe."
         }
-        if (owner.startsWith("java/lang/instrument/") || owner.startsWith("java/lang/management/") || owner.startsWith("javax/script/")) {
-            return "JVM instrumentation and scripting engines are blocked" to "Remove JVM management or scripting calls."
+        if (owner.startsWith("java/lang/instrument/") ||
+            owner.startsWith("java/lang/management/") ||
+            owner.startsWith("javax/script/") ||
+            owner.startsWith("javax/xml/") ||
+            owner.startsWith("javax/naming/") ||
+            owner.startsWith("javax/sql/") ||
+            owner.startsWith("java/sql/")
+        ) {
+            return "JVM instrumentation, scripting, JNDI, and XML/SQL engines are blocked" to "Remove JVM management, JNDI, XML, or scripting calls."
         }
 
         // Process & Runtime execution
         if (owner == "java/lang/ProcessBuilder" ||
+            owner.startsWith("java/lang/ProcessBuilder\$") ||
             owner == "java/lang/Process" ||
             owner == "java/lang/ProcessHandle" ||
             owner.startsWith("java/lang/ProcessHandle\$") ||
@@ -319,12 +413,24 @@ class BytecodeSandboxVerifier {
         if (owner == "java/lang/System" && member in FORBIDDEN_SYSTEM_METHODS) {
             return "System.$member is blocked by the sandbox" to "Use sdk.storage or host APIs instead of System.$member."
         }
+        if ((owner == "java/util/TimeZone" || owner == "java/util/Locale") && member == "setDefault") {
+            return "Mutating global JVM $owner.setDefault is blocked by the sandbox" to "Pass explicit Locale/TimeZone instances locally instead."
+        }
+        if (owner == "java/nio/ByteBuffer" && member == "allocateDirect") {
+            return "Off-heap ByteBuffer.allocateDirect is blocked by the sandbox" to "Use heap ByteBuffer.allocate(...) instead."
+        }
 
-        // Raw filesystem, archive IO, logging file handlers, SPI loaders, & stack walking
+        // Raw filesystem, archive IO, prefs, serialization, console IO, logging file handlers, SPI loaders, & stack walking
         if (owner.startsWith("java/nio/file/") ||
             owner == "java/io/File" ||
             owner.startsWith("java/io/File") ||
             owner == "java/io/RandomAccessFile" ||
+            owner == "java/io/ObjectInputStream" ||
+            owner.startsWith("java/io/ObjectInputStream\$") ||
+            owner == "java/io/ObjectOutputStream" ||
+            owner.startsWith("java/io/ObjectOutputStream\$") ||
+            owner == "java/io/ObjectInputFilter" ||
+            owner.startsWith("java/io/ObjectInputFilter\$") ||
             owner.startsWith("java/nio/channels/") ||
             owner == "java/util/Formatter" ||
             owner.startsWith("java/util/Formatter\$") ||
@@ -332,21 +438,25 @@ class BytecodeSandboxVerifier {
             owner.startsWith("java/util/zip/ZipFile\$") ||
             owner == "java/util/jar/JarFile" ||
             owner.startsWith("java/util/jar/JarFile\$") ||
-            owner.startsWith("java/util/logging/")
+            owner.startsWith("java/util/logging/") ||
+            owner.startsWith("java/util/prefs/") ||
+            (owner.startsWith("kotlin/io/") && owner !in ALLOWED_KOTLIN_IO_OWNERS)
         ) {
             val fix = when {
                 owner == "java/nio/file/Files" && member == "readString" -> "sdk.storage.readText(\"file.json\")"
                 owner == "java/nio/file/Files" && member == "writeString" -> "sdk.storage.writeText(\"file.json\", data)"
                 else -> "sdk.storage.readText(...) / sdk.storage.writeText(...)"
             }
-            return "Raw filesystem IO is blocked by the sandbox" to fix
+            return "Raw filesystem, preferences, serialization, or console IO is blocked by the sandbox" to fix
         }
         if (owner == "java/util/ServiceLoader" ||
             owner.startsWith("java/util/ServiceLoader\$") ||
+            owner == "java/util/ResourceBundle" ||
+            owner.startsWith("java/util/ResourceBundle\$") ||
             owner == "java/lang/StackWalker" ||
             owner.startsWith("java/lang/StackWalker\$")
         ) {
-            return "Host classloader SPI loading and stack walking are blocked by the sandbox" to "Use typed SDK interfaces instead of ServiceLoader or StackWalker."
+            return "Host classloader SPI loading, ResourceBundle, and stack walking are blocked by the sandbox" to "Use typed SDK interfaces instead of ServiceLoader, ResourceBundle, or StackWalker."
         }
 
         // Raw network sockets & HTTP
@@ -368,12 +478,16 @@ class BytecodeSandboxVerifier {
             return "Raw Mixin and Fabric Loader internals are blocked for standard modules" to "Use host-owned sdk.hooks instead of raw Mixins."
         }
 
-        // ClassLoaders & Threads
+        // ClassLoaders, Threads, Parallel Streams, Structured Concurrency, and ThreadLocal classloader pinning
         if (owner == "java/lang/ClassLoader" || owner.endsWith("ClassLoader")) {
             return "Custom ClassLoader creation is blocked by the sandbox" to "Use declared shared library dependencies in module.toml."
         }
         if (owner == "java/lang/Thread" ||
+            owner.startsWith("java/lang/Thread\$") ||
             owner == "java/lang/ThreadGroup" ||
+            owner == "java/lang/ThreadLocal" ||
+            owner.startsWith("java/lang/ThreadLocal\$") ||
+            owner == "java/lang/InheritableThreadLocal" ||
             owner == "java/util/Timer" ||
             owner == "java/util/concurrent/Executors" ||
             owner == "java/util/concurrent/ThreadPoolExecutor" ||
@@ -386,15 +500,33 @@ class BytecodeSandboxVerifier {
             owner == "java/util/concurrent/CompletableFuture" ||
             owner.startsWith("java/util/concurrent/CompletableFuture\$") ||
             owner == "java/util/concurrent/SubmissionPublisher" ||
-            owner.startsWith("java/util/concurrent/SubmissionPublisher\$")
+            owner.startsWith("java/util/concurrent/SubmissionPublisher\$") ||
+            owner == "java/util/concurrent/StructuredTaskScope" ||
+            owner.startsWith("java/util/concurrent/StructuredTaskScope\$") ||
+            owner == "java/util/stream/StreamSupport"
         ) {
-            return "Raw thread and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
+            return "Raw thread, virtual-thread, ThreadLocal, and executor creation is blocked by the sandbox" to "Use sdk.scheduler.runAsync(...) or sdk.scheduler.runRepeatingTicks(...)."
+        }
+        if ((owner.startsWith("java/util/stream/") && member == "parallel") ||
+            (owner.startsWith("java/util/") && member == "parallelStream") ||
+            (owner == "java/util/Arrays" && member != null && member.startsWith("parallel"))
+        ) {
+            return "Parallel stream/array execution on ForkJoinPool.commonPool is blocked by the sandbox" to "Use sequential streams or sdk.scheduler.runAsync(...)."
         }
 
         return null
     }
 
     companion object {
+        const val MAX_CLASS_ENTRY_BYTES: Int = 8 * 1024 * 1024
+        const val MAX_TOTAL_ARCHIVE_BYTES: Long = 64L * 1024 * 1024
+
+        private val ALLOWED_KOTLIN_IO_OWNERS = setOf(
+            "kotlin/io/CloseableKt",
+            "kotlin/io/ByteStreamsKt",
+            "kotlin/io/TextStreamsKt",
+        )
+
         private val FORBIDDEN_CLASS_METHODS = setOf(
             "forName",
             "getDeclaredField",
@@ -410,12 +542,21 @@ class BytecodeSandboxVerifier {
             "getConstructor",
             "getConstructors",
             "getClassLoader",
+            "getModule",
+            "getResource",
+            "getResourceAsStream",
+            "getProtectionDomain",
+            "getRecordComponents",
+            "getNestMembers",
+            "getNestHost",
             "newInstance",
         )
 
         private val FORBIDDEN_SYSTEM_METHODS = setOf(
             "exit",
             "halt",
+            "gc",
+            "runFinalization",
             "load",
             "loadLibrary",
             "setSecurityManager",

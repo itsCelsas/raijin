@@ -3,9 +3,9 @@ package dev.skyblock.platform.runtime
 import dev.skyblock.platform.sdk.LifecycleState
 import dev.skyblock.platform.sdk.ResourceHandle
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class FeatureKey(
     val moduleId: String,
@@ -45,17 +45,18 @@ data class FeatureHealthSnapshot(
     val peakExecutionMs: Double = lastExecutionMs,
     val totalCalls: Long = 0L,
     val crashCount: Int = 0,
+    val recentSamplesMs: FloatArray = FloatArray(0),
 )
 
 /**
  * Tracks every listener, hook, HUD widget, scheduled task, and GPU handle allocated by one feature,
- * so disable, hot reload, or crash isolation sweeps 100% of resources cleanly.
+ * so disable, hot reload, or crash isolation sweeps 100% of resources cleanly in O(1).
  */
 class FeatureResourceTracker(
     val key: FeatureKey,
 ) {
     private val seq = AtomicInteger(0)
-    private val handles = CopyOnWriteArrayList<TrackedHandle>()
+    private val handles = ConcurrentHashMap.newKeySet<TrackedHandle>()
 
     private inner class TrackedHandle(
         override val resourceId: String,
@@ -83,7 +84,7 @@ class FeatureResourceTracker(
         return handle
     }
 
-    fun activeCount(): Int = handles.count { !it.isDisposed }
+    fun activeCount(): Int = handles.size
 
     fun sweepAll(): Int {
         val snapshot = handles.toList()
@@ -100,57 +101,89 @@ class FeatureResourceTracker(
 }
 
 /**
- * Per-feature crash isolation boundary and circuit breaker.
- * Catches unhandled exceptions, pauses only the failing feature, sweeps its resources,
- * and emits a clickable stack trace diagnostic without crashing the host client.
+ * Per-feature crash isolation boundary and circuit breaker with lock-free telemetry metrics.
  */
 class FeatureBoundary(
     private val onFeatureTrip: (FeatureKey, Throwable, Int) -> Unit,
     private val onDiagnostic: (DiagnosticEntry) -> Unit,
 ) {
-    private data class MetricsSnapshot(
+    internal data class MetricsSnapshot(
         val lastMs: Double,
         val emaMs: Double,
         val peakMs: Double,
         val calls: Long,
         val crashes: Int,
+        val recentSamplesMs: FloatArray,
     )
 
-    private class FeatureMetrics {
-        private var lastMs: Double = 0.0
-        private var emaMs: Double = 0.0
-        private var peakMs: Double = 0.0
-        private var calls: Long = 0L
-        private var crashes: Int = 0
+    /**
+     * Lock-free per-feature metrics handle cached on hot hook entries to avoid per-call map lookup and monitor locks.
+     */
+    class FeatureMetrics internal constructor() {
+        private val lastNs = AtomicLong(0L)
+        private val emaNs = AtomicLong(0L)
+        private val peakNs = AtomicLong(0L)
+        private val calls = AtomicLong(0L)
+        private val crashes = AtomicInteger(0)
+        private val ring = FloatArray(SPARKLINE_SAMPLES)
+        private val ringIdx = AtomicInteger(0)
 
-        @Synchronized
-        fun record(elapsedMs: Double) {
-            lastMs = elapsedMs
-            val c = calls + 1L
-            calls = c
-            emaMs = if (c == 1L) elapsedMs else (emaMs * 0.90 + elapsedMs * 0.10)
-            if (elapsedMs > peakMs) peakMs = elapsedMs
+        fun recordNs(elapsedNs: Long) {
+            val safeNs = elapsedNs.coerceAtLeast(0L)
+            lastNs.lazySet(safeNs)
+            val c = calls.incrementAndGet()
+            if (c == 1L) {
+                emaNs.lazySet(safeNs)
+            } else {
+                val prev = emaNs.get()
+                emaNs.lazySet((prev * 9L + safeNs) / 10L)
+            }
+            var prevPeak = peakNs.get()
+            while (safeNs > prevPeak && !peakNs.compareAndSet(prevPeak, safeNs)) {
+                prevPeak = peakNs.get()
+            }
+            val slot = (ringIdx.getAndIncrement() and (SPARKLINE_SAMPLES - 1))
+            ring[slot] = (safeNs / 1_000_000.0).toFloat()
         }
 
-        @Synchronized
-        fun recordLifecycle(elapsedMs: Double) {
-            lastMs = elapsedMs
+        fun recordLifecycleNs(elapsedNs: Long) {
+            lastNs.lazySet(elapsedNs.coerceAtLeast(0L))
         }
 
-        @Synchronized
         fun recordCrash() {
-            crashes += 1
+            crashes.incrementAndGet()
         }
 
-        @Synchronized
-        fun snapshot(): MetricsSnapshot = MetricsSnapshot(lastMs, emaMs, peakMs, calls, crashes)
+        internal fun snapshot(): MetricsSnapshot {
+            val total = calls.get()
+            val count = minOf(total, SPARKLINE_SAMPLES.toLong()).toInt()
+            val ordered = FloatArray(count)
+            val head = ringIdx.get()
+            for (i in 0 until count) {
+                val idx = ((head - count + i) and (SPARKLINE_SAMPLES - 1))
+                ordered[i] = ring[idx]
+            }
+            return MetricsSnapshot(
+                lastMs = lastNs.get() / 1_000_000.0,
+                emaMs = emaNs.get() / 1_000_000.0,
+                peakMs = peakNs.get() / 1_000_000.0,
+                calls = total,
+                crashes = crashes.get(),
+                recentSamplesMs = ordered,
+            )
+        }
 
-        @Synchronized
         fun reset() {
-            lastMs = 0.0
-            emaMs = 0.0
-            peakMs = 0.0
-            calls = 0L
+            lastNs.set(0L)
+            emaNs.set(0L)
+            peakNs.set(0L)
+            calls.set(0L)
+            ringIdx.set(0)
+            ring.fill(0f)
+        }
+
+        companion object {
+            const val SPARKLINE_SAMPLES: Int = 32 // power of 2
         }
     }
 
@@ -160,8 +193,34 @@ class FeatureBoundary(
     private val lastError = ConcurrentHashMap<FeatureKey, String>()
     private val diagSeq = AtomicInteger(0)
 
+    // Rolling 64-frame host frame-time ring buffer (ms) for Dev & Profiler telemetry graphs
+    private val hostFrameTimesMs = FloatArray(HOST_FRAME_HISTORY)
+    private val hostFrameIdx = AtomicInteger(0)
+    private val hostFrameCount = AtomicInteger(0)
+
+    fun recordHostFrameTimeMs(frameMs: Float) {
+        if (!frameMs.isFinite() || frameMs < 0f) return
+        val slot = hostFrameIdx.getAndIncrement() and (HOST_FRAME_HISTORY - 1)
+        hostFrameTimesMs[slot] = frameMs.coerceIn(0f, 250f)
+        val c = hostFrameCount.get()
+        if (c < HOST_FRAME_HISTORY) hostFrameCount.compareAndSet(c, c + 1)
+    }
+
+    fun recentHostFrameTimesMs(): FloatArray {
+        val count = hostFrameCount.get().coerceIn(0, HOST_FRAME_HISTORY)
+        val out = FloatArray(count)
+        val head = hostFrameIdx.get()
+        for (i in 0 until count) {
+            out[i] = hostFrameTimesMs[(head - count + i) and (HOST_FRAME_HISTORY - 1)]
+        }
+        return out
+    }
+
     fun trackerFor(key: FeatureKey): FeatureResourceTracker =
         trackers.computeIfAbsent(key) { FeatureResourceTracker(it) }
+
+    fun metricsFor(key: FeatureKey): FeatureMetrics =
+        metrics.computeIfAbsent(key) { FeatureMetrics() }
 
     fun stateOf(key: FeatureKey): LifecycleState = states[key] ?: LifecycleState.DISABLED
 
@@ -174,13 +233,15 @@ class FeatureBoundary(
 
     fun isCallable(key: FeatureKey): Boolean = stateOf(key) == LifecycleState.ENABLED
 
-    fun <T> execute(key: FeatureKey, operation: String, block: () -> T): T? {
-        if (!isCallable(key)) return null
+    fun <T> execute(key: FeatureKey, operation: String, block: () -> T): T? =
+        executeFast(key, metricsFor(key), operation, block)
+
+    fun <T> executeFast(key: FeatureKey, cachedMetrics: FeatureMetrics, operation: String, block: () -> T): T? {
+        if (states[key] != LifecycleState.ENABLED) return null
         val startNs = System.nanoTime()
         return try {
             val result = block()
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-            metrics.computeIfAbsent(key) { FeatureMetrics() }.record(elapsedMs)
+            cachedMetrics.recordNs(System.nanoTime() - startNs)
             result
         } catch (t: Throwable) {
             tripBreaker(key, operation, t)
@@ -192,8 +253,7 @@ class FeatureBoundary(
         val startNs = System.nanoTime()
         return try {
             block()
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-            metrics.computeIfAbsent(key) { FeatureMetrics() }.recordLifecycle(elapsedMs)
+            metricsFor(key).recordLifecycleNs(System.nanoTime() - startNs)
             true
         } catch (t: Throwable) {
             tripBreaker(key, operation, t)
@@ -204,8 +264,7 @@ class FeatureBoundary(
     private fun tripBreaker(key: FeatureKey, operation: String, error: Throwable) {
         states[key] = LifecycleState.CRASHED_PAUSED
         val swept = trackerFor(key).sweepAll()
-        val m = metrics.computeIfAbsent(key) { FeatureMetrics() }
-        m.recordCrash()
+        metricsFor(key).recordCrash()
         val summary = "${error::class.simpleName}: ${error.message ?: operation}"
         lastError[key] = summary
 
@@ -240,6 +299,7 @@ class FeatureBoundary(
             peakExecutionMs = snap?.peakMs ?: 0.0,
             totalCalls = snap?.calls ?: 0L,
             crashCount = snap?.crashes ?: 0,
+            recentSamplesMs = snap?.recentSamplesMs ?: FloatArray(0),
         )
     }
 
@@ -254,5 +314,9 @@ class FeatureBoundary(
         metrics.remove(key)
         lastError.remove(key)
         return trackers.remove(key)?.sweepAll() ?: 0
+    }
+
+    companion object {
+        const val HOST_FRAME_HISTORY: Int = 64 // power of 2
     }
 }

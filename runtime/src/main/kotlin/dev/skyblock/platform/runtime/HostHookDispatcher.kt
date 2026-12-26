@@ -64,7 +64,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 class HostHookDispatcher(
     private val boundary: FeatureBoundary,
 ) {
-    private data class BoundHook<T>(val key: FeatureKey, val hook: T)
+    private data class BoundHook<T>(
+        val key: FeatureKey,
+        val hook: T,
+        val metrics: FeatureBoundary.FeatureMetrics,
+    )
 
     private val entityHooks = CopyOnWriteArrayList<BoundHook<EntityRenderHook>>()
     private val blockHighlightHooks = CopyOnWriteArrayList<BoundHook<BlockHighlightHook>>()
@@ -155,7 +159,7 @@ class HostHookDispatcher(
             register(soundHooks, key, tracker, "sound-hook", hook)
 
         override fun onVisualEnvironment(hook: VisualEnvironmentHook): ResourceHandle {
-            val entry = BoundHook(key, hook)
+            val entry = BoundHook(key, hook, boundary.metricsFor(key))
             visualEnvHooks.add(entry)
             onVisualEnvironmentHooksChanged?.invoke()
             return tracker.track("visual-env-hook") {
@@ -242,21 +246,14 @@ class HostHookDispatcher(
                 }
                 customImages[compositeKey] = stored
                 customImagesByQualified[stored.qualifiedKey] = stored
-                customImagesByShortKey[cleanedKey] = stored
+                recomputeShortKeyMapping(cleanedKey)
             }
             return tracker.track("custom-image:$cleanedKey") {
                 val removed = synchronized(customImageLock) {
                     val didRemove = customImages.remove(compositeKey, stored)
                     if (didRemove) {
                         customImagesByQualified.remove(stored.qualifiedKey, stored)
-                        if (customImagesByShortKey[cleanedKey] === stored) {
-                            val fallback = customImages.values.firstOrNull { it.key == cleanedKey }
-                            if (fallback != null) {
-                                customImagesByShortKey[cleanedKey] = fallback
-                            } else {
-                                customImagesByShortKey.remove(cleanedKey, stored)
-                            }
-                        }
+                        recomputeShortKeyMapping(cleanedKey)
                     }
                     didRemove
                 }
@@ -268,6 +265,19 @@ class HostHookDispatcher(
         }
     }
 
+    /**
+     * Maps an unqualified short key ONLY when uniquely registered by one module,
+     * preventing module B from silently shadowing module A's short-key image lookup.
+     */
+    private fun recomputeShortKeyMapping(shortKey: String) {
+        val matches = customImages.values.filter { it.key == shortKey }
+        if (matches.size == 1) {
+            customImagesByShortKey[shortKey] = matches[0]
+        } else {
+            customImagesByShortKey.remove(shortKey)
+        }
+    }
+
     private fun <T> register(
         list: CopyOnWriteArrayList<BoundHook<T>>,
         key: FeatureKey,
@@ -275,7 +285,7 @@ class HostHookDispatcher(
         kind: String,
         hook: T,
     ): ResourceHandle {
-        val entry = BoundHook(key, hook)
+        val entry = BoundHook(key, hook, boundary.metricsFor(key))
         list.add(entry)
         return tracker.track(kind) { list.remove(entry) }
     }
@@ -302,7 +312,7 @@ class HostHookDispatcher(
         var any = false
 
         for (entry in entityHooks) {
-            val res = boundary.execute(entry.key, "entity-render") { entry.hook.evaluate(entity) } ?: continue
+            val res = boundary.executeFast(entry.key, entry.metrics, "entity-render") { entry.hook.evaluate(entity) } ?: continue
             any = true
             if (res.outlineGlowColor != null) glow = res.outlineGlowColor
             if (res.tintColor != null) tint = res.tintColor
@@ -410,7 +420,7 @@ class HostHookDispatcher(
         var hubMapImageKey: String? = null
         var hubMapCropMode = true
         for (entry in visualEnvHooks) {
-            val res = boundary.execute(entry.key, "visual-environment") { entry.hook.evaluate() } ?: continue
+            val res = boundary.executeFast(entry.key, entry.metrics, "visual-environment") { entry.hook.evaluate() } ?: continue
             if (res.overrideSkyTime != null) skyTime = res.overrideSkyTime
             if (res.screenDimAlpha != null) dimAlpha = res.screenDimAlpha
             if (res.disableBlindnessFog) noBlindness = true
@@ -709,7 +719,7 @@ class HostHookDispatcher(
     fun dispatchParticle(event: ParticleEvent): ContainerClickDecision {
         if (particleHooks.isEmpty()) return ContainerClickDecision.ALLOW
         for (entry in particleHooks) {
-            val decision = boundary.execute(entry.key, "particle") { entry.hook.onParticle(event) }
+            val decision = boundary.executeFast(entry.key, entry.metrics, "particle") { entry.hook.onParticle(event) }
             if (decision == ContainerClickDecision.CANCEL) return ContainerClickDecision.CANCEL
         }
         return ContainerClickDecision.ALLOW

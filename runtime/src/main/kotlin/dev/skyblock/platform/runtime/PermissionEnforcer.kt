@@ -22,29 +22,38 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Isolated per-module storage directory that blocks path traversal and symlink escapes.
+ * Isolated per-module storage directory that blocks path traversal and symlink escapes,
+ * writes atomically via temp file + rename, and enforces a per-module disk quota.
  */
 class ScopedStorageImpl(
     private val moduleId: String,
     rootDir: Path,
+    private val maxModuleQuotaBytes: Long = DEFAULT_MODULE_QUOTA_BYTES,
 ) : ScopedStorageApi {
 
     private val canonicalRoot: Path = run {
         Files.createDirectories(rootDir)
         rootDir.toRealPath()
     }
+    private val writeLock = Any()
 
     private fun resolveContained(relativePath: String): Path {
         val cleaned = relativePath.trim()
@@ -77,6 +86,45 @@ class ScopedStorageImpl(
         return resolved
     }
 
+    private fun currentDiskUsageBytes(): Long {
+        var total = 0L
+        Files.walk(canonicalRoot).use { stream ->
+            val it = stream.iterator()
+            while (it.hasNext()) {
+                val p = it.next()
+                if (Files.isRegularFile(p) && !p.fileName.toString().endsWith(".strata.tmp")) {
+                    total += runCatching { Files.size(p) }.getOrDefault(0L)
+                }
+            }
+        }
+        return total
+    }
+
+    private fun writeAtomicWithQuota(path: Path, bytes: ByteArray) {
+        synchronized(writeLock) {
+            val existingSize = if (Files.isRegularFile(path)) runCatching { Files.size(path) }.getOrDefault(0L) else 0L
+            val currentTotal = currentDiskUsageBytes()
+            val projected = (currentTotal - existingSize).coerceAtLeast(0L) + bytes.size.toLong()
+            if (projected > maxModuleQuotaBytes) {
+                throw IllegalStateException(
+                    "Module '$moduleId' storage quota exceeded ($projected > $maxModuleQuotaBytes bytes)"
+                )
+            }
+            Files.createDirectories(path.parent)
+            val tmp = path.parent.resolve("${path.fileName}.${UUID.randomUUID()}.strata.tmp")
+            try {
+                Files.write(tmp, bytes)
+                try {
+                    Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                runCatching { Files.deleteIfExists(tmp) }
+            }
+        }
+    }
+
     override fun readText(relativePath: String): String? {
         val path = resolveContained(relativePath)
         return if (Files.isRegularFile(path)) Files.readString(path, StandardCharsets.UTF_8) else null
@@ -84,8 +132,7 @@ class ScopedStorageImpl(
 
     override fun writeText(relativePath: String, content: String) {
         val path = resolveContained(relativePath)
-        Files.createDirectories(path.parent)
-        Files.writeString(path, content, StandardCharsets.UTF_8)
+        writeAtomicWithQuota(path, content.toByteArray(StandardCharsets.UTF_8))
     }
 
     override fun readBytes(relativePath: String): ByteArray? {
@@ -95,8 +142,7 @@ class ScopedStorageImpl(
 
     override fun writeBytes(relativePath: String, content: ByteArray) {
         val path = resolveContained(relativePath)
-        Files.createDirectories(path.parent)
-        Files.write(path, content)
+        writeAtomicWithQuota(path, content)
     }
 
     override fun exists(relativePath: String): Boolean = Files.exists(resolveContained(relativePath))
@@ -107,8 +153,15 @@ class ScopedStorageImpl(
         val dir = if (relativeDir.isBlank()) canonicalRoot else resolveContained(relativeDir)
         if (!Files.isDirectory(dir)) return emptyList()
         return Files.list(dir).use { stream ->
-            stream.map { it.fileName.toString() }.sorted().toList()
+            stream.map { it.fileName.toString() }
+                .filter { !it.endsWith(".strata.tmp") }
+                .sorted()
+                .toList()
         }
+    }
+
+    companion object {
+        const val DEFAULT_MODULE_QUOTA_BYTES: Long = 16L * 1024 * 1024
     }
 }
 
@@ -253,6 +306,7 @@ class JdkWebSocketTransport(
             }
         }
         val wsFuture = builder.buildAsync(URI.create(url), wsListener)
+        val pendingOutboundBytes = AtomicLong(0L)
         val id = "ws-${System.nanoTime()}"
         return object : WebSocketConnection {
             override val resourceId: String = id
@@ -263,8 +317,21 @@ class JdkWebSocketTransport(
             override fun sendText(message: String): Boolean {
                 val ws = wsFuture.getNow(null) ?: return false
                 if (!isOpen) return false
-                ws.sendText(message, true)
-                return true
+                val msgBytes = message.toByteArray(StandardCharsets.UTF_8).size.toLong()
+                val nextPending = pendingOutboundBytes.addAndGet(msgBytes)
+                if (nextPending > MAX_PENDING_OUTBOUND_BYTES) {
+                    pendingOutboundBytes.addAndGet(-msgBytes)
+                    return false
+                }
+                return try {
+                    ws.sendText(message, true).whenComplete { _, _ ->
+                        pendingOutboundBytes.addAndGet(-msgBytes)
+                    }
+                    true
+                } catch (_: Throwable) {
+                    pendingOutboundBytes.addAndGet(-msgBytes)
+                    false
+                }
             }
 
             override fun close(code: Int, reason: String) {
@@ -285,6 +352,7 @@ class JdkWebSocketTransport(
 
     companion object {
         const val DEFAULT_MAX_INBOUND_CHARS: Int = 2 * 1024 * 1024
+        const val MAX_PENDING_OUTBOUND_BYTES: Long = 1024L * 1024L
     }
 }
 
@@ -463,9 +531,21 @@ class TieredChatGateway(
         actionBarSink(text)
     }
 
+    private fun sanitizeOutgoingText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch == '\r' || ch == '\n' || ch == '\u0000' || ch.code < 0x20 || ch.code == 0x7F) {
+                continue
+            }
+            sb.append(ch)
+        }
+        return sb.toString().trim()
+    }
+
     override fun sendPartyMessage(message: String): ChatSendResult {
         requirePermission("chat.send.party")
-        val sanitized = message.trim()
+        val sanitized = sanitizeOutgoingText(message)
+        if (sanitized.isEmpty()) return ChatSendResult(ChatSendStatus.BLOCKED_DESTRUCTIVE, "Empty message after sanitization")
         assertNotDestructive(sanitized)
         if (!tryAcquire(safeTimestamps, safeBurstLimit)) {
             return ChatSendResult(ChatSendStatus.RATE_LIMITED, "Party chat rate limit reached")
@@ -476,7 +556,8 @@ class TieredChatGateway(
 
     override fun sendGuildMessage(message: String): ChatSendResult {
         requirePermission("chat.send.guild")
-        val sanitized = message.trim()
+        val sanitized = sanitizeOutgoingText(message)
+        if (sanitized.isEmpty()) return ChatSendResult(ChatSendStatus.BLOCKED_DESTRUCTIVE, "Empty message after sanitization")
         assertNotDestructive(sanitized)
         if (!tryAcquire(safeTimestamps, safeBurstLimit)) {
             return ChatSendResult(ChatSendStatus.RATE_LIMITED, "Guild chat rate limit reached")
@@ -487,7 +568,8 @@ class TieredChatGateway(
 
     override fun sendSafeCommand(command: String): ChatSendResult {
         requirePermission("chat.send.safe_commands")
-        val normalized = normalizeCommand(command)
+        val normalized = normalizeCommand(sanitizeOutgoingText(command))
+        if (normalized == "/") return ChatSendResult(ChatSendStatus.BLOCKED_DESTRUCTIVE, "Empty command after sanitization")
         assertNotDestructive(normalized)
         val rootCmd = normalized.substringBefore(' ')
         if (rootCmd !in SAFE_COMMAND_ALLOWLIST) {
@@ -506,7 +588,8 @@ class TieredChatGateway(
 
     override fun sendHighRiskCommandOrChat(text: String): ChatSendResult {
         requirePermission("chat.send.high_risk")
-        val normalized = text.trim()
+        val normalized = sanitizeOutgoingText(text)
+        if (normalized.isEmpty()) return ChatSendResult(ChatSendStatus.BLOCKED_DESTRUCTIVE, "Empty message after sanitization")
         assertNotDestructive(normalized)
         if (!tryAcquire(highRiskTimestamps, highRiskBurstLimit)) {
             return ChatSendResult(ChatSendStatus.RATE_LIMITED, "High-risk outgoing chat rate limit reached")
@@ -672,12 +755,14 @@ class ScopedClipboardImpl(
 
 /**
  * Host-managed scheduler bound to a feature boundary and resource tracker.
+ * Automatically disposes tracked handles on one-shot completion and isolates per-module async concurrency.
  */
 class HostScheduler(
     private val boundary: FeatureBoundary,
     private val featureKey: FeatureKey,
     private val tracker: FeatureResourceTracker,
-    private val sharedAsyncPool: ScheduledExecutorService,
+    private val sharedAsyncPool: ExecutorService,
+    private val moduleAsyncPermits: Semaphore = Semaphore(MAX_CONCURRENT_ASYNC_PER_MODULE),
 ) : SchedulerApi {
 
     internal data class TickTask(
@@ -686,6 +771,7 @@ class HostScheduler(
         val periodTicks: Int?,
         val action: () -> Unit,
         val cancelled: AtomicBoolean = AtomicBoolean(false),
+        val handleRef: AtomicReference<TaskHandle?> = AtomicReference(null),
     )
 
     internal val tickTasks = CopyOnWriteArrayList<TickTask>()
@@ -694,10 +780,12 @@ class HostScheduler(
     override fun runLaterTicks(delayTicks: Int, action: () -> Unit): TaskHandle {
         val task = TickTask("tick-${seq.incrementAndGet()}", delayTicks.coerceAtLeast(1), null, action)
         tickTasks.add(task)
-        return wrapTaskHandle("tick-task") {
+        val handle = wrapTaskHandle("tick-task") {
             task.cancelled.set(true)
             tickTasks.remove(task)
         }
+        task.handleRef.set(handle)
+        return handle
     }
 
     override fun runRepeatingTicks(initialDelayTicks: Int, periodTicks: Int, action: () -> Unit): TaskHandle {
@@ -708,19 +796,35 @@ class HostScheduler(
             action,
         )
         tickTasks.add(task)
-        return wrapTaskHandle("repeating-tick-task") {
+        val handle = wrapTaskHandle("repeating-tick-task") {
             task.cancelled.set(true)
             tickTasks.remove(task)
         }
+        task.handleRef.set(handle)
+        return handle
     }
 
     override fun runAsync(action: () -> Unit): TaskHandle {
+        val handleRef = AtomicReference<TaskHandle?>(null)
         val future = sharedAsyncPool.submit {
-            boundary.execute(featureKey, "async-task") { action() }
+            var acquired = false
+            try {
+                moduleAsyncPermits.acquire()
+                acquired = true
+                boundary.execute(featureKey, "async-task") { action() }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                if (acquired) moduleAsyncPermits.release()
+                handleRef.get()?.dispose()
+            }
         }
-        return wrapTaskHandle("async-task") {
+        val handle = wrapTaskHandle("async-task") {
             future.cancel(true)
         }
+        handleRef.set(handle)
+        if (future.isDone) handle.dispose()
+        return handle
     }
 
     internal fun onHostTick() {
@@ -729,6 +833,7 @@ class HostScheduler(
             val task = iterator.next()
             if (task.cancelled.get()) {
                 tickTasks.remove(task)
+                task.handleRef.get()?.dispose()
                 continue
             }
             if (task.remainingTicks <= 0) {
@@ -738,6 +843,7 @@ class HostScheduler(
                 } else {
                     task.cancelled.set(true)
                     tickTasks.remove(task)
+                    task.handleRef.get()?.dispose()
                 }
             } else {
                 task.remainingTicks--
@@ -756,9 +862,11 @@ class HostScheduler(
     }
 
     companion object {
-        fun newDaemonExecutor(): ScheduledExecutorService =
-            Executors.newScheduledThreadPool(2) { runnable ->
-                Thread(runnable, "skyblock-platform-worker").apply { isDaemon = true }
-            }
+        const val MAX_CONCURRENT_ASYNC_PER_MODULE: Int = 4
+
+        fun newDaemonExecutor(): ExecutorService =
+            Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("skyblock-platform-vworker-", 0L).factory()
+            )
     }
 }

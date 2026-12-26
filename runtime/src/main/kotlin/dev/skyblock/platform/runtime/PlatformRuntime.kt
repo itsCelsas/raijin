@@ -303,6 +303,10 @@ class PlatformRuntime(
     private val diagSeq = AtomicInteger(0)
     private val diagnosticEntries = CopyOnWriteArrayList<DiagnosticEntry>()
     private val asyncExecutor = HostScheduler.newDaemonExecutor()
+    private val moduleAsyncPermits = ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
+    private val pendingMainThreadFutures = ConcurrentHashMap.newKeySet<java.util.concurrent.CompletableFuture<*>>()
+    @Volatile
+    private var shuttingDown: Boolean = false
     private val configWriterExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "strata-config-writer").apply { isDaemon = true }
     }
@@ -358,16 +362,26 @@ class PlatformRuntime(
     var onConfigOrProfileMutated: (() -> Unit)? = null
 
     fun <T> runOnMainThreadBlocking(timeoutSeconds: Long = 10L, block: () -> T): T {
+        if (shuttingDown) throw IllegalStateException("PlatformRuntime is shutting down")
         val exec = mainThreadExecutor ?: return block()
         val future = java.util.concurrent.CompletableFuture<T>()
-        exec {
-            try {
-                future.complete(block())
-            } catch (t: Throwable) {
-                future.completeExceptionally(t)
+        pendingMainThreadFutures.add(future)
+        try {
+            exec {
+                if (shuttingDown || future.isCancelled) {
+                    future.cancel(true)
+                    return@exec
+                }
+                try {
+                    future.complete(block())
+                } catch (t: Throwable) {
+                    future.completeExceptionally(t)
+                }
             }
+            return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            pendingMainThreadFutures.remove(future)
         }
-        return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     @Volatile
@@ -420,11 +434,172 @@ class PlatformRuntime(
             profiles.remove(actualKey)
             profiles.keys.first()
         }
+        synchronized(uiPreferences) {
+            uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$actualKey")
+        }
         if (activeProfileName == actualKey) {
             switchProfile(remaining)
         }
         markConfigDirty()
         return true
+    }
+
+    @Synchronized
+    fun renameProfile(oldName: String, newName: String): Boolean {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty()) return false
+        if (cleanOld.equals(StrataConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
+        if (cleanNew.lowercase() in RESERVED_PROFILE_NAMES) return false
+        synchronized(profiles) {
+            val actualOld = profiles.keys.firstOrNull { it.equals(cleanOld, ignoreCase = true) } ?: return false
+            if (profiles.keys.any { it.equals(cleanNew, ignoreCase = true) && it != actualOld }) return false
+            val existing = profiles.remove(actualOld) ?: return false
+            val renamed = existing.copy(name = cleanNew)
+            profiles[cleanNew] = renamed
+            if (activeProfileName == actualOld) {
+                activeProfileName = cleanNew
+            }
+            synchronized(uiPreferences) {
+                val areas = uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$actualOld")
+                if (areas != null) uiPreferences["$PROFILE_AUTO_AREAS_PREFIX$cleanNew"] = areas
+            }
+        }
+        markConfigDirty()
+        return true
+    }
+
+    @Synchronized
+    fun duplicateProfile(sourceName: String, targetName: String): Boolean {
+        val cleanSrc = sourceName.trim()
+        val cleanTarget = targetName.trim()
+        if (cleanSrc.isEmpty() || cleanTarget.isEmpty() || cleanTarget.lowercase() in RESERVED_PROFILE_NAMES) return false
+        synchronized(profiles) {
+            val actualSrc = profiles.keys.firstOrNull { it.equals(cleanSrc, ignoreCase = true) } ?: return false
+            if (profiles.keys.any { it.equals(cleanTarget, ignoreCase = true) }) return false
+            val src = profiles[actualSrc] ?: return false
+            profiles[cleanTarget] = StrataConfigStore.snapshotProfile(src).copy(name = cleanTarget)
+        }
+        markConfigDirty()
+        return true
+    }
+
+    fun profileEnabledCount(profileName: String): Int = synchronized(profiles) {
+        val actual = profiles.keys.firstOrNull { it.equals(profileName, ignoreCase = true) } ?: return@synchronized 0
+        profiles[actual]?.enabledFeatures?.size ?: 0
+    }
+
+    fun exportProfileShareCode(profileName: String = activeProfileName): String? {
+        val snapshot = synchronized(profiles) {
+            val actual = profiles.keys.firstOrNull { it.equals(profileName, ignoreCase = true) } ?: return@synchronized null
+            profiles[actual]?.let { StrataConfigStore.snapshotProfile(it) }
+        } ?: return null
+        val json = StrataConfigStore.serializeProfileJson(snapshot)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(baos).use { gz ->
+            gz.write(json.toByteArray(StandardCharsets.UTF_8))
+        }
+        val b64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray())
+        return "$SHARE_CODE_PREFIX$b64"
+    }
+
+    @Synchronized
+    fun importProfileShareCode(shareCode: String, targetProfileName: String): Result<String> {
+        val trimmed = shareCode.trim()
+        if (!trimmed.startsWith(SHARE_CODE_PREFIX)) {
+            return Result.failure(IllegalArgumentException("Invalid share code (expected $SHARE_CODE_PREFIX...)"))
+        }
+        val cleanName = targetProfileName.trim()
+        if (cleanName.isEmpty() || cleanName.lowercase() in RESERVED_PROFILE_NAMES) {
+            return Result.failure(IllegalArgumentException("Invalid target profile name"))
+        }
+        return runCatching {
+            val encoded = trimmed.removePrefix(SHARE_CODE_PREFIX)
+            if (encoded.length > MAX_SHARE_CODE_CHARS) {
+                throw IllegalArgumentException("Share code exceeds maximum size")
+            }
+            val compressed = java.util.Base64.getUrlDecoder().decode(encoded)
+            val jsonBytes = java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(compressed)).use { gz ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val n = gz.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_SHARE_JSON_BYTES) {
+                        throw IllegalArgumentException("Decoded profile exceeds maximum size")
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+            val decoded = StrataConfigStore.deserializeProfileJson(cleanName, String(jsonBytes, StandardCharsets.UTF_8))
+            val finalName: String
+            synchronized(profiles) {
+                finalName = profiles.keys.firstOrNull { it.equals(cleanName, ignoreCase = true) } ?: cleanName
+                profiles[finalName] = decoded.copy(name = finalName)
+            }
+            if (finalName == activeProfileName) {
+                // Force rebind & two-pass reconciliation
+                activeProfileName = ""
+            }
+            switchProfile(finalName)
+            markConfigDirty()
+            finalName
+        }
+    }
+
+    fun getProfileAutoAreas(profileName: String): Set<String> {
+        val raw = getUiPreference("$PROFILE_AUTO_AREAS_PREFIX$profileName") ?: return emptySet()
+        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun setProfileAutoAreas(profileName: String, areas: Set<String>) {
+        val cleaned = areas.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
+        synchronized(uiPreferences) {
+            if (cleaned.isEmpty()) {
+                uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$profileName")
+            } else {
+                uiPreferences["$PROFILE_AUTO_AREAS_PREFIX$profileName"] = cleaned
+            }
+        }
+        markConfigDirty()
+    }
+
+    fun applyAutoProfileForArea(areaName: String): String? {
+        val cleanArea = areaName.trim()
+        if (cleanArea.isEmpty()) return null
+        val match = availableProfiles().firstOrNull { name ->
+            getProfileAutoAreas(name).any { it.equals(cleanArea, ignoreCase = true) }
+        } ?: return null
+        if (!match.equals(activeProfileName, ignoreCase = true)) {
+            switchProfile(match)
+            return match
+        }
+        return null
+    }
+
+    fun favoriteFeatures(): Set<String> {
+        val raw = getUiPreference(FAVORITES_PREF_KEY) ?: return emptySet()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun isFavoriteFeature(moduleId: String, featureId: String): Boolean =
+        FeatureKey(moduleId, featureId).toString() in favoriteFeatures()
+
+    fun toggleFavoriteFeature(moduleId: String, featureId: String): Boolean {
+        val key = FeatureKey(moduleId, featureId).toString()
+        val next = favoriteFeatures().toMutableSet()
+        val nowFav = if (key in next) {
+            next.remove(key)
+            false
+        } else {
+            next.add(key)
+            true
+        }
+        setUiPreference(FAVORITES_PREF_KEY, next.sorted().joinToString("\n"))
+        return nowFav
     }
 
     fun getUiPreference(key: String): String? = synchronized(uiPreferences) { uiPreferences[key] }
@@ -777,21 +952,8 @@ class PlatformRuntime(
             }
         }
 
-        // Remember previously enabled features if hot-reloading an already loaded module
-        val existingRecord = getModule(manifest.id)
-        val previouslyEnabled = existingRecord?.let { existing ->
-            existing.featuresById.keys.filter { fid ->
-                val state = boundary.stateOf(FeatureKey(manifest.id, fid))
-                state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
-            }
-        }.orEmpty()
-
-        val isReload = existingRecord != null
-        if (isReload) {
-            unloadModuleInternal(manifest.id, preserveEnabledState = true)
-        }
-
-        // 4. Construct isolated child-first ClassLoader and instantiate module entrypoint
+        // 4. ATOMIC HOT-RELOAD STAGING: construct isolated ClassLoader, instantiate entrypoint,
+        // and validate features BEFORE unloading the previously healthy revision.
         val loader = IsolatedModuleClassLoader(
             moduleId = manifest.id,
             urls = arrayOf(archivePath.toUri().toURL()),
@@ -810,6 +972,35 @@ class PlatformRuntime(
             return ModuleLoadResult(false, manifest.id, elapsedMs(startNs), "Failed to instantiate entrypoint '${manifest.entrypoint}': ${t.message}")
         }
 
+        val stagedFeatures = try {
+            moduleInstance.features()
+        } catch (t: Throwable) {
+            try {
+                loader.close()
+            } catch (_: Throwable) {
+            }
+            return ModuleLoadResult(
+                false,
+                manifest.id,
+                elapsedMs(startNs),
+                "Failed to enumerate features for '${manifest.id}': ${t.message ?: t::class.simpleName}",
+            )
+        }
+
+        // Remember previously enabled features if hot-reloading an already loaded module
+        val existingRecord = getModule(manifest.id)
+        val previouslyEnabled = existingRecord?.let { existing ->
+            existing.featuresById.keys.filter { fid ->
+                val state = boundary.stateOf(FeatureKey(manifest.id, fid))
+                state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
+            }
+        }.orEmpty()
+
+        val isReload = existingRecord != null
+        if (isReload) {
+            unloadModuleInternal(manifest.id, preserveEnabledState = true)
+        }
+
         val duration = elapsedMs(startNs)
         val registered = try {
             registerModuleInternal(
@@ -821,6 +1012,7 @@ class PlatformRuntime(
                 commitSha = verifiedCommit,
                 reloadDurationMs = duration,
                 skipAutoEnable = isReload,
+                precomputedFeatures = stagedFeatures,
             )
             true
         } catch (t: Throwable) {
@@ -1068,7 +1260,12 @@ class PlatformRuntime(
             loadedModules.remove(moduleId)
         }
         if (!preserveEnabledState) {
-            activeProfile.activeSlotProviders.entries.removeIf { it.value == moduleId }
+            synchronized(profiles) {
+                for (profile in profiles.values) {
+                    profile.activeSlotProviders.entries.removeIf { it.value == moduleId }
+                }
+            }
+            moduleAsyncPermits.remove(moduleId)
         }
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
@@ -1501,6 +1698,11 @@ class PlatformRuntime(
         code > 0 || (code in -108..-101)
 
     fun shutdown() {
+        shuttingDown = true
+        for (f in pendingMainThreadFutures.toList()) {
+            f.cancel(true)
+        }
+        pendingMainThreadFutures.clear()
         synchronized(configSaveLock) {
             configWriterExecutor.shutdown()
         }
@@ -1586,7 +1788,10 @@ class PlatformRuntime(
         )
         val sound = HostSoundGateway(soundSink)
         val clipboard = ScopedClipboardImpl(manifest.id, manifest.permissions, clipboardReader, clipboardWriter)
-        val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor)
+        val permits = moduleAsyncPermits.computeIfAbsent(manifest.id) {
+            java.util.concurrent.Semaphore(HostScheduler.MAX_CONCURRENT_ASYNC_PER_MODULE)
+        }
+        val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor, permits)
         activeSchedulers[key] = scheduler
 
         val configMap = activeProfile.featureConfigs.computeIfAbsent(key.toString()) {
@@ -1962,7 +2167,12 @@ class PlatformRuntime(
     companion object {
         const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_strata_toggle_keybind"
         const val UNSET_KEYBIND_SENTINEL: Int = -9999
-        val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete")
+        const val SHARE_CODE_PREFIX: String = "STRATA1:"
+        const val MAX_SHARE_CODE_CHARS: Int = 256 * 1024
+        const val MAX_SHARE_JSON_BYTES: Int = 512 * 1024
+        const val PROFILE_AUTO_AREAS_PREFIX: String = "profile.autoAreas."
+        const val FAVORITES_PREF_KEY: String = "clickgui.favorites"
+        val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete", "rename", "duplicate", "export", "import")
 
         fun parseDefaultKeybindName(raw: String?): Int {
             val clean = raw?.trim()?.uppercase()?.ifEmpty { null } ?: return -1
