@@ -42,6 +42,7 @@ class ModulesOverlayController(
     var activeTab: ModulesOverlayTab = ModulesOverlayTab.INSTALLED
     var searchOrGitUrl: String = ""
     var searchFocused: Boolean = false
+    val searchCaret: UiCaretState = UiCaretState()
     var expandedModuleId: String? = null
     var pendingConfirmUninstallId: String? = null
     var pendingConfirmEnableAllId: String? = null

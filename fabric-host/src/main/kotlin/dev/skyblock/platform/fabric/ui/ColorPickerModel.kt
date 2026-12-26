@@ -181,6 +181,7 @@ class ColorPickerPopoverState(
     var alpha: Int,
     var hexBuffer: String,
     var hexFocused: Boolean = false,
+    val hexCaret: UiCaretState = UiCaretState(caretIndex = hexBuffer.length),
     var activeChannel: ColorPickerDragChannel? = null,
     var copiedUntilMs: Long = 0L,
     var anchorFlipLeftX: Int? = null,
@@ -194,6 +195,7 @@ class ColorPickerPopoverState(
         value = h.value
         alpha = if (allowAlpha) h.alpha else 255
         hexBuffer = ColorMath.formatHex(currentArgb(), allowAlpha)
+        hexCaret.syncToEnd(hexBuffer)
     }
 
     fun applySvDrag(mouseX: Double, mouseY: Double, svRect: UiRect): Int {
@@ -201,6 +203,7 @@ class ColorPickerPopoverState(
         value = (1.0 - (mouseY - svRect.y) / svRect.h.coerceAtLeast(1).toDouble()).toFloat().coerceIn(0f, 1f)
         val argb = currentArgb()
         hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        hexCaret.syncToEnd(hexBuffer)
         return argb
     }
 
@@ -209,6 +212,7 @@ class ColorPickerPopoverState(
         hue = norm * 360f
         val argb = currentArgb()
         hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        hexCaret.syncToEnd(hexBuffer)
         return argb
     }
 

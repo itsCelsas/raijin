@@ -304,6 +304,7 @@ class PlatformRuntime(
     private val diagnosticEntries = CopyOnWriteArrayList<DiagnosticEntry>()
     private val asyncExecutor = HostScheduler.newDaemonExecutor()
     private val moduleAsyncPermits = ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
+    private val modulePendingAsyncCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val pendingMainThreadFutures = ConcurrentHashMap.newKeySet<java.util.concurrent.CompletableFuture<*>>()
     @Volatile
     private var shuttingDown: Boolean = false
@@ -380,6 +381,9 @@ class PlatformRuntime(
             }
             return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
         } finally {
+            if (!future.isDone) {
+                future.cancel(true)
+            }
             pendingMainThreadFutures.remove(future)
         }
     }
@@ -436,6 +440,8 @@ class PlatformRuntime(
         }
         synchronized(uiPreferences) {
             uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$actualKey")
+            val relPrefix = "$HUD_REL_ANCHOR_PREFIX$actualKey."
+            uiPreferences.keys.removeIf { it.startsWith(relPrefix) }
         }
         if (activeProfileName == actualKey) {
             switchProfile(remaining)
@@ -463,6 +469,15 @@ class PlatformRuntime(
             synchronized(uiPreferences) {
                 val areas = uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$actualOld")
                 if (areas != null) uiPreferences["$PROFILE_AUTO_AREAS_PREFIX$cleanNew"] = areas
+                val oldRelPrefix = "$HUD_REL_ANCHOR_PREFIX$actualOld."
+                val newRelPrefix = "$HUD_REL_ANCHOR_PREFIX$cleanNew."
+                val migrated = uiPreferences.entries
+                    .filter { it.key.startsWith(oldRelPrefix) }
+                    .map { it.key.removePrefix(oldRelPrefix) to it.value }
+                uiPreferences.keys.removeIf { it.startsWith(oldRelPrefix) }
+                for ((anchorKey, encoded) in migrated) {
+                    uiPreferences["$newRelPrefix$anchorKey"] = encoded
+                }
             }
         }
         markConfigDirty()
@@ -479,9 +494,29 @@ class PlatformRuntime(
             if (profiles.keys.any { it.equals(cleanTarget, ignoreCase = true) }) return false
             val src = profiles[actualSrc] ?: return false
             profiles[cleanTarget] = StrataConfigStore.snapshotProfile(src).copy(name = cleanTarget)
+            synchronized(uiPreferences) {
+                val srcRelPrefix = "$HUD_REL_ANCHOR_PREFIX$actualSrc."
+                val dstRelPrefix = "$HUD_REL_ANCHOR_PREFIX$cleanTarget."
+                val copied = uiPreferences.entries
+                    .filter { it.key.startsWith(srcRelPrefix) }
+                    .map { it.key.removePrefix(srcRelPrefix) to it.value }
+                for ((anchorKey, encoded) in copied) {
+                    uiPreferences["$dstRelPrefix$anchorKey"] = encoded
+                }
+            }
         }
         markConfigDirty()
         return true
+    }
+
+    fun nextAvailableImportedProfileName(base: String = "Imported"): String {
+        val existing = availableProfiles()
+        var idx = 1
+        while (true) {
+            val candidate = "$base $idx"
+            if (existing.none { it.equals(candidate, ignoreCase = true) }) return candidate
+            idx++
+        }
     }
 
     fun profileEnabledCount(profileName: String): Int = synchronized(profiles) {
@@ -490,11 +525,18 @@ class PlatformRuntime(
     }
 
     fun exportProfileShareCode(profileName: String = activeProfileName): String? {
-        val snapshot = synchronized(profiles) {
+        val pair = synchronized(profiles) {
             val actual = profiles.keys.firstOrNull { it.equals(profileName, ignoreCase = true) } ?: return@synchronized null
-            profiles[actual]?.let { StrataConfigStore.snapshotProfile(it) }
+            val snap = profiles[actual]?.let { StrataConfigStore.snapshotProfile(it) } ?: return@synchronized null
+            val relPrefix = "$HUD_REL_ANCHOR_PREFIX$actual."
+            val rels = synchronized(uiPreferences) {
+                uiPreferences.entries
+                    .filter { it.key.startsWith(relPrefix) }
+                    .associate { it.key.removePrefix(relPrefix) to it.value }
+            }
+            snap to rels
         } ?: return null
-        val json = StrataConfigStore.serializeProfileJson(snapshot)
+        val json = StrataConfigStore.serializeProfileJson(pair.first, pair.second)
         val baos = java.io.ByteArrayOutputStream()
         java.util.zip.GZIPOutputStream(baos).use { gz ->
             gz.write(json.toByteArray(StandardCharsets.UTF_8))
@@ -504,7 +546,11 @@ class PlatformRuntime(
     }
 
     @Synchronized
-    fun importProfileShareCode(shareCode: String, targetProfileName: String): Result<String> {
+    fun importProfileShareCode(
+        shareCode: String,
+        targetProfileName: String,
+        allowOverwrite: Boolean = false,
+    ): Result<String> {
         val trimmed = shareCode.trim()
         if (!trimmed.startsWith(SHARE_CODE_PREFIX)) {
             return Result.failure(IllegalArgumentException("Invalid share code (expected $SHARE_CODE_PREFIX...)"))
@@ -512,6 +558,14 @@ class PlatformRuntime(
         val cleanName = targetProfileName.trim()
         if (cleanName.isEmpty() || cleanName.lowercase() in RESERVED_PROFILE_NAMES) {
             return Result.failure(IllegalArgumentException("Invalid target profile name"))
+        }
+        if (!allowOverwrite) {
+            val exists = synchronized(profiles) {
+                profiles.keys.any { it.equals(cleanName, ignoreCase = true) }
+            }
+            if (exists) {
+                return Result.failure(IllegalArgumentException("Profile '$cleanName' already exists"))
+            }
         }
         return runCatching {
             val encoded = trimmed.removePrefix(SHARE_CODE_PREFIX)
@@ -534,11 +588,21 @@ class PlatformRuntime(
                 }
                 out.toByteArray()
             }
-            val decoded = StrataConfigStore.deserializeProfileJson(cleanName, String(jsonBytes, StandardCharsets.UTF_8))
+            val (decoded, relAnchors) = StrataConfigStore.deserializeProfileWithRelAnchors(
+                cleanName,
+                String(jsonBytes, StandardCharsets.UTF_8),
+            )
             val finalName: String
             synchronized(profiles) {
                 finalName = profiles.keys.firstOrNull { it.equals(cleanName, ignoreCase = true) } ?: cleanName
                 profiles[finalName] = decoded.copy(name = finalName)
+                synchronized(uiPreferences) {
+                    val relPrefix = "$HUD_REL_ANCHOR_PREFIX$finalName."
+                    uiPreferences.keys.removeIf { it.startsWith(relPrefix) }
+                    for ((anchorKey, relValue) in relAnchors) {
+                        uiPreferences["$relPrefix$anchorKey"] = relValue
+                    }
+                }
             }
             if (finalName == activeProfileName) {
                 // Force rebind & two-pass reconciliation
@@ -567,11 +631,13 @@ class PlatformRuntime(
         markConfigDirty()
     }
 
-    fun applyAutoProfileForArea(areaName: String): String? {
-        val cleanArea = areaName.trim()
-        if (cleanArea.isEmpty()) return null
+    fun applyAutoProfileForArea(areaName: String, mapName: String = ""): String? {
+        val candidates = canonicalAreaAliases(areaName, mapName)
+        if (candidates.isEmpty()) return null
         val match = availableProfiles().firstOrNull { name ->
-            getProfileAutoAreas(name).any { it.equals(cleanArea, ignoreCase = true) }
+            getProfileAutoAreas(name).any { tag ->
+                candidates.any { cand -> tag.equals(cand, ignoreCase = true) }
+            }
         } ?: return null
         if (!match.equals(activeProfileName, ignoreCase = true)) {
             switchProfile(match)
@@ -987,36 +1053,18 @@ class PlatformRuntime(
             )
         }
 
-        // Remember previously enabled features if hot-reloading an already loaded module
-        val existingRecord = getModule(manifest.id)
-        val previouslyEnabled = existingRecord?.let { existing ->
-            existing.featuresById.keys.filter { fid ->
-                val state = boundary.stateOf(FeatureKey(manifest.id, fid))
-                state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
-            }
-        }.orEmpty()
-
-        val isReload = existingRecord != null
-        if (isReload) {
-            unloadModuleInternal(manifest.id, preserveEnabledState = true)
-        }
-
-        val duration = elapsedMs(startNs)
-        val registered = try {
-            registerModuleInternal(
-                manifest = manifest,
-                instance = moduleInstance,
-                channel = channel,
-                archivePath = archivePath,
-                classLoader = loader,
-                commitSha = verifiedCommit,
-                reloadDurationMs = duration,
-                skipAutoEnable = isReload,
-                precomputedFeatures = stagedFeatures,
-            )
-            true
+        // Stage moduleInstance.onLoad BEFORE unloading the previous healthy revision so an onLoad
+        // failure preserves the currently running module with zero outage gap.
+        val stagedTracker = FeatureResourceTracker(FeatureKey(manifest.id, "_module"))
+        val stagedModCtx = createModuleContext(manifest, stagedTracker)
+        try {
+            moduleInstance.onLoad(stagedModCtx)
         } catch (t: Throwable) {
-            rollbackFailedModuleRegistration(manifest.id, loader)
+            stagedTracker.sweepAll()
+            try {
+                loader.close()
+            } catch (_: Throwable) {
+            }
             recordDiagnostic(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
@@ -1032,6 +1080,56 @@ class PlatformRuntime(
                 manifest.id,
                 elapsedMs(startNs),
                 "Module '${manifest.id}' failed during onLoad: ${t.message ?: t::class.simpleName}",
+            )
+        }
+
+        // Remember previously enabled features if hot-reloading an already loaded module
+        val existingRecord = getModule(manifest.id)
+        val previouslyEnabled = existingRecord?.let { existing ->
+            existing.featuresById.keys.filter { fid ->
+                val state = boundary.stateOf(FeatureKey(manifest.id, fid))
+                state == LifecycleState.ENABLED || state == LifecycleState.CRASHED_PAUSED
+            }
+        }.orEmpty()
+
+        val isReload = existingRecord != null
+        if (isReload) {
+            unloadModuleInternal(manifest.id, preserveEnabledState = true)
+        }
+        moduleTrackers[manifest.id] = stagedTracker
+
+        val duration = elapsedMs(startNs)
+        val registered = try {
+            registerModuleInternal(
+                manifest = manifest,
+                instance = moduleInstance,
+                channel = channel,
+                archivePath = archivePath,
+                classLoader = loader,
+                commitSha = verifiedCommit,
+                reloadDurationMs = duration,
+                skipAutoEnable = isReload,
+                precomputedFeatures = stagedFeatures,
+                preloadedModuleContext = stagedModCtx,
+            )
+            true
+        } catch (t: Throwable) {
+            rollbackFailedModuleRegistration(manifest.id, loader)
+            recordDiagnostic(
+                DiagnosticEntry(
+                    id = diagSeq.incrementAndGet(),
+                    kind = DiagnosticKind.INFO,
+                    moduleId = manifest.id,
+                    featureId = null,
+                    title = "Failed to load ${manifest.id} (${t::class.simpleName})",
+                    detail = t.message ?: "Unhandled exception in module registration",
+                )
+            )
+            return ModuleLoadResult(
+                false,
+                manifest.id,
+                elapsedMs(startNs),
+                "Module '${manifest.id}' failed during registration: ${t.message ?: t::class.simpleName}",
             )
         }
 
@@ -1200,9 +1298,11 @@ class PlatformRuntime(
         reloadDurationMs: Long,
         skipAutoEnable: Boolean = false,
         precomputedFeatures: List<SkyblockFeature>? = null,
+        preloadedModuleContext: ModuleContext? = null,
     ) {
-        val modCtx = createModuleContext(manifest)
-        instance.onLoad(modCtx)
+        val modCtx = preloadedModuleContext ?: createModuleContext(manifest).also {
+            instance.onLoad(it)
+        }
         val features = (precomputedFeatures ?: instance.features()).associateBy { it.descriptor.id }
         val record = LoadedModuleRecord(
             manifest = manifest,
@@ -1266,6 +1366,7 @@ class PlatformRuntime(
                 }
             }
             moduleAsyncPermits.remove(moduleId)
+            modulePendingAsyncCounts.remove(moduleId)
         }
         try {
             record.instance.onUnload(record.moduleContext ?: createModuleContext(record.manifest))
@@ -1624,12 +1725,13 @@ class PlatformRuntime(
             if (!multiSeen && featureRegisteredCount <= 1 && kbFields.size == 1) kbFields.first() else null
         }
         if (matchingField != null && cfg != null) {
-            return cfg.getKeybind(matchingField.key, matchingField.defaultValue)
+            val canonicalDefault = normalizeLegacyKeybindDefault(matchingField.label, matchingField.defaultValue)
+            return cfg.getKeybind(matchingField.key, canonicalDefault)
         }
         return kb.defaultKeyCode
     }
 
-    private fun resolveFeatureToggleKeyCode(moduleId: String, featureId: String): Int {
+    fun resolveFeatureToggleKeyCode(moduleId: String, featureId: String): Int {
         // Inactive canonical providers must NEVER hijack default or toggle keybinds from the active provider
         val canonicalSlot = CanonicalSlots.find(featureId)
         if (canonicalSlot != null && activeProviderForSlot(canonicalSlot.id) != moduleId) {
@@ -1719,24 +1821,50 @@ class PlatformRuntime(
     }
 
     private fun readManifestFromArchive(archivePath: Path): ModuleManifest {
-        val text = if (Files.isDirectory(archivePath)) {
+        val bytes = if (Files.isDirectory(archivePath)) {
             val file = archivePath.resolve("module.toml")
             if (!Files.exists(file)) error("Missing module.toml in $archivePath")
-            Files.readString(file, StandardCharsets.UTF_8)
+            val size = Files.size(file)
+            if (size > MAX_MANIFEST_BYTES) {
+                error("module.toml exceeds maximum allowed size ($size > $MAX_MANIFEST_BYTES bytes)")
+            }
+            Files.newInputStream(file).use { readBoundedBytes(it, MAX_MANIFEST_BYTES) }
         } else {
             JarFile(archivePath.toFile()).use { jar ->
                 val entry = jar.getJarEntry("module.toml")
                     ?: error("Missing module.toml at root of archive $archivePath")
-                jar.getInputStream(entry).readBytes().toString(StandardCharsets.UTF_8)
+                if (entry.size > MAX_MANIFEST_BYTES) {
+                    error("module.toml exceeds maximum allowed size (${entry.size} > $MAX_MANIFEST_BYTES bytes)")
+                }
+                jar.getInputStream(entry).use { readBoundedBytes(it, MAX_MANIFEST_BYTES) }
             }
         }
-        return ModuleTomlParser.parse(text)
+        return ModuleTomlParser.parse(String(bytes, StandardCharsets.UTF_8))
     }
 
-    private fun createModuleContext(manifest: ModuleManifest): ModuleContext {
+    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                error("module.toml exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun createModuleContext(
+        manifest: ModuleManifest,
+        explicitTracker: FeatureResourceTracker? = null,
+    ): ModuleContext {
         val storage = ScopedStorageImpl(manifest.id, dataRoot.resolve("modules").resolve(manifest.id))
         val http = DomainPinnedHttpClient(manifest.id, manifest.permissions, httpTransport)
-        val modTracker = moduleTrackers.computeIfAbsent(manifest.id) {
+        val modTracker = explicitTracker ?: moduleTrackers.computeIfAbsent(manifest.id) {
             FeatureResourceTracker(FeatureKey(manifest.id, "_module"))
         }
         val scopedData = ModuleScopedSkyblockDataProvider(skyblockDataHub, manifest.id, modTracker) { op, err ->
@@ -1791,19 +1919,62 @@ class PlatformRuntime(
         val permits = moduleAsyncPermits.computeIfAbsent(manifest.id) {
             java.util.concurrent.Semaphore(HostScheduler.MAX_CONCURRENT_ASYNC_PER_MODULE)
         }
-        val scheduler = HostScheduler(boundary, key, tracker, asyncExecutor, permits)
+        val pendingCount = modulePendingAsyncCounts.computeIfAbsent(manifest.id) { AtomicInteger(0) }
+        val scheduler = HostScheduler(
+            boundary = boundary,
+            featureKey = key,
+            tracker = tracker,
+            sharedAsyncPool = asyncExecutor,
+            moduleAsyncPermits = permits,
+            modulePendingAsyncCount = pendingCount,
+            onAsyncRejected = { reason ->
+                recordDiagnostic(
+                    DiagnosticEntry(
+                        id = diagSeq.incrementAndGet(),
+                        kind = DiagnosticKind.INFO,
+                        moduleId = manifest.id,
+                        featureId = feature.descriptor.id,
+                        title = "Async task dropped (${manifest.id})",
+                        detail = reason,
+                    )
+                )
+            },
+        )
         activeSchedulers[key] = scheduler
+
+        val schemaFields = feature.configSchema().fields
+        val legacyKeybindMap = linkedMapOf<String, Pair<Int, Int>>()
+        for (field in schemaFields) {
+            if (field is KeybindField) {
+                val canonical = normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+                if (canonical != field.defaultValue) {
+                    legacyKeybindMap[field.key] = field.defaultValue to canonical
+                }
+            }
+        }
 
         val configMap = activeProfile.featureConfigs.computeIfAbsent(key.toString()) {
             ConcurrentHashMap<String, Any>().apply {
-                for (field in feature.configSchema().fields) {
-                    val def = field.defaultValue
+                for (field in schemaFields) {
+                    val def = if (field is KeybindField) {
+                        normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+                    } else {
+                        field.defaultValue
+                    }
                     if (def != null && def != Unit) put(field.key, def)
                 }
             }
         }
+        // Migrate untouched legacy GLFW keybind defaults (e.g. L=76 -> 15, R=82 -> 21) into canonical SDL3 scancodes
+        for ((fieldKey, pair) in legacyKeybindMap) {
+            val cur = (configMap[fieldKey] as? Number)?.toInt()
+            if (cur == pair.first) {
+                configMap[fieldKey] = pair.second
+            }
+        }
         val configValues = ProfileBackedConfigValues(
             backing = configMap,
+            legacyKeybindDefaults = legacyKeybindMap,
             onMutate = { markConfigDirty() },
             dispatchChange = { listener, k, v ->
                 boundary.execute(key, "config-changed:$k") { listener.onChanged(k, v) }
@@ -2087,6 +2258,7 @@ class PlatformRuntime(
 
     private class ProfileBackedConfigValues(
         @Volatile private var backing: MutableMap<String, Any>,
+        private val legacyKeybindDefaults: Map<String, Pair<Int, Int>> = emptyMap(),
         private val onMutate: () -> Unit = {},
         private val dispatchChange: (ConfigChangeListener, String, Any?) -> Unit = { l, k, v -> l.onChanged(k, v) },
     ) : ConfigValues {
@@ -2127,8 +2299,13 @@ class PlatformRuntime(
         override fun getColor(key: String, default: Int): Int =
             (backing[key] as? Number)?.toInt() ?: default
 
-        override fun getKeybind(key: String, default: Int): Int =
-            (backing[key] as? Number)?.toInt() ?: default
+        override fun getKeybind(key: String, default: Int): Int {
+            val stored = (backing[key] as? Number)?.toInt()
+            if (stored != null) return stored
+            val legacy = legacyKeybindDefaults[key]
+            if (legacy != null && default == legacy.first) return legacy.second
+            return default
+        }
 
         override fun getStringSet(key: String, default: Set<String>): Set<String> {
             val raw = backing[key] ?: return default
@@ -2165,14 +2342,88 @@ class PlatformRuntime(
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
 
     companion object {
+        const val MAX_MANIFEST_BYTES: Int = 256 * 1024
         const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_strata_toggle_keybind"
         const val UNSET_KEYBIND_SENTINEL: Int = -9999
         const val SHARE_CODE_PREFIX: String = "STRATA1:"
         const val MAX_SHARE_CODE_CHARS: Int = 256 * 1024
         const val MAX_SHARE_JSON_BYTES: Int = 512 * 1024
         const val PROFILE_AUTO_AREAS_PREFIX: String = "profile.autoAreas."
+        const val HUD_REL_ANCHOR_PREFIX: String = "hud.rel."
         const val FAVORITES_PREF_KEY: String = "clickgui.favorites"
         val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete", "rename", "duplicate", "export", "import")
+        val AUTO_AREA_PRESETS: List<String> = listOf("Catacombs", "Kuudra", "Hub", "Garden", "Mining", "Crimson Isle")
+        private val LEGACY_KEYCODE_ANNOTATION_REGEX = Regex("""\s*\(([A-Za-z0-9_]+)=(\d+)\)\s*""")
+
+        /**
+         * Strips raw internal GLFW/keycode hints such as `(L=76)` or `(R=82)` from user-facing keybind labels.
+         */
+        fun cleanKeybindLabel(label: String): String =
+            LEGACY_KEYCODE_ANNOTATION_REGEX.replace(label, " ").replace(Regex("\\s{2,}"), " ").trim()
+
+        /**
+         * Converts legacy GLFW keycode defaults (for example `(L=76)` -> SDL3 `15`, `(R=82)` -> SDL3 `21`,
+         * or GLFW extended codes `256..348`) into canonical Minecraft 26.3 SDL3 USB HID scancodes.
+         */
+        fun normalizeLegacyKeybindDefault(label: String, defaultValue: Int): Int {
+            if (defaultValue <= 0) return defaultValue
+            val match = LEGACY_KEYCODE_ANNOTATION_REGEX.find(label)
+            if (match != null) {
+                val annotatedKey = match.groupValues[1]
+                val annotatedCode = match.groupValues[2].toIntOrNull()
+                if (annotatedCode == defaultValue) {
+                    val canonical = parseDefaultKeybindName(annotatedKey)
+                    if (canonical > 0) return canonical
+                }
+            }
+            return when (defaultValue) {
+                256 -> 41 // GLFW Escape -> SDL3 Esc
+                257 -> 40 // GLFW Enter -> SDL3 Enter
+                258 -> 43 // GLFW Tab -> SDL3 Tab
+                259 -> 42 // GLFW Backspace -> SDL3 Bksp
+                260 -> 73 // GLFW Insert -> SDL3 Ins
+                261 -> 76 // GLFW Delete -> SDL3 Del
+                262 -> 79 // GLFW Right -> SDL3 Right
+                263 -> 80 // GLFW Left -> SDL3 Left
+                264 -> 81 // GLFW Down -> SDL3 Down
+                265 -> 82 // GLFW Up -> SDL3 Up
+                266 -> 75 // GLFW PageUp -> SDL3 PgUp
+                267 -> 78 // GLFW PageDown -> SDL3 PgDn
+                268 -> 74 // GLFW Home -> SDL3 Home
+                269 -> 77 // GLFW End -> SDL3 End
+                in 290..301 -> 58 + (defaultValue - 290) // GLFW F1..F12 -> SDL3 F1..F12
+                340 -> 225 // GLFW LShift -> SDL3 LShift
+                341 -> 224 // GLFW LCtrl -> SDL3 LCtrl
+                342 -> 226 // GLFW LAlt -> SDL3 LAlt
+                344 -> 229 // GLFW RShift -> SDL3 RShift
+                345 -> 228 // GLFW RCtrl -> SDL3 RCtrl
+                346 -> 230 // GLFW RAlt -> SDL3 RAlt
+                else -> defaultValue
+            }
+        }
+
+        /**
+         * Normalizes Hypixel Mod API `mode` and `map` identifiers into human area tags used by Auto-Area profiles.
+         */
+        fun canonicalAreaAliases(areaName: String, mapName: String = ""): Set<String> {
+            val out = linkedSetOf<String>()
+            val a = areaName.trim()
+            val m = mapName.trim()
+            if (a.isNotEmpty()) out.add(a)
+            if (m.isNotEmpty()) out.add(m)
+            val combined = "${a.lowercase()} ${m.lowercase()}"
+            when {
+                "dungeon" in combined || "catacomb" in combined -> out.add("Catacombs")
+                "kuudra" in combined || ("instanced" in combined && "dungeon" !in combined) -> out.add("Kuudra")
+                a.equals("hub", ignoreCase = true) || m.equals("hub", ignoreCase = true) -> out.add("Hub")
+                "garden" in combined -> out.add("Garden")
+                "mining_" in combined || "dwarven" in combined || "crystal_hollows" in combined || "crystal hollows" in combined || "glacite" in combined -> out.add("Mining")
+                "crimson_isle" in combined || "crimson isle" in combined -> out.add("Crimson Isle")
+                "combat_" in combined || "the end" in combined || "spider" in combined -> out.add("Combat")
+                a.equals("dynamic", ignoreCase = true) || "private island" in combined -> out.add("Private Island")
+            }
+            return out
+        }
 
         fun parseDefaultKeybindName(raw: String?): Int {
             val clean = raw?.trim()?.uppercase()?.ifEmpty { null } ?: return -1

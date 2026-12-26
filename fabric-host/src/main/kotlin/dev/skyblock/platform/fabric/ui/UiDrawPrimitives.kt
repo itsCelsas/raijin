@@ -32,6 +32,18 @@ interface UiCanvas {
         roundRight: Boolean = true,
     ): Boolean = false
 
+    fun fillRoundedTopSheen(
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        argb: Int,
+        roundTop: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
+    ): Boolean = false
+
     fun strokeRoundedSurface(
         x: Float,
         y: Float,
@@ -309,8 +321,8 @@ object UiDrawPrimitives {
     }
 
     /**
-     * 4-tier layered glass surface: rounded fill + subtle vertical sheen + 1px top-edge specular
-     * inner rim highlight + smooth SDF border.
+     * Layered glass surface: SDF rounded fill + SDF-clipped top specular sheen (strictly inside
+     * the rounded contour so zero pixels ever float above or bleed outside corners) + SDF border.
      */
     fun drawGlassSurface(
         canvas: UiCanvas,
@@ -329,19 +341,11 @@ object UiDrawPrimitives {
         roundRight: Boolean = true,
     ) {
         fillRoundedRect(canvas, x, y, w, h, radius, bgArgb, roundTop, roundBottom, roundLeft, roundRight)
-        val xi = x.roundToInt()
-        val yi = y.roundToInt()
-        val wi = w.roundToInt()
-        val hi = h.roundToInt()
-        val insetX = radius.roundToInt().coerceIn(2, max(2, wi / 4))
-        if (sheenAlpha > 0 && hi >= 12 && wi > insetX * 2) {
-            val sheenH = (hi * 0.45f).roundToInt().coerceIn(6, 36)
-            val topSheen = (sheenAlpha.coerceIn(0, 0x30) shl 24) or 0xFFFFFF
-            canvas.fillGradient(xi + 1, yi + 1, (wi - 2).coerceAtLeast(1), sheenH, topSheen, 0x00FFFFFF)
-        }
-        if (rimAlpha > 0 && roundTop && wi > insetX * 2 + 2) {
-            val rimCol = (rimAlpha.coerceIn(0, 0x40) shl 24) or 0xFFFFFF
-            canvas.fillRect(xi + insetX, yi + 1, (wi - insetX * 2).coerceAtLeast(1), 1, rimCol)
+        val combinedAlpha = max(sheenAlpha, (rimAlpha * 2) / 3).coerceIn(0, 0x30)
+        if (combinedAlpha > 0 && h >= 12f && w >= 12f) {
+            val sheenH = (h * 0.48f).coerceIn(8f, 36f)
+            val sheenCol = (combinedAlpha shl 24) or 0xFFFFFF
+            canvas.fillRoundedTopSheen(x, y, w, sheenH, radius, sheenCol, roundTop, roundLeft, roundRight)
         }
         if (((borderArgb ushr 24) and 0xFF) > 0) {
             strokeRoundedRect(canvas, x, y, w, h, radius, borderArgb, 1f)
@@ -512,6 +516,7 @@ object UiDrawPrimitives {
 
     /**
      * Compact telemetry sparkline bar/area graph for live frame-time and per-feature latency visualization.
+     * Supports dynamic auto-scaling ([autoScaleFloor]) and optional dashed target reference lines (e.g. 16.67ms).
      */
     fun drawSparkline(
         canvas: UiCanvas,
@@ -523,17 +528,28 @@ object UiDrawPrimitives {
         warnArgb: Int = 0xFFF59E0B.toInt(),
         critThreshold: Float = Float.MAX_VALUE,
         critArgb: Int = 0xFFF85149.toInt(),
+        autoScaleFloor: Float? = null,
+        referenceLineValue: Float? = null,
+        referenceLineLabel: String? = null,
     ) {
         if (rect.w <= 4 || rect.h <= 4 || samples.isEmpty()) return
+        // Subtle chart baseline for visual grounding
+        canvas.fillRect(rect.x, rect.bottom - 1, rect.w, 1, 0x24FFFFFF)
+
         val n = samples.size
         val barW = max(1, rect.w / n.coerceAtLeast(1))
-        val cap = maxScale.coerceAtLeast(0.05f)
+        val observedPeak = samples.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+        val cap = if (autoScaleFloor != null) {
+            max(observedPeak * 1.18f, autoScaleFloor).coerceAtLeast(0.02f)
+        } else {
+            max(maxScale, observedPeak).coerceAtLeast(0.05f)
+        }
         val usedW = barW * n
         val startX = rect.right - usedW
         for (i in 0 until n) {
             val v = samples[i].coerceAtLeast(0f)
-            val norm = (v / cap).coerceIn(0.06f, 1f)
-            val bh = (rect.h * norm).roundToInt().coerceIn(1, rect.h)
+            val norm = (v / cap).coerceIn(0.08f, 1f)
+            val bh = (rect.h * norm).roundToInt().coerceIn(2, rect.h)
             val col = when {
                 v >= critThreshold -> critArgb
                 v >= warnThreshold -> warnArgb
@@ -543,6 +559,23 @@ object UiDrawPrimitives {
             val by = rect.bottom - bh
             canvas.fillGradient(bx, by, (barW - 1).coerceAtLeast(1), bh, col, multiplyAlpha(col, 0.25))
             canvas.fillRect(bx, by, (barW - 1).coerceAtLeast(1), 1, blendOver(col, 0xFFFFFF, 0.30))
+        }
+
+        // Optional dashed reference line (for example 16.67ms 60 FPS frame budget)
+        if (referenceLineValue != null && referenceLineValue in 0.01f..cap) {
+            val refNorm = (referenceLineValue / cap).coerceIn(0.05f, 0.95f)
+            val refY = rect.bottom - (rect.h * refNorm).roundToInt()
+            var dx = rect.x
+            while (dx < rect.right) {
+                val segW = min(3, rect.right - dx)
+                canvas.fillRect(dx, refY, segW, 1, 0x88F59E0B.toInt())
+                dx += 6
+            }
+            if (!referenceLineLabel.isNullOrBlank() && rect.w >= 64) {
+                val lw = canvas.measureFontText(referenceLineLabel, 0.62f, UiFontFamily.MONO)
+                val ly = (refY - 8).coerceIn(rect.y, rect.bottom - 9)
+                drawMonoText(canvas, referenceLineLabel, (rect.right - lw - 2).toFloat(), ly.toFloat(), 0xCCFDE68A.toInt(), 0.62f)
+            }
         }
     }
 

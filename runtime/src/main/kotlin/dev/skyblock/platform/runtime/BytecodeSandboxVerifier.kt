@@ -251,6 +251,15 @@ class BytecodeSandboxVerifier {
                         currentLine = line
                     }
 
+                    override fun visitLabel(label: Label) = resetOwnResourcePattern()
+                    override fun visitFrame(
+                        type: Int,
+                        numLocal: Int,
+                        local: Array<out Any>?,
+                        numStack: Int,
+                        stack: Array<out Any>?,
+                    ) = resetOwnResourcePattern()
+
                     override fun visitInsn(opcode: Int) = resetOwnResourcePattern()
                     override fun visitIntInsn(opcode: Int, operand: Int) = resetOwnResourcePattern()
                     override fun visitVarInsn(opcode: Int, varIndex: Int) = resetOwnResourcePattern()
@@ -337,11 +346,11 @@ class BytecodeSandboxVerifier {
 
                     override fun visitLdcInsn(value: Any?) {
                         when {
-                            value is Type && value.sort == Type.OBJECT -> {
+                            value is Type && value.sort == Type.OBJECT && value.internalName == currentClassInternalName -> {
                                 prevLdcClassInternal = value.internalName
                                 prevLdcResourcePath = null
                             }
-                            value is String && prevLdcClassInternal != null -> {
+                            value is String && prevLdcClassInternal == currentClassInternalName && prevLdcResourcePath == null -> {
                                 prevLdcResourcePath = value
                             }
                             else -> resetOwnResourcePattern()
@@ -350,6 +359,7 @@ class BytecodeSandboxVerifier {
                     }
 
                     override fun visitMultiANewArrayInsn(descriptor: String, numDimensions: Int) {
+                        resetOwnResourcePattern()
                         checkType(Type.getType(descriptor), name, currentLine)
                     }
 
@@ -379,9 +389,17 @@ class BytecodeSandboxVerifier {
         if (owner == "java/lang/Module" ||
             owner.startsWith("java/lang/Module\$") ||
             owner == "java/lang/ModuleLayer" ||
-            owner.startsWith("java/lang/ModuleLayer\$")
+            owner.startsWith("java/lang/ModuleLayer\$") ||
+            owner.startsWith("java/lang/module/")
         ) {
             return "JVM Module/ModuleLayer inspection is blocked by the sandbox" to "Use typed SDK interfaces instead of Module/ModuleLayer."
+        }
+        if (owner == "java/lang/ClassValue" ||
+            owner.startsWith("java/lang/ClassValue\$") ||
+            owner == "java/lang/ScopedValue" ||
+            owner.startsWith("java/lang/ScopedValue\$")
+        ) {
+            return "ClassValue and ScopedValue are blocked by the sandbox" to "Store state on module/feature instances cleared in onDisable/onUnload."
         }
         if (owner.startsWith("java/lang/invoke/") && owner !in allowedBootstrapOwners) {
             return "MethodHandles/VarHandles are blocked by the sandbox" to "Remove MethodHandles usage; use normal Kotlin/Java calls."
@@ -410,8 +428,8 @@ class BytecodeSandboxVerifier {
         ) {
             return "OS process execution is blocked by the sandbox" to "Sandboxed modules cannot spawn or control OS processes."
         }
-        if (owner == "java/lang/System" && member in FORBIDDEN_SYSTEM_METHODS) {
-            return "System.$member is blocked by the sandbox" to "Use sdk.storage or host APIs instead of System.$member."
+        if (owner == "java/lang/System" && (member in FORBIDDEN_SYSTEM_METHODS || member in FORBIDDEN_SYSTEM_FIELDS)) {
+            return "System.$member is blocked by the sandbox" to "Use sdk.storage, sdk.chat, or module logging instead of System.$member."
         }
         if ((owner == "java/util/TimeZone" || owner == "java/util/Locale") && member == "setDefault") {
             return "Mutating global JVM $owner.setDefault is blocked by the sandbox" to "Pass explicit Locale/TimeZone instances locally instead."
@@ -436,8 +454,14 @@ class BytecodeSandboxVerifier {
             owner.startsWith("java/util/Formatter\$") ||
             owner == "java/util/zip/ZipFile" ||
             owner.startsWith("java/util/zip/ZipFile\$") ||
+            owner == "java/util/zip/ZipInputStream" ||
+            owner.startsWith("java/util/zip/ZipInputStream\$") ||
+            owner == "java/util/zip/Inflater" ||
+            owner.startsWith("java/util/zip/Inflater\$") ||
             owner == "java/util/jar/JarFile" ||
             owner.startsWith("java/util/jar/JarFile\$") ||
+            owner == "java/util/jar/JarInputStream" ||
+            owner.startsWith("java/util/jar/JarInputStream\$") ||
             owner.startsWith("java/util/logging/") ||
             owner.startsWith("java/util/prefs/") ||
             (owner.startsWith("kotlin/io/") && owner !in ALLOWED_KOTLIN_IO_OWNERS)
@@ -549,7 +573,16 @@ class BytecodeSandboxVerifier {
             "getRecordComponents",
             "getNestMembers",
             "getNestHost",
+            "getDeclaredClasses",
+            "getClasses",
+            "getPermittedSubclasses",
             "newInstance",
+        )
+
+        private val FORBIDDEN_SYSTEM_FIELDS = setOf(
+            "in",
+            "out",
+            "err",
         )
 
         private val FORBIDDEN_SYSTEM_METHODS = setOf(
@@ -557,6 +590,7 @@ class BytecodeSandboxVerifier {
             "halt",
             "gc",
             "runFinalization",
+            "getLogger",
             "load",
             "loadLibrary",
             "setSecurityManager",

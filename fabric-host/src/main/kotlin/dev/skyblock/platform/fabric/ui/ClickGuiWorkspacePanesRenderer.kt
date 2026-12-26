@@ -41,17 +41,20 @@ internal object ClickGuiWorkspacePanesRenderer {
 
         var curY = pane.y + (if (compact) 8 else 14)
         canvas.drawFontText("Modules", innerX.toFloat(), curY.toFloat(), pal.textPrimary, if (compact) 1.05f else 1.24f, shadow = false, family = UiFontFamily.SEMIBOLD)
-        val countBadge = "Strata · Fabric ${ctx.runningMcVersion} · ${controller.runtime.loadedModules().size} installed"
-        val cbClip = UiTextUtils.truncate(countBadge, (innerW - 84).coerceAtLeast(60)) { canvas.measureFontText(it, 0.76f, UiFontFamily.MONO) }
-        val cbW = canvas.measureFontText(cbClip, 0.76f, UiFontFamily.MONO)
-        UiDrawPrimitives.drawMonoText(canvas, cbClip, (innerX + innerW - cbW).toFloat(), (curY + 3).toFloat(), pal.textMuted, 0.76f)
+        val totalLoaded = controller.runtime.loadedModules().size
+        val packsCount = modCtrl.totalInstalledCount()
+        val libsCount = modCtrl.libraryModules().size
+        val countBadge = "Strata · Fabric ${ctx.runningMcVersion} · $totalLoaded loaded ($packsCount packs · $libsCount libs)"
+        val cbClip = UiTextUtils.truncate(countBadge, (innerW - 76).coerceAtLeast(60)) { canvas.measureFontText(it, 0.72f, UiFontFamily.MONO) }
+        val cbW = canvas.measureFontText(cbClip, 0.72f, UiFontFamily.MONO)
+        UiDrawPrimitives.drawMonoText(canvas, cbClip, (innerX + innerW - cbW).toFloat(), (curY + 3).toFloat(), pal.textMuted, 0.72f)
         curY += (if (compact) 18 else 22)
 
-        // Responsive wrapped Tabs (`Installed`, `Registry`, `Libraries`, `Alpha`) — NEVER overflows at 427x240!
+        // Responsive wrapped Tabs (`Packs`, `Registry`, `Libraries`, `Alpha`) — arithmetic matches header badge!
         val tabs = listOf(
-            ModulesOverlayTab.INSTALLED to "Installed (${modCtrl.totalInstalledCount()})",
+            ModulesOverlayTab.INSTALLED to "Packs ($packsCount)",
             ModulesOverlayTab.REGISTRY to "Registry",
-            ModulesOverlayTab.LIBRARIES to "Libraries (${modCtrl.libraryModules().size})",
+            ModulesOverlayTab.LIBRARIES to "Libraries ($libsCount)",
             ModulesOverlayTab.ALPHA to "Alpha",
         )
         val tabWidths = tabs.map { (_, lbl) ->
@@ -90,8 +93,8 @@ internal object ClickGuiWorkspacePanesRenderer {
             canvas,
             UiRect(sRect.x + 19, sRect.y, (sRect.w - 26).coerceAtLeast(24), sRect.h),
             modCtrl.searchOrGitUrl,
-            modCtrl.searchOrGitUrl.length,
-            false,
+            modCtrl.searchCaret.clamp(modCtrl.searchOrGitUrl),
+            modCtrl.searchCaret.selectAll,
             modCtrl.searchFocused,
             if (sRect.w >= 220) "Filter modules or paste Git URL..." else "Filter modules...",
             pal,
@@ -99,7 +102,10 @@ internal object ClickGuiWorkspacePanesRenderer {
             padLeft = 2,
             padRight = 2,
         )
-        ctx.addClick(sRect, UiClickLayer.MODULES_OVERLAY, onLeft = { modCtrl.searchFocused = true })
+        ctx.addClick(sRect, UiClickLayer.MODULES_OVERLAY, onLeft = {
+            modCtrl.searchFocused = true
+            modCtrl.searchCaret.syncToEnd(modCtrl.searchOrGitUrl)
+        })
         curY += 28
 
         val bodyTop = curY
@@ -112,7 +118,7 @@ internal object ClickGuiWorkspacePanesRenderer {
         when (modCtrl.activeTab) {
             ModulesOverlayTab.INSTALLED -> renderInstalledModules(ctx, canvas, innerX, contentW, bodyTop, bodyBottom, bodyH, bodyRect, q)
             ModulesOverlayTab.REGISTRY -> renderBrowseReleases(ctx, canvas, innerX, contentW, bodyTop, bodyBottom, bodyH, bodyRect, q, alphaOnly = false)
-            ModulesOverlayTab.LIBRARIES -> renderLibrariesTab(ctx, canvas, innerX, contentW, bodyTop, bodyBottom, bodyH)
+            ModulesOverlayTab.LIBRARIES -> renderLibrariesTab(ctx, canvas, innerX, contentW, bodyTop, bodyBottom, bodyH, bodyRect)
             ModulesOverlayTab.ALPHA -> renderAlphaTab(ctx, canvas, innerX, contentW, bodyTop, bodyBottom, bodyH, bodyRect, q)
         }
     }
@@ -142,13 +148,43 @@ internal object ClickGuiWorkspacePanesRenderer {
             return
         }
 
+        data class CapChip(val label: String, val color: Int, val detail: String)
+        fun capabilityChipsFor(row: InstalledModuleAccordionRow): List<CapChip> {
+            val perms = row.record.manifest.permissions
+            val chips = mutableListOf<CapChip>()
+            if (perms.httpDomains.isNotEmpty()) chips.add(CapChip("HTTP (${perms.httpDomains.size})", 0xFF38BDF8.toInt(), perms.httpDomains.joinToString(", ")))
+            if (perms.websocketDomains.isNotEmpty()) chips.add(CapChip("WS (${perms.websocketDomains.size})", 0xFFA371F7.toInt(), perms.websocketDomains.joinToString(", ")))
+            if (perms.chat.isNotEmpty()) chips.add(CapChip("Chat (${perms.chat.size})", 0xFFF59E0B.toInt(), perms.chat.joinToString(", ")))
+            if (perms.clipboard.isNotEmpty()) {
+                val cl = perms.clipboard.joinToString("/") { if (it == ClipboardPermission.READ) "R" else "W" }
+                chips.add(CapChip("Clipboard $cl", 0xFFF472B6.toInt(), "Clipboard access: $cl"))
+            }
+            if (row.record.manifest.isLibraryModule) {
+                chips.add(CapChip("Shared Lib", 0xFF818CF8.toInt(), "Exports shared library packages used by other modules."))
+            }
+            if (chips.isEmpty()) {
+                chips.add(CapChip("Zero Permissions", 0xFF3FB950.toInt(), "Requires no network, chat, or clipboard capabilities."))
+            }
+            return chips
+        }
+
         val narrowCard = contentW < 340
+        val chipAreaW = (contentW - 42).coerceAtLeast(80)
+        fun wrappedChipsFor(row: InstalledModuleAccordionRow): Pair<List<CapChip>, ClickGuiLayoutMath.WrappedResult> {
+            val chips = capabilityChipsFor(row)
+            val widths = chips.map { (canvas.measureFontText(it.label, 0.72f, UiFontFamily.MONO) + 12).coerceAtLeast(36) }
+            val layout = ClickGuiLayoutMath.layoutWrappedChips(0, 0, chipAreaW, widths, rowHeight = 15, gapX = 5, gapY = 4)
+            return chips to layout
+        }
+
         fun cardHeightFor(row: InstalledModuleAccordionRow): Int {
-            val base = if (narrowCard) 96 else 72
+            val (_, chipLayout) = wrappedChipsFor(row)
+            val chipTop = if (narrowCard) 70 else 46
+            val base = chipTop + chipLayout.totalHeight + 10
             if (!row.expanded) return base
             val cols = if (contentW >= 360) 2 else 1
             val tileRows = ((row.tiles.size + cols - 1) / cols).coerceAtLeast(1)
-            return base + 12 + tileRows * 30
+            return base + 8 + tileRows * 30
         }
 
         val totalH = rows.sumOf { cardHeightFor(it) + 8 } + 6
@@ -265,39 +301,29 @@ internal object ClickGuiWorkspacePanesRenderer {
                         for (wi in wrapBtns.items) btns[wi.index].second(wi.rect)
                     }
 
-                    // Scannable Color-Coded Capability Chips
+                    // Scannable Color-Coded Capability Chips (wrapped cleanly so narrow viewports never hide permissions!)
                     val chipRowY = if (narrowCard) cRect.y + 70 else cRect.y + 46
-                    val perms = rec.manifest.permissions
-                    data class CapChip(val label: String, val color: Int, val detail: String)
-                    val chips = mutableListOf<CapChip>()
-                    if (perms.httpDomains.isNotEmpty()) chips.add(CapChip("HTTP (${perms.httpDomains.size})", 0xFF38BDF8.toInt(), perms.httpDomains.joinToString(", ")))
-                    if (perms.websocketDomains.isNotEmpty()) chips.add(CapChip("WS (${perms.websocketDomains.size})", 0xFFA371F7.toInt(), perms.websocketDomains.joinToString(", ")))
-                    if (perms.chat.isNotEmpty()) chips.add(CapChip("Chat (${perms.chat.size})", 0xFFF59E0B.toInt(), perms.chat.joinToString(", ")))
-                    if (perms.clipboard.isNotEmpty()) {
-                        val cl = perms.clipboard.joinToString("/") { if (it == ClipboardPermission.READ) "R" else "W" }
-                        chips.add(CapChip("Clipboard $cl", 0xFFF472B6.toInt(), "Clipboard access: $cl"))
-                    }
-                    if (chips.isEmpty()) {
-                        chips.add(CapChip("Zero Permissions", 0xFF3FB950.toInt(), "Requires no network, chat, or clipboard capabilities."))
-                    }
-                    var cx = cRect.x + 10
-                    for (chip in chips) {
-                        val cw = (canvas.measureFontText(chip.label, 0.72f, UiFontFamily.MONO) + 12).coerceAtLeast(36)
-                        if (cx + cw > cRect.right - 26) break
-                        val cr = UiRect(cx, chipRowY, cw, 15)
+                    val (chips, chipLayout) = wrappedChipsFor(row)
+                    for (wi in chipLayout.items) {
+                        val chip = chips[wi.index]
+                        val cr = UiRect(cRect.x + 10 + wi.rect.x, chipRowY + wi.rect.y, wi.rect.w, wi.rect.h)
+                        val crVis = clipVertical(cr, bodyTop, bodyBottom)
+                        if (crVis.h <= 0) continue
                         UiDrawPrimitives.fillRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, UiDrawPrimitives.multiplyAlpha(chip.color, 0.16))
                         UiDrawPrimitives.strokeRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), cr.h.toFloat(), 4f, UiDrawPrimitives.multiplyAlpha(chip.color, 0.45))
                         UiDrawPrimitives.drawMonoText(canvas, chip.label, cr.x + 6f, cr.y + 3.5f, chip.color, 0.72f)
-                        if (ctx.hoveredInLayer(cr, UiClickLayer.MODULES_OVERLAY)) {
+                        if (ctx.hoveredInLayer(crVis, UiClickLayer.MODULES_OVERLAY)) {
                             ctx.requestTooltip(chip.label, displayName, listOf(chip.detail), null, cr)
                         }
-                        cx += cw + 5
                     }
 
                     if (row.totalCount > 0) {
-                        val expRect = UiRect(cRect.right - 22, chipRowY - 1, 16, 16)
+                        val expRect = UiRect(cRect.right - 24, chipRowY - 1, 18, 17)
                         val expHit = clipVertical(expRect, bodyTop, bodyBottom)
-                        UiDrawPrimitives.drawIcon(canvas, if (expanded) UiIcon.CHEVRON_DOWN else UiIcon.CHEVRON_RIGHT, expRect.x + 3f, expRect.y + 3f, 10f, pal.textMuted)
+                        val expHov = expHit.h > 0 && ctx.hoveredInLayer(expHit, UiClickLayer.MODULES_OVERLAY)
+                        UiDrawPrimitives.fillRoundedRect(canvas, expRect.x.toFloat(), expRect.y.toFloat(), expRect.w.toFloat(), expRect.h.toFloat(), 4f, if (expHov) pal.cardHoverBg else pal.inputBg)
+                        UiDrawPrimitives.strokeRoundedRect(canvas, expRect.x.toFloat(), expRect.y.toFloat(), expRect.w.toFloat(), expRect.h.toFloat(), 4f, if (expHov) pal.accentBorder else pal.borderSubtle)
+                        UiDrawPrimitives.drawIcon(canvas, if (expanded) UiIcon.CHEVRON_DOWN else UiIcon.CHEVRON_RIGHT, expRect.x + 4f, expRect.y + 3.5f, 10f, if (expHov) pal.textPrimary else pal.textSecondary)
                         if (expHit.h > 0) ctx.addClick(expHit, UiClickLayer.MODULES_OVERLAY, onLeft = { modCtrl.toggleAccordion(moduleId) })
                     }
 
@@ -306,7 +332,7 @@ internal object ClickGuiWorkspacePanesRenderer {
                         val tiles = row.tiles
                         val cols = if (contentW >= 360) 2 else 1
                         val tw = (contentW - 20 - (if (cols == 2) 6 else 0)) / cols
-                        val startY = cRect.y + (if (narrowCard) 96 else 72) + 4
+                        val startY = chipRowY + chipLayout.totalHeight + 10
                         for ((ti, tile) in tiles.withIndex()) {
                             val tx = cRect.x + 10 + (ti % cols) * (tw + 6)
                             val ty = startY + (ti / cols) * 30
@@ -410,27 +436,53 @@ internal object ClickGuiWorkspacePanesRenderer {
         } finally {
             canvas.popScissor()
         }
+        if (modCtrl.maxScroll > 0) {
+            UiDrawPrimitives.drawScrollbar(canvas, bodyRect.right - 6, bodyTop + 2, bodyH - 4, modCtrl.scrollOffset, modCtrl.maxScroll, totalH, pal.accent)
+        }
     }
 
-    private fun renderLibrariesTab(ctx: ClickGuiFrameContext, canvas: UiCanvas, innerX: Int, contentW: Int, bodyTop: Int, bodyBottom: Int, bodyH: Int) {
+    private fun renderLibrariesTab(
+        ctx: ClickGuiFrameContext,
+        canvas: UiCanvas,
+        innerX: Int,
+        contentW: Int,
+        bodyTop: Int,
+        bodyBottom: Int,
+        bodyH: Int,
+        bodyRect: UiRect,
+    ) {
         val pal = ctx.palette
-        val libs = ctx.modulesController.libraryModules()
+        val modCtrl = ctx.modulesController
+        val libs = modCtrl.libraryModules()
         if (libs.isEmpty()) {
             UiDrawPrimitives.drawIcon(canvas, UiIcon.PACKAGES, (innerX + 8).toFloat(), (bodyTop + 12).toFloat(), 14f, pal.textMuted)
             canvas.drawFontText("No shared library modules installed.", (innerX + 28).toFloat(), (bodyTop + 14).toFloat(), pal.textMuted, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
-            ctx.modulesController.updateScrollBounds(0, bodyH)
+            modCtrl.updateScrollBounds(0, bodyH)
             return
         }
-        var y = bodyTop
-        for (lib in libs) {
-            val r = UiRect(innerX, y, contentW, 48)
-            if (r.y < bodyBottom) {
-                UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, pal.cardBg, pal.borderSubtle)
-                val deps = ctx.modulesController.dependentCount(lib.manifest.id)
-                canvas.drawFontText(lib.manifest.name, (r.x + 12).toFloat(), (r.y + 10).toFloat(), pal.textPrimary, 0.90f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                UiDrawPrimitives.drawMonoText(canvas, "v${lib.manifest.version} · $deps dependent${if (deps == 1) "" else "s"}", (r.x + 12).toFloat(), (r.y + 27).toFloat(), pal.accent, 0.76f)
+        val rowH = 48
+        val totalH = libs.size * (rowH + 6)
+        modCtrl.updateScrollBounds(totalH, bodyH)
+        ctx.addScroll(bodyRect, UiClickLayer.MODULES_OVERLAY) { delta -> modCtrl.scroll(delta) }
+        canvas.pushScissor(bodyRect.x, bodyRect.y, bodyRect.w, bodyRect.h)
+        try {
+            var y = bodyTop - modCtrl.scrollOffset
+            for (lib in libs) {
+                val r = UiRect(innerX, y, contentW, rowH)
+                if (r.bottom > bodyTop && r.y < bodyBottom) {
+                    UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, pal.cardBg, pal.borderSubtle)
+                    val deps = modCtrl.dependentCount(lib.manifest.id)
+                    val titleClip = UiTextUtils.truncate(lib.manifest.name, contentW - 24) { canvas.measureFontText(it, 0.90f, UiFontFamily.SEMIBOLD) }
+                    canvas.drawFontText(titleClip, (r.x + 12).toFloat(), (r.y + 10).toFloat(), pal.textPrimary, 0.90f, shadow = false, family = UiFontFamily.SEMIBOLD)
+                    UiDrawPrimitives.drawMonoText(canvas, "v${lib.manifest.version} · $deps dependent${if (deps == 1) "" else "s"}", (r.x + 12).toFloat(), (r.y + 27).toFloat(), pal.accent, 0.76f, contentW - 24)
+                }
+                y += rowH + 6
             }
-            y += 54
+        } finally {
+            canvas.popScissor()
+        }
+        if (modCtrl.maxScroll > 0) {
+            UiDrawPrimitives.drawScrollbar(canvas, bodyRect.right - 6, bodyTop + 2, bodyH - 4, modCtrl.scrollOffset, modCtrl.maxScroll, totalH, pal.accent)
         }
     }
 
@@ -585,8 +637,9 @@ internal object ClickGuiWorkspacePanesRenderer {
                 val cellW = (contentW - 24 - (presetCols - 1) * 6) / presetCols
                 for ((pi, preset) in ThemeMaterialPreset.entries.withIndex()) {
                     val pr = UiRect(pCard.x + 12 + (pi % presetCols) * (cellW + 6), pCard.y + 26 + (pi / presetCols) * 48, cellW, 40)
+                    val hit = clipVertical(pr, bodyTop, bodyBottom)
                     val active = controller.activeThemePresetId == preset.id
-                    val hov = ctx.hoveredInLayer(pr, UiClickLayer.COLUMNS)
+                    val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.COLUMNS)
                     val pCol = (0xFF000000.toInt()) or preset.accentRgb
                     UiDrawPrimitives.drawGlassSurface(
                         canvas, pr.x.toFloat(), pr.y.toFloat(), pr.w.toFloat(), pr.h.toFloat(),
@@ -598,7 +651,6 @@ internal object ClickGuiWorkspacePanesRenderer {
                     canvas.drawFontText(lblClip, (pr.x + 20).toFloat(), (pr.y + 9).toFloat(), pal.textPrimary, 0.80f, shadow = false, family = UiFontFamily.SEMIBOLD)
                     val subClip = UiTextUtils.truncate(preset.subtitle, pr.w - 16) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
                     canvas.drawFontText(subClip, (pr.x + 8).toFloat(), (pr.y + 23).toFloat(), pal.textMuted, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
-                    val hit = UiRect(pr.x, pr.y.coerceAtLeast(bodyTop), pr.w, (pr.bottom.coerceAtMost(bodyBottom) - pr.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                     if (hit.h > 0) ctx.addClick(hit, UiClickLayer.COLUMNS, onLeft = { controller.applyThemePreset(preset) })
                 }
             }
@@ -767,8 +819,8 @@ internal object ClickGuiWorkspacePanesRenderer {
             canvas,
             UiRect(sRect.x + 19, sRect.y, (sRect.w - 26).coerceAtLeast(24), sRect.h),
             controller.keybindsSearchQuery,
-            controller.keybindsSearchQuery.length,
-            false,
+            controller.keybindsSearchCaret.clamp(controller.keybindsSearchQuery),
+            controller.keybindsSearchCaret.selectAll,
             controller.keybindsSearchFocused,
             "Filter by feature or key (e.g. M, Mouse4)...",
             pal,
@@ -776,7 +828,10 @@ internal object ClickGuiWorkspacePanesRenderer {
             padLeft = 2,
             padRight = 2,
         )
-        ctx.addClick(sRect, UiClickLayer.COLUMNS, onLeft = { controller.keybindsSearchFocused = true })
+        ctx.addClick(sRect, UiClickLayer.COLUMNS, onLeft = {
+            controller.keybindsSearchFocused = true
+            controller.keybindsSearchCaret.syncToEnd(controller.keybindsSearchQuery)
+        })
         curY += 28
 
         val q = controller.keybindsSearchQuery.trim().lowercase()
@@ -910,11 +965,11 @@ internal object ClickGuiWorkspacePanesRenderer {
         if (hudRect.x > innerX + 95) {
             val hudOn = controller.devOverlayVisible
             UiDrawPrimitives.drawActionButton(
-                canvas, hudRect, if (hudOn) "HUD: On" else "HUD: Off",
+                canvas, hudRect, if (hudOn) "Overlay: On" else "Overlay: Off",
                 if (hudOn) pal.accentSoft else pal.inputBg,
                 if (hudOn) pal.accentBorder else pal.borderSubtle,
                 if (hudOn) pal.accent else pal.textSecondary,
-                4.5f, 0.74f,
+                4.5f, 0.72f,
             )
             ctx.addClick(hudRect, UiClickLayer.DEV_CONSOLE, onLeft = {
                 controller.devOverlayVisible = !controller.devOverlayVisible
@@ -923,8 +978,8 @@ internal object ClickGuiWorkspacePanesRenderer {
         }
         curY += (if (compact) 20 else 24)
 
-        // Top Telemetry Summary Strip (Live FPS, 64-frame Sparkline, Strata Overhead %, JVM Heap MB)
-        val stripH = if (compact) 40 else 48
+        // Top Telemetry Summary Strip (Live FPS, dynamically spaced KPIs, 64-frame Sparkline with 16.7ms target)
+        val stripH = if (compact) 42 else 50
         val stripRect = UiRect(innerX, curY, innerW, stripH)
         UiDrawPrimitives.drawGlassSurface(canvas, stripRect.x.toFloat(), stripRect.y.toFloat(), stripRect.w.toFloat(), stripRect.h.toFloat(), 7f, pal.inputBg, pal.borderSubtle, sheenAlpha = 0x0A, rimAlpha = 0x16)
 
@@ -939,23 +994,30 @@ internal object ClickGuiWorkspacePanesRenderer {
         val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
         val maxMb = rt.maxMemory() / (1024L * 1024L)
 
-        val statW = min(210, (innerW * 0.56f).roundToInt())
-        val colStep = (statW / 3).coerceAtLeast(48)
-        fun drawKpi(idx: Int, title: String, value: String, col: Int) {
-            val kx = stripRect.x + 10 + idx * colStep
-            canvas.drawFontText(title, kx.toFloat(), (stripRect.y + 8).toFloat(), pal.textMuted, 0.68f, shadow = false, family = UiFontFamily.SEMIBOLD)
-            UiDrawPrimitives.drawMonoText(canvas, value, kx.toFloat(), (stripRect.y + (if (compact) 20 else 23)).toFloat(), col, if (compact) 0.82f else 0.94f)
-        }
-        drawKpi(0, "FRAME RATE", "$liveFps FPS", if (liveFps >= 60) 0xFF3FB950.toInt() else 0xFFF59E0B.toInt())
-        drawKpi(1, "STRATA BUDGET", String.format("%.2f%%", budgetPct), if (budgetPct < 5.0) pal.accent else 0xFFF59E0B.toInt())
-        if (statW >= 150) {
-            drawKpi(2, "JVM HEAP", "${usedMb}MB", pal.textPrimary)
+        // Size every KPI column from measured title/value widths with explicit >=16 logical px gap so labels NEVER collide!
+        data class KpiSpec(val title: String, val value: String, val col: Int)
+        val kpis = listOf(
+            KpiSpec("FRAME RATE", "$liveFps FPS", if (liveFps >= 60) 0xFF3FB950.toInt() else 0xFFF59E0B.toInt()),
+            KpiSpec("STRATA BUDGET", String.format("%.2f%%", budgetPct), if (budgetPct < 5.0) pal.accent else 0xFFF59E0B.toInt()),
+            KpiSpec("JVM HEAP", "${usedMb}MB", pal.textPrimary),
+        )
+        val valScale = if (compact) 0.80f else 0.92f
+        val kpiGap = 16
+        var kx = stripRect.x + 12
+        for (kpi in kpis) {
+            val tw = canvas.measureFontText(kpi.title, 0.68f, UiFontFamily.SEMIBOLD)
+            val vw = canvas.measureFontText(kpi.value, valScale, UiFontFamily.MONO)
+            val colW = max(tw, vw)
+            if (kx + colW > stripRect.right - 10) break
+            canvas.drawFontText(kpi.title, kx.toFloat(), (stripRect.y + 8).toFloat(), pal.textMuted, 0.68f, shadow = false, family = UiFontFamily.SEMIBOLD)
+            UiDrawPrimitives.drawMonoText(canvas, kpi.value, kx.toFloat(), (stripRect.y + (if (compact) 21 else 24)).toFloat(), kpi.col, valScale)
+            kx += colW + kpiGap
         }
 
-        // 64-frame rolling frame-time sparkline on the right half of the Telemetry Strip
-        val sparkX = stripRect.x + statW + 14
+        // 64-frame rolling frame-time sparkline on the right half when horizontal budget permits
+        val sparkX = kx + 4
         val sparkW = (stripRect.right - sparkX - 10).coerceAtLeast(0)
-        if (sparkW >= 48) {
+        if (sparkW >= 68) {
             val sparkRect = UiRect(sparkX, stripRect.y + 8, sparkW, stripH - 16)
             val displaySamples = if (frameSamples.size >= 4) frameSamples else FloatArray(24) { 6.5f + (it % 4) * 0.6f }
             UiDrawPrimitives.drawSparkline(
@@ -966,12 +1028,14 @@ internal object ClickGuiWorkspacePanesRenderer {
                 lineArgb = pal.accent,
                 warnThreshold = 16.67f,
                 critThreshold = 25.0f,
+                referenceLineValue = 16.67f,
+                referenceLineLabel = "16.7ms",
             )
             if (ctx.hoveredInLayer(sparkRect, UiClickLayer.DEV_CONSOLE)) {
                 ctx.requestTooltip(
-                    "Frame-Time Telemetry",
+                    "Frame-Time Telemetry (64f)",
                     String.format("Avg %.2f ms · %d FPS", avgFrameMs, liveFps),
-                    listOf("Heap: $usedMb / $maxMb MB", String.format("Strata total: %.3f ms (%.2f%% of 16.67ms frame)", strataMs, budgetPct)),
+                    listOf("Heap: $usedMb / $maxMb MB", String.format("Strata total: %.3f ms (%.2f%% of 16.67ms budget)", strataMs, budgetPct)),
                     null,
                     sparkRect,
                 )
@@ -1049,7 +1113,7 @@ internal object ClickGuiWorkspacePanesRenderer {
             // Table Header
             canvas.drawFontText("FEATURE", (innerX + 8).toFloat(), bodyTop.toFloat(), pal.textMuted, 0.70f, shadow = false, family = UiFontFamily.SEMIBOLD)
             UiDrawPrimitives.drawMonoText(canvas, "AVG", colAvgX.toFloat(), bodyTop.toFloat(), pal.textMuted, 0.70f)
-            UiDrawPrimitives.drawMonoText(canvas, "PEAK", colPeakX.toFloat(), bodyTop.toFloat(), pal.textMuted, 0.70f)
+            UiDrawPrimitives.drawMonoText(canvas, "PEAK(32)", colPeakX.toFloat(), bodyTop.toFloat(), pal.textMuted, 0.70f)
             if (showSparkCol) {
                 UiDrawPrimitives.drawMonoText(canvas, "TREND", colSparkX.toFloat(), bodyTop.toFloat(), pal.textMuted, 0.70f)
             }
@@ -1084,7 +1148,16 @@ internal object ClickGuiWorkspacePanesRenderer {
                         if (showSparkCol) {
                             val spRect = UiRect(colSparkX, r.y + 5, 56, 16)
                             val samples = if (snap.recentSamplesMs.isNotEmpty()) snap.recentSamplesMs else floatArrayOf(snap.avgExecutionMs.toFloat().coerceAtLeast(0.02f))
-                            UiDrawPrimitives.drawSparkline(canvas, spRect, samples, maxScale = 4.0f, lineArgb = pal.accent, warnThreshold = 1.5f, critThreshold = 3.0f)
+                            UiDrawPrimitives.drawSparkline(
+                                canvas = canvas,
+                                rect = spRect,
+                                samples = samples,
+                                maxScale = 4.0f,
+                                lineArgb = pal.accent,
+                                warnThreshold = 1.5f,
+                                critThreshold = 3.0f,
+                                autoScaleFloor = 0.08f,
+                            )
                         }
 
                         val togR = UiRect(colToggleX, r.y + 6, 26, 14)
@@ -1103,36 +1176,50 @@ internal object ClickGuiWorkspacePanesRenderer {
                 UiDrawPrimitives.drawScrollbar(canvas, pane.right - 7, listTop + 2, listH - 4, dev.consoleScrollOffset, dev.consoleMaxScroll, totalH, pal.accent)
             }
         } else {
-            // Diagnostics Log Tab
+            // Diagnostics Log Tab (full scroll + scissor + scrollbar, zero hardcoded .take(8) cap!)
             val diags = controller.runtime.diagnostics().reversed()
             val bodyTop = curY
             val bodyBottom = pane.bottom - 10
             val bodyH = (bodyBottom - bodyTop).coerceAtLeast(36)
+            val bodyRect = UiRect(pane.x + 4, bodyTop, pane.w - 8, bodyH)
             val contentW = (innerW - 10).coerceAtLeast(100)
             if (diags.isEmpty()) {
                 UiDrawPrimitives.drawIcon(canvas, UiIcon.SHIELD_CHECK, (innerX + 8).toFloat(), (bodyTop + 12).toFloat(), 14f, 0xFF3FB950.toInt())
                 canvas.drawFontText("Zero sandbox violations or feature crashes recorded.", (innerX + 28).toFloat(), (bodyTop + 14).toFloat(), pal.textPrimary, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
+                dev.updateConsoleScrollBounds(0, bodyH)
                 return
             }
-            var y = bodyTop
-            for (entry in diags.take(8)) {
-                val r = UiRect(innerX, y, contentW, 44)
-                if (r.y < bodyBottom) {
-                    UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, pal.cardBg, pal.borderSubtle)
-                    val copyBtn = UiRect(r.right - 50, r.y + 12, 42, 18)
-                    val copyHit = clipVertical(copyBtn, bodyTop, bodyBottom)
-                    UiDrawPrimitives.drawActionButton(canvas, copyBtn, "Copy", pal.inputBg, pal.borderSubtle, pal.textSecondary, 4f, 0.72f)
-                    if (copyHit.h > 0) ctx.addClick(copyHit, UiClickLayer.DEV_CONSOLE, onLeft = {
-                        ctx.onCopyText(dev.formatCrashReport(entry))
-                        controller.showToast("Copied diagnostic report")
-                    })
-                    val maxW = (copyBtn.x - r.x - 16).coerceAtLeast(48)
-                    val tClip = UiTextUtils.truncate(entry.title, maxW) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
-                    canvas.drawFontText(tClip, (r.x + 10).toFloat(), (r.y + 8).toFloat(), pal.textPrimary, 0.84f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                    val dClip = UiTextUtils.truncate(entry.detail, maxW) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
-                    canvas.drawFontText(dClip, (r.x + 10).toFloat(), (r.y + 24).toFloat(), pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
+            val rowH = 44
+            val totalH = diags.size * (rowH + 4)
+            dev.updateConsoleScrollBounds(totalH, bodyH)
+            ctx.addScroll(bodyRect, UiClickLayer.DEV_CONSOLE) { delta -> dev.scrollConsole(delta) }
+            canvas.pushScissor(bodyRect.x, bodyRect.y, bodyRect.w, bodyRect.h)
+            try {
+                var y = bodyTop - dev.consoleScrollOffset
+                for (entry in diags) {
+                    val r = UiRect(innerX, y, contentW, rowH)
+                    if (r.bottom > bodyTop && r.y < bodyBottom) {
+                        UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, pal.cardBg, pal.borderSubtle)
+                        val copyBtn = UiRect(r.right - 50, r.y + 12, 42, 18)
+                        val copyHit = clipVertical(copyBtn, bodyTop, bodyBottom)
+                        UiDrawPrimitives.drawActionButton(canvas, copyBtn, "Copy", pal.inputBg, pal.borderSubtle, pal.textSecondary, 4f, 0.72f)
+                        if (copyHit.h > 0) ctx.addClick(copyHit, UiClickLayer.DEV_CONSOLE, onLeft = {
+                            ctx.onCopyText(dev.formatCrashReport(entry))
+                            controller.showToast("Copied diagnostic report")
+                        })
+                        val maxW = (copyBtn.x - r.x - 16).coerceAtLeast(48)
+                        val tClip = UiTextUtils.truncate(entry.title, maxW) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
+                        canvas.drawFontText(tClip, (r.x + 10).toFloat(), (r.y + 8).toFloat(), pal.textPrimary, 0.84f, shadow = false, family = UiFontFamily.SEMIBOLD)
+                        val dClip = UiTextUtils.truncate(entry.detail, maxW) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
+                        canvas.drawFontText(dClip, (r.x + 10).toFloat(), (r.y + 24).toFloat(), pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
+                    }
+                    y += rowH + 4
                 }
-                y += 48
+            } finally {
+                canvas.popScissor()
+            }
+            if (dev.consoleMaxScroll > 0) {
+                UiDrawPrimitives.drawScrollbar(canvas, pane.right - 7, bodyTop + 2, bodyH - 4, dev.consoleScrollOffset, dev.consoleMaxScroll, totalH, pal.accent)
             }
         }
     }

@@ -228,7 +228,7 @@ class ClickGuiRenderer(
         // Manage focus & active inline text edit cleanly BEFORE firing callbacks
         if (controller.activeTextEdit != null) {
             val keep = button == 0 && hit?.keepsActiveTextEdit == true
-            val cancelOnRight = button == 1 && hit?.cancelsActiveTextEditOnRight == true
+            val cancelOnRight = button == 1 && (hit?.cancelsActiveTextEditOnRight == true || hit?.onRight != null)
             if (cancelOnRight) {
                 // Cancel WITHOUT spurious intermediate commit before right-click reset!
                 controller.cancelTextEdit()

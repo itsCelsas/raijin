@@ -124,7 +124,6 @@ object SkyblockPlatformMod : ClientModInitializer {
     private lateinit var openGuiKey: KeyMapping
     private lateinit var hotReloadKey: KeyMapping
     private var tickCounter: Long = 0L
-    private val previouslyDownKeybinds = mutableSetOf<Int>()
 
     override fun onInitializeClient() {
         val dataRoot = FabricLoader.getInstance().configDir.resolve(MOD_ID)
@@ -229,7 +228,6 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         // World change event
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register { _, _ ->
-            previouslyDownKeybinds.clear()
             mixinBridge.beginRenderFrame()
             runtime.emitWorldChange()
         }
@@ -249,10 +247,11 @@ object SkyblockPlatformMod : ClientModInitializer {
             if (player != null) {
                 val snap = versionAdapter.extractSkyblockSnapshot()
                 runtime.skyblockDataHub.updateSnapshot(snap)
-                val area = snap.location.islandType.ifBlank { snap.location.map }
-                if (area.isNotBlank() && !area.equals(lastObservedArea, ignoreCase = true)) {
-                    lastObservedArea = area
-                    val switched = runtime.applyAutoProfileForArea(area)
+                val area = snap.location.islandType.ifBlank { snap.location.mode }.ifBlank { snap.location.map }
+                val areaKey = "${area}|${snap.location.map}"
+                if (area.isNotBlank() && !areaKey.equals(lastObservedArea, ignoreCase = true)) {
+                    lastObservedArea = areaKey
+                    val switched = runtime.applyAutoProfileForArea(area, snap.location.map)
                     if (switched != null) {
                         versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Auto-switched to profile '$switched' ($area).")
                     }
@@ -591,20 +590,6 @@ object SkyblockPlatformMod : ClientModInitializer {
                 onInstallRelease = { release, featureId -> installApprovedRelease(release, featureId) },
             )
         )
-    }
-
-    fun isEncodedInputDown(
-        code: Int,
-        keyDownCheck: (Int) -> Boolean,
-        mouseMaskProvider: () -> Int,
-    ): Boolean = when {
-        code > 0 -> keyDownCheck(code)
-        code in -108..-101 -> {
-            val sdlButton = -100 - code
-            val mask = mouseMaskProvider()
-            (mask and (1 shl (sdlButton - 1))) != 0
-        }
-        else -> false
     }
 
     fun openHudEditor(returnToClickGui: Boolean = false) {

@@ -56,8 +56,8 @@ internal object ClickGuiInspectorRenderer {
         val config = runtime.getFeatureConfig(moduleId, featureId)
         val hasHud = feature.descriptor.hudAnchors.isNotEmpty() || (canonicalSlot?.sharedHudAnchors?.isNotEmpty() == true)
         val multiProvider = canonicalSlot != null && controller.availableProviderCount(canonicalSlot.id) > 1
-        val toggleBindCode = config?.getKeybind(ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, -9999) ?: -9999
-        val toggleBindLabel = if (toggleBindCode != -9999) UiTextUtils.formatKeyCode(toggleBindCode) else "Bind"
+        val toggleBindCode = runtime.resolveFeatureToggleKeyCode(moduleId, featureId)
+        val toggleBindLabel = if (toggleBindCode > 0 || toggleBindCode in -108..-101) UiTextUtils.formatKeyCode(toggleBindCode) else "Bind"
         val capturingToggle = controller.isCapturingKeybind(moduleId, featureId, ClickGuiController.FEATURE_TOGGLE_KEYBIND_CONFIG_KEY)
         val resetArmed = controller.isConfirmResetFeatureArmed(moduleId, featureId)
 
@@ -249,8 +249,8 @@ internal object ClickGuiInspectorRenderer {
                 canvas = canvas,
                 rect = UiRect(fRect.x + 19, fRect.y, (fRect.w - 19 - clrReserve).coerceAtLeast(24), fRect.h),
                 text = controller.inspectorSearchQuery,
-                caretIndex = controller.inspectorSearchQuery.length,
-                selectAll = false,
+                caretIndex = controller.inspectorSearchCaret.clamp(controller.inspectorSearchQuery),
+                selectAll = controller.inspectorSearchCaret.selectAll,
                 focused = controller.inspectorSearchFocused,
                 placeholder = "Filter $nonHeaderCount settings...",
                 palette = pal,
@@ -259,12 +259,16 @@ internal object ClickGuiInspectorRenderer {
                 padLeft = 2,
                 padRight = 2,
             )
-            ctx.addClick(fRect, UiClickLayer.COLUMNS, onLeft = { controller.inspectorSearchFocused = true })
+            ctx.addClick(fRect, UiClickLayer.COLUMNS, onLeft = {
+                controller.inspectorSearchFocused = true
+                controller.inspectorSearchCaret.syncToEnd(controller.inspectorSearchQuery)
+            })
             if (controller.inspectorSearchQuery.isNotEmpty()) {
                 val clr = UiRect(fRect.right - 18, fRect.y + 3, 16, 16)
                 UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, clr.x + 3f, clr.y + 3f, 10f, pal.textMuted)
                 ctx.addClick(clr, UiClickLayer.COLUMNS, onLeft = {
                     controller.inspectorSearchQuery = ""
+                    controller.inspectorSearchCaret.syncToEnd("")
                     controller.inspectorScrollOffset = 0
                 })
             }
@@ -451,7 +455,7 @@ internal object ClickGuiInspectorRenderer {
         is StringListField -> {
             val expanded = controller.expandedStringListKey == Triple(moduleId, featureId, field.key)
             val count = controller.runtime.getFeatureConfig(moduleId, featureId)?.getStringList(field.key, field.defaultValue)?.size ?: 0
-            if (expanded) 34 + (count.coerceAtMost(6)) * 20 + 28 else 32
+            if (expanded) 34 + count * 20 + 28 else 32
         }
         else -> 32
     }
@@ -780,12 +784,14 @@ internal object ClickGuiInspectorRenderer {
             }
 
             is KeybindField -> {
-                val cur = config?.getKeybind(field.key, field.defaultValue) ?: field.defaultValue
+                val canonicalDefault = dev.skyblock.platform.runtime.PlatformRuntime.normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+                val cur = config?.getKeybind(field.key, canonicalDefault) ?: canonicalDefault
                 val capturing = controller.isCapturingKeybind(moduleId, featureId, field.key)
                 val kbText = if (capturing) "Press key..." else UiTextUtils.formatKeyCode(cur)
                 val btnW = 78
                 val btnRect = UiRect(rect.right - btnW - 8, rect.y + 4, btnW, 20)
-                val clipped = UiTextUtils.truncate(field.label, (btnRect.x - labelX - 8).coerceAtLeast(36)) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
+                val cleanLabel = dev.skyblock.platform.runtime.PlatformRuntime.cleanKeybindLabel(field.label)
+                val clipped = UiTextUtils.truncate(cleanLabel, (btnRect.x - labelX - 8).coerceAtLeast(36)) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
                 canvas.drawFontText(clipped, labelX.toFloat(), labelY, textCol, 0.82f, shadow = false, family = UiFontFamily.MEDIUM)
 
                 val bHov = ctx.hoveredInLayer(btnRect, UiClickLayer.COLUMNS)
@@ -926,16 +932,18 @@ internal object ClickGuiInspectorRenderer {
                 }
                 if (expanded) {
                     var iy = rect.y + 30
-                    for ((ii, item) in items.take(6).withIndex()) {
+                    for ((ii, item) in items.withIndex()) {
                         val iRect = UiRect(rect.x + 12, iy, rect.w - 24, 17)
-                        UiDrawPrimitives.fillRoundedRect(canvas, iRect.x.toFloat(), iRect.y.toFloat(), iRect.w.toFloat(), iRect.h.toFloat(), 4f, pal.inputBg)
-                        val iClip = UiTextUtils.truncate(item, iRect.w - 24) { canvas.measureFontText(it, 0.76f, UiFontFamily.REGULAR) }
-                        canvas.drawFontText(iClip, (iRect.x + 6).toFloat(), (iRect.y + 4).toFloat(), pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
-                        val delRect = UiRect(iRect.right - 16, iRect.y + 1, 15, 15)
-                        UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, delRect.x + 3f, delRect.y + 3f, 9f, 0xFFF85149.toInt())
-                        val dHit = clipHit(delRect, bodyTop, bodyBottom)
-                        if (dHit.h > 0) {
-                            ctx.addClick(dHit, UiClickLayer.COLUMNS, onLeft = { controller.removeStringListItem(moduleId, featureId, field, ii) })
+                        if (iRect.bottom > bodyTop && iRect.y < bodyBottom) {
+                            UiDrawPrimitives.fillRoundedRect(canvas, iRect.x.toFloat(), iRect.y.toFloat(), iRect.w.toFloat(), iRect.h.toFloat(), 4f, pal.inputBg)
+                            val iClip = UiTextUtils.truncate(item, iRect.w - 24) { canvas.measureFontText(it, 0.76f, UiFontFamily.REGULAR) }
+                            canvas.drawFontText(iClip, (iRect.x + 6).toFloat(), (iRect.y + 4).toFloat(), pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
+                            val delRect = UiRect(iRect.right - 16, iRect.y + 1, 15, 15)
+                            UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, delRect.x + 3f, delRect.y + 3f, 9f, 0xFFF85149.toInt())
+                            val dHit = clipHit(delRect, bodyTop, bodyBottom)
+                            if (dHit.h > 0) {
+                                ctx.addClick(dHit, UiClickLayer.COLUMNS, onLeft = { controller.removeStringListItem(moduleId, featureId, field, ii) })
+                            }
                         }
                         iy += 20
                     }

@@ -104,6 +104,7 @@ object UiSurfaceTextureAtlas {
 
     private val ID_ICONS = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_icons.png")
     private val ID_ROUNDED_FILL = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_fill")
+    private val ID_GLASS_TOP_SHEEN = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_glass_top_sheen")
     private val ID_ROUNDED_BORDER = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_border")
     private val ID_ROUNDED_BORDER_SM = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_border_sm")
     private val ID_SOFT_SHADOW = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_soft_shadow")
@@ -136,14 +137,15 @@ object UiSurfaceTextureAtlas {
             }
             val tm = try {
                 mc.textureManager
-            } catch (_: NullPointerException) {
-                return false
-            }
+            } catch (_: Throwable) {
+                null
+            } ?: return false
 
             try {
                 register(tm, ID_ROUNDED_FILL, "strata-ui-rounded-fill", buildRoundedFillImage())
-                register(tm, ID_ROUNDED_BORDER, "strata-ui-rounded-border", buildRoundedBorderImage(strokeW = 2.2f))
-                register(tm, ID_ROUNDED_BORDER_SM, "strata-ui-rounded-border-sm", buildRoundedBorderImage(strokeW = 3.2f))
+                register(tm, ID_GLASS_TOP_SHEEN, "strata-ui-glass-top-sheen", buildRoundedTopSheenImage())
+                register(tm, ID_ROUNDED_BORDER, "strata-ui-rounded-border", buildRoundedBorderImage(strokeW = 2.6f))
+                register(tm, ID_ROUNDED_BORDER_SM, "strata-ui-rounded-border-sm", buildRoundedBorderImage(strokeW = 3.5f))
                 register(tm, ID_SOFT_SHADOW, "strata-ui-soft-shadow", buildSoftShadowImage())
                 register(tm, ID_CIRCLE, "strata-ui-circle", buildCircleImage())
                 register(tm, ID_CAPSULE_V, "strata-ui-capsule-v", buildVerticalCapsuleImage())
@@ -359,6 +361,41 @@ object UiSurfaceTextureAtlas {
             h = h,
             topCorner = if (roundTop) r else 0,
             bottomCorner = if (roundBottom) r else 0,
+            sideCorner = r,
+            argb = argb,
+            drawCenter = true,
+            leftCorner = if (roundLeft) r else 0,
+            rightCorner = if (roundRight) r else 0,
+        )
+        return true
+    }
+
+    fun drawRoundedTopSheen(
+        graphics: GuiGraphicsExtractor,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        radius: Float,
+        argb: Int,
+        roundTop: Boolean = true,
+        roundLeft: Boolean = true,
+        roundRight: Boolean = true,
+    ): Boolean {
+        if (w <= 2 || h <= 2 || ((argb ushr 24) and 0xFF) == 0) return true
+        if (!ensureInitialized()) return false
+        val r = radius.roundToInt().coerceIn(1, min(w, h) / 2)
+        drawNineSlice(
+            graphics = graphics,
+            texId = ID_GLASS_TOP_SHEEN,
+            texSize = RECT_TEX,
+            texCorner = RECT_CORNER,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            topCorner = if (roundTop) r else 0,
+            bottomCorner = 0,
             sideCorner = r,
             argb = argb,
             drawCenter = true,
@@ -661,6 +698,30 @@ object UiSurfaceTextureAtlas {
                     val d = roundedBoxSdf(x + 0.5f - half, y + 0.5f - half, half + 0.25f, half + 0.25f, r)
                     ((1f - smoothstep(-0.75f, 0.75f, d)) * 255f).roundToInt().coerceIn(0, 255)
                 }
+                img.setPixel(x, y, (alpha shl 24) or 0x00FFFFFF)
+            }
+        }
+        return img
+    }
+
+    /**
+     * Exact SDF-clipped glass top sheen: fades smoothly downward from the inner top edge and
+     * clips cleanly to the rounded corner curve so zero pixels ever float above or bleed outside.
+     */
+    private fun buildRoundedTopSheenImage(): NativeImage {
+        val img = NativeImage(RECT_TEX, RECT_TEX, false)
+        val half = RECT_TEX / 2f
+        val r = RECT_CORNER.toFloat() - 2f
+        for (y in 0 until RECT_TEX) {
+            // Smooth top-down gradient: gentle peak just inside the top border, fading to 0 by bottom
+            val vNorm = (y + 0.5f) / RECT_TEX.toFloat()
+            val grad = (1f - smoothstep(0.0f, 0.85f, vNorm)) * 0.65f
+            val innerRim = if (y in 2..4) 0.35f else 0f
+            val intensity = (grad + innerRim).coerceIn(0f, 1f)
+            for (x in 0 until RECT_TEX) {
+                val d = roundedBoxSdf(x + 0.5f - half, y + 0.5f - half, half - 1.5f, half - 1.5f, (r - 1f).coerceAtLeast(1f))
+                val mask = 1f - smoothstep(-0.75f, 0.75f, d)
+                val alpha = (mask * intensity * 255f).roundToInt().coerceIn(0, 255)
                 img.setPixel(x, y, (alpha shl 24) or 0x00FFFFFF)
             }
         }

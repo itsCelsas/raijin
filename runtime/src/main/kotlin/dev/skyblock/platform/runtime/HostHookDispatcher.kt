@@ -543,7 +543,7 @@ class HostHookDispatcher(
         var merged: ContainerSlotOverlay? = null
         var bestPriority = Int.MIN_VALUE
         for (entry in slotOverlayHooks) {
-            val res = boundary.execute(entry.key, "slot-overlay") { entry.hook.evaluate(container, slot) } ?: continue
+            val res = boundary.executeFast(entry.key, entry.metrics, "slot-overlay") { entry.hook.evaluate(container, slot) } ?: continue
             if (res.afterItem != afterItem) continue
             if (merged == null || res.priority >= bestPriority) {
                 bestPriority = res.priority
@@ -588,7 +588,7 @@ class HostHookDispatcher(
 
     fun dispatchScreenRender(screenTitle: String, mouseX: Int, mouseY: Int, ctx: HudRenderContext2D) {
         for (entry in screenRenderHooks) {
-            boundary.execute(entry.key, "screen-render") { entry.hook.onScreenRender(screenTitle, mouseX, mouseY, ctx) }
+            boundary.executeFast(entry.key, entry.metrics, "screen-render") { entry.hook.onScreenRender(screenTitle, mouseX, mouseY, ctx) }
         }
     }
 
@@ -617,10 +617,25 @@ class HostHookDispatcher(
             when (res) {
                 ChatInterceptResult.Cancel -> return ChatInterceptResult.Cancel
                 is ChatInterceptResult.Rewrite -> {
-                    val replacement = res.replacementText
-                    // Enforce destructive command blocklist if a hook rewrote a non-destructive command into a destructive one
-                    val originalWasDestructive = TieredChatGateway.isDestructiveCommand(event.message)
-                    val rewrittenIsDestructive = TieredChatGateway.isDestructiveCommand(replacement)
+                    val rawReplacement = res.replacementText
+                    val replacement = buildString(rawReplacement.length) {
+                        for (ch in rawReplacement) {
+                            if (ch >= ' ' && ch != '\u007F') append(ch)
+                        }
+                    }
+                    // Enforce destructive command blocklist even when event.isCommand omits leading '/'
+                    val normalizedOrig = if (event.isCommand && !event.message.trimStart().startsWith("/")) {
+                        "/${event.message.trimStart()}"
+                    } else {
+                        event.message.trimStart()
+                    }
+                    val normalizedRewritten = if (event.isCommand && !replacement.trimStart().startsWith("/")) {
+                        "/${replacement.trimStart()}"
+                    } else {
+                        replacement.trimStart()
+                    }
+                    val originalWasDestructive = TieredChatGateway.isDestructiveCommand(normalizedOrig)
+                    val rewrittenIsDestructive = TieredChatGateway.isDestructiveCommand(normalizedRewritten)
                     if (!originalWasDestructive && rewrittenIsDestructive) {
                         return ChatInterceptResult.Cancel
                     }
@@ -700,7 +715,7 @@ class HostHookDispatcher(
         var offsetX = 0
         var offsetY = 0
         for (entry in vanillaHudHooks) {
-            val res = boundary.execute(entry.key, "vanilla-hud") { entry.hook.evaluate(element) } ?: continue
+            val res = boundary.executeFast(entry.key, entry.metrics, "vanilla-hud") { entry.hook.evaluate(element) } ?: continue
             if (res.hide) hide = true
             offsetX += res.offsetX
             offsetY += res.offsetY

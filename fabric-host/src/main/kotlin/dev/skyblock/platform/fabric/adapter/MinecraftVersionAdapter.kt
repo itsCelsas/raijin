@@ -140,6 +140,15 @@ class Fabric263VersionAdapter : MinecraftVersionAdapter {
     override fun extractSkyblockSnapshot(): SkyblockStateSnapshot =
         FabricSkyblockStateParser.extractSnapshot(Minecraft.getInstance())
 
-    override fun createHudContext(graphics: GuiGraphicsExtractor, theme: UiThemeTokens): HudRenderContext2D =
-        FabricHudRenderContext2D(graphics, Minecraft.getInstance().font, theme)
+    private var cachedHudContext: FabricHudRenderContext2D? = null
+
+    override fun createHudContext(graphics: GuiGraphicsExtractor, theme: UiThemeTokens): HudRenderContext2D {
+        val font = Minecraft.getInstance().font
+        val existing = cachedHudContext
+        return if (existing != null) {
+            existing.rebind(graphics, font, theme)
+        } else {
+            FabricHudRenderContext2D(graphics, font, theme).also { cachedHudContext = it }
+        }
+    }
 }

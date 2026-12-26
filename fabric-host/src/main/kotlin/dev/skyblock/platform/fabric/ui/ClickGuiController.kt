@@ -209,6 +209,7 @@ class ClickGuiController(
     )
 
     var searchQuery: String = ""
+    val searchCaret: UiCaretState = UiCaretState()
     var expandedFeatureKey: Pair<String, String>? = null
     var clickGuiThemeExpanded: Boolean = false
     var providerPopover: ProviderSwapPopover? = null
@@ -235,10 +236,13 @@ class ClickGuiController(
     var profilePopoverOpen: Boolean = false
     var commandPaletteOpen: Boolean = false
     var commandPaletteQuery: String = ""
+    val commandPaletteCaret: UiCaretState = UiCaretState()
     var commandPaletteSelectedIdx: Int = 0
     var inspectorSearchQuery: String = ""
+    val inspectorSearchCaret: UiCaretState = UiCaretState()
     var inspectorSearchFocused: Boolean = false
     var keybindsSearchQuery: String = ""
+    val keybindsSearchCaret: UiCaretState = UiCaretState()
     var keybindsSearchFocused: Boolean = false
     var focusedCardIndex: Int = -1
     var pendingConfirmDeleteProfile: String? = null
@@ -282,9 +286,12 @@ class ClickGuiController(
         onUndo: (() -> Unit)? = null,
     ) {
         val now = System.currentTimeMillis()
-        toastQueue.removeAll { it.expiresAtMs <= now }
+        toastQueue.removeAll { it.expiresAtMs <= now || it.message == message }
+        if (message.startsWith("Applied ") && message.endsWith(" preset")) {
+            toastQueue.removeAll { it.message.startsWith("Applied ") && it.message.endsWith(" preset") }
+        }
         toastQueue.add(UiToast(++toastSeq, message, accentArgb, now + durationMs, undoLabel, onUndo))
-        while (toastQueue.size > 3) toastQueue.removeAt(0)
+        while (toastQueue.size > 2) toastQueue.removeAt(0)
     }
 
     fun activeToasts(nowMs: Long = System.currentTimeMillis()): List<UiToast> {
@@ -599,7 +606,11 @@ class ClickGuiController(
 
     fun isFieldModified(moduleId: String, featureId: String, field: dev.skyblock.platform.sdk.ConfigField<*>): Boolean {
         val cfg = runtime.getFeatureConfig(moduleId, featureId) ?: return false
-        val def = field.defaultValue
+        val def = if (field is KeybindField) {
+            PlatformRuntime.normalizeLegacyKeybindDefault(field.label, field.defaultValue)
+        } else {
+            field.defaultValue
+        }
         if (def == null || def == Unit) return false
         val cur = cfg.snapshot()[field.key] ?: return false
         return cur != def
@@ -617,14 +628,8 @@ class ClickGuiController(
                 val schema = runtime.getFeatureSchema(mod.manifest.id, fid)
                 val kbFields = schema.fields.filterIsInstance<KeybindField>()
 
-                // 1. Feature toggle bind (explicit _strata_toggle_keybind or descriptor defaultKeybind when no action KeybindFields exist)
-                val explicitToggle = cfg?.getKeybind(FEATURE_TOGGLE_KEYBIND_CONFIG_KEY, PlatformRuntime.UNSET_KEYBIND_SENTINEL)
-                    ?: PlatformRuntime.UNSET_KEYBIND_SENTINEL
-                val toggleCode = when {
-                    explicitToggle != PlatformRuntime.UNSET_KEYBIND_SENTINEL -> explicitToggle
-                    kbFields.isEmpty() -> PlatformRuntime.parseDefaultKeybindName(feature.descriptor.defaultKeybind)
-                    else -> -1
-                }
+                // 1. Feature toggle bind (shared canonical helper with Inspector & runtime dispatch!)
+                val toggleCode = runtime.resolveFeatureToggleKeyCode(mod.manifest.id, fid)
                 if (toggleCode > 0 || toggleCode in -108..-101) {
                     raw.add(
                         KeybindAuditEntry(
@@ -640,16 +645,17 @@ class ClickGuiController(
                     )
                 }
 
-                // 2. Explicit action KeybindFields
+                // 2. Explicit action KeybindFields (normalized to canonical SDL3 scancodes & clean display labels)
                 for (kf in kbFields) {
-                    val code = cfg?.getKeybind(kf.key, kf.defaultValue) ?: kf.defaultValue
+                    val canonicalDefault = PlatformRuntime.normalizeLegacyKeybindDefault(kf.label, kf.defaultValue)
+                    val code = cfg?.getKeybind(kf.key, canonicalDefault) ?: canonicalDefault
                     raw.add(
                         KeybindAuditEntry(
                             moduleId = mod.manifest.id,
                             featureId = fid,
                             featureName = fName,
                             fieldKey = kf.key,
-                            bindLabel = kf.label,
+                            bindLabel = PlatformRuntime.cleanKeybindLabel(kf.label),
                             isActionBind = true,
                             keyCode = code,
                             conflictsWith = emptyList(),
@@ -1467,6 +1473,9 @@ class ClickGuiController(
 
     fun beginColorPickerDrag(channel: ColorPickerDragChannel, rect: UiRect, mouseX: Double, mouseY: Double) {
         val picker = colorPickerPopover ?: return
+        (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+            pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+        }
         picker.hexFocused = false
         picker.activeChannel = channel
         activeDrag = ActiveDragTarget.ColorPickerDrag(channel, rect)
@@ -1481,15 +1490,65 @@ class ClickGuiController(
     fun appendColorPickerHexChar(ch: String): Boolean {
         val picker = colorPickerPopover ?: return false
         if (!picker.hexFocused) return false
-        val parsed = picker.appendHexChar(ch)
-        if (parsed != null) applyColorPickerArgb(parsed)
+        val maxDigits = if (picker.allowAlpha) 8 else 6
+        val hexDigits = ch.uppercase().filter { it in '0'..'9' || it in 'A'..'F' }
+        if (hexDigits.isEmpty()) return true
+        val prev = picker.hexBuffer
+        val body = prev.removePrefix("#")
+        val hadHash = prev.startsWith("#")
+        val bodyCaret = (picker.hexCaret.caretIndex - if (hadHash) 1 else 0).coerceIn(0, body.length)
+        picker.hexCaret.caretIndex = bodyCaret
+        val nextBody = picker.hexCaret.insert(body, hexDigits, maxLength = maxDigits)
+        picker.hexBuffer = "#$nextBody"
+        picker.hexCaret.caretIndex = nextBody.length.coerceAtMost(picker.hexCaret.caretIndex) + 1
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
+        if (parsed != null) {
+            picker.setFromArgb(parsed)
+            picker.hexBuffer = "#$nextBody"
+            picker.hexCaret.caretIndex = (picker.hexCaret.caretIndex).coerceIn(1, picker.hexBuffer.length)
+            (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+                pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+            }
+            applyColorPickerArgb(parsed)
+        }
         return true
     }
 
-    fun backspaceColorPickerHex(): Boolean {
+    fun backspaceColorPickerHex(deleteAll: Boolean = false): Boolean {
         val picker = colorPickerPopover ?: return false
         if (!picker.hexFocused) return false
-        val parsed = picker.backspaceHex()
+        if (deleteAll || picker.hexCaret.selectAll) {
+            picker.hexBuffer = "#"
+            picker.hexCaret.caretIndex = 1
+            picker.hexCaret.selectAll = false
+            return true
+        }
+        val body = picker.hexBuffer.removePrefix("#")
+        val hadHash = picker.hexBuffer.startsWith("#")
+        val bodyCaret = (picker.hexCaret.caretIndex - if (hadHash) 1 else 0).coerceIn(0, body.length)
+        picker.hexCaret.caretIndex = bodyCaret
+        val nextBody = picker.hexCaret.backspace(body)
+        picker.hexBuffer = "#$nextBody"
+        picker.hexCaret.caretIndex = picker.hexCaret.caretIndex + 1
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
+        if (parsed != null) {
+            applyColorPickerArgb(parsed)
+        }
+        return true
+    }
+
+    fun deleteForwardColorPickerHex(): Boolean {
+        val picker = colorPickerPopover ?: return false
+        if (!picker.hexFocused) return false
+        if (picker.hexCaret.selectAll) return backspaceColorPickerHex(deleteAll = true)
+        val body = picker.hexBuffer.removePrefix("#")
+        val hadHash = picker.hexBuffer.startsWith("#")
+        val bodyCaret = (picker.hexCaret.caretIndex - if (hadHash) 1 else 0).coerceIn(0, body.length)
+        picker.hexCaret.caretIndex = bodyCaret
+        val nextBody = picker.hexCaret.deleteForward(body)
+        picker.hexBuffer = "#$nextBody"
+        picker.hexCaret.caretIndex = picker.hexCaret.caretIndex + 1
+        val parsed = ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha)
         if (parsed != null) applyColorPickerArgb(parsed)
         return true
     }
@@ -1497,19 +1556,32 @@ class ClickGuiController(
     fun commitColorPickerHex(): Boolean {
         val picker = colorPickerPopover ?: return false
         val parsed = picker.commitOrSyncHex()
-        if (parsed != null) applyColorPickerArgb(parsed)
+        picker.hexCaret.syncToEnd(picker.hexBuffer)
+        if (parsed != null) {
+            (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+                pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+            }
+            applyColorPickerArgb(parsed)
+        }
         return true
     }
 
     fun pasteColorPickerHex(clip: String): Boolean {
         val picker = colorPickerPopover ?: return false
         val parsed = picker.tryPasteHex(clip) ?: return false
+        picker.hexCaret.syncToEnd(picker.hexBuffer)
+        (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+            pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+        }
         applyColorPickerArgb(parsed)
         return true
     }
 
     fun resetColorPickerToDefault() {
         val picker = colorPickerPopover ?: return
+        (picker.target as? ColorPickerTarget.FeatureColor)?.let { t ->
+            pushConfigUndoSnapshot(t.moduleId, t.featureId, t.field.label)
+        }
         picker.setFromArgb(picker.defaultArgb)
         applyColorPickerArgb(picker.defaultArgb)
     }
@@ -1536,7 +1608,11 @@ class ClickGuiController(
         val pop = dropdownPopover ?: return
         dropdownPopover = null
         if (option in pop.field.options) {
-            runtime.getFeatureConfig(pop.moduleId, pop.featureId)?.set(pop.field.key, option)
+            val cfg = runtime.getFeatureConfig(pop.moduleId, pop.featureId) ?: return
+            if (cfg.getString(pop.field.key, pop.field.defaultValue) != option) {
+                pushConfigUndoSnapshot(pop.moduleId, pop.featureId, pop.field.label)
+                cfg.set(pop.field.key, option)
+            }
         }
     }
 
@@ -1564,9 +1640,12 @@ class ClickGuiController(
                 cancelTextEdit()
             }
         }
-        pushConfigUndoSnapshot(moduleId, featureId, "field reset")
+        val cfg = runtime.getFeatureConfig(moduleId, featureId) ?: return false
+        val before = cfg.snapshot()
         val ok = runtime.resetFeatureConfigKey(moduleId, featureId, fieldKey)
-        if (ok) {
+        if (ok && cfg.snapshot() != before) {
+            configUndoStack.addLast(ConfigUndoSnapshot(moduleId, featureId, "field reset", before))
+            while (configUndoStack.size > 30) configUndoStack.removeFirst()
             showToast("Reset setting to default", undoLabel = "Undo") { undoLastConfigChange() }
         }
         return ok
@@ -1578,10 +1657,13 @@ class ClickGuiController(
                 cancelTextEdit()
             }
         }
-        pushConfigUndoSnapshot(moduleId, featureId, "feature reset")
+        val cfg = runtime.getFeatureConfig(moduleId, featureId) ?: return 0
+        val before = cfg.snapshot()
         clearPendingResetFeature()
         val count = runtime.resetFeatureConfig(moduleId, featureId)
-        if (count > 0) {
+        if (count > 0 && cfg.snapshot() != before) {
+            configUndoStack.addLast(ConfigUndoSnapshot(moduleId, featureId, "feature reset", before))
+            while (configUndoStack.size > 30) configUndoStack.removeFirst()
             showToast("Reset $count settings to default", undoLabel = "Undo") { undoLastConfigChange() }
         }
         return count
@@ -1703,6 +1785,7 @@ class ClickGuiController(
     ) {
         cancelTransientEditors()
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getRange(field.key, field.defaultValue)
         val norm = normalizedFor(mouseX, trackX, trackWidth)
         val span = (field.max - field.min).coerceAtLeast(1e-9)
@@ -1804,6 +1887,7 @@ class ClickGuiController(
 
     fun cycleDropdownField(moduleId: String, featureId: String, field: DropdownField, backward: Boolean = false) {
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getString(field.key, field.defaultValue)
         val idx = field.options.indexOf(current).coerceAtLeast(0)
         val delta = if (backward) -1 else 1
@@ -1813,6 +1897,7 @@ class ClickGuiController(
 
     fun cycleColorField(moduleId: String, featureId: String, field: ColorField, backward: Boolean = false) {
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getColor(field.key, field.defaultValue)
         val palette = COLOR_FIELD_PALETTE
         val idx = palette.indexOf(current)
@@ -1827,6 +1912,7 @@ class ClickGuiController(
 
     fun toggleMultiCheckboxOption(moduleId: String, featureId: String, field: MultiCheckboxField, option: String) {
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getStringSet(field.key, field.defaultValue).toMutableSet()
         if (!current.add(option)) {
             current.remove(option)
@@ -1836,6 +1922,7 @@ class ClickGuiController(
 
     fun toggleAllMultiCheckbox(moduleId: String, featureId: String, field: MultiCheckboxField) {
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val selected = config.getStringSet(field.key, field.defaultValue)
         val next = if (selected.size == field.options.size) emptySet() else field.options.toSet()
         config.set(field.key, next)
@@ -1843,6 +1930,7 @@ class ClickGuiController(
 
     fun cycleSoundField(moduleId: String, featureId: String, field: SoundField, backward: Boolean = false): String {
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return field.defaultValue
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getString(field.key, field.defaultValue)
         val choices = buildList {
             addAll(SOUND_PRESETS)
@@ -2041,7 +2129,7 @@ class ClickGuiController(
         }
         if (edit.isProfileImportDraft) {
             val code = edit.buffer.trim()
-            val targetName = "Imported ${(runtime.availableProfiles().size + 1)}"
+            val targetName = runtime.nextAvailableImportedProfileName()
             val res = runtime.importProfileShareCode(code, targetName)
             if (res.isSuccess) {
                 newProfileError = null
@@ -2057,7 +2145,17 @@ class ClickGuiController(
         if (config != null) {
             when {
                 edit.isNumericSlider -> {
-                    val cleaned = edit.buffer.trim()
+                    val field = runtime.getFeatureSchema(edit.moduleId, edit.featureId).field(edit.fieldKey) as? SliderField
+                    var rawText = edit.buffer.trim()
+                    if (field != null && field.unitSuffix.isNotEmpty()) {
+                        val suffix = field.unitSuffix.trim()
+                        if (rawText.endsWith(field.unitSuffix, ignoreCase = true)) {
+                            rawText = rawText.dropLast(field.unitSuffix.length).trim()
+                        } else if (suffix.isNotEmpty() && rawText.endsWith(suffix, ignoreCase = true)) {
+                            rawText = rawText.dropLast(suffix.length).trim()
+                        }
+                    }
+                    val cleaned = rawText
                         .removeSuffix("%")
                         .removeSuffix("ms")
                         .removeSuffix("px")
@@ -2067,10 +2165,11 @@ class ClickGuiController(
                         .removeSuffix("k")
                         .trim()
                     val parsed = cleaned.toDoubleOrNull()
-                    if (parsed != null) {
-                        val field = runtime.getFeatureSchema(edit.moduleId, edit.featureId).field(edit.fieldKey) as? SliderField
-                        if (field != null) {
-                            config.set(edit.fieldKey, field.clamp(parsed))
+                    if (parsed != null && field != null) {
+                        val clamped = field.clamp(parsed)
+                        if (config.getDouble(edit.fieldKey, field.defaultValue) != clamped) {
+                            pushConfigUndoSnapshot(edit.moduleId, edit.featureId, field.label)
+                            config.set(edit.fieldKey, clamped)
                         }
                     }
                 }
@@ -2079,12 +2178,17 @@ class ClickGuiController(
                     if (trimmed.isNotEmpty()) {
                         val schema = runtime.getFeatureSchema(edit.moduleId, edit.featureId)
                         val listField = schema.field(edit.fieldKey) as? StringListField
+                        pushConfigUndoSnapshot(edit.moduleId, edit.featureId, listField?.label ?: edit.fieldKey)
                         val current = config.getStringList(edit.fieldKey, listField?.defaultValue ?: emptyList())
                         config.set(edit.fieldKey, current + trimmed)
                     }
                 }
                 else -> {
-                    config.set(edit.fieldKey, edit.buffer)
+                    if (config.getString(edit.fieldKey, "") != edit.buffer) {
+                        val label = runtime.getFeatureSchema(edit.moduleId, edit.featureId).field(edit.fieldKey)?.label ?: edit.fieldKey
+                        pushConfigUndoSnapshot(edit.moduleId, edit.featureId, label)
+                        config.set(edit.fieldKey, edit.buffer)
+                    }
                 }
             }
         }
@@ -2106,6 +2210,7 @@ class ClickGuiController(
         val trimmed = item.trim()
         if (trimmed.isEmpty()) return
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
+        pushConfigUndoSnapshot(moduleId, featureId, field.label)
         val current = config.getStringList(field.key, field.defaultValue)
         config.set(field.key, current + trimmed)
     }
@@ -2114,6 +2219,7 @@ class ClickGuiController(
         val config = runtime.getFeatureConfig(moduleId, featureId) ?: return
         val current = config.getStringList(field.key, field.defaultValue).toMutableList()
         if (index in current.indices) {
+            pushConfigUndoSnapshot(moduleId, featureId, field.label)
             current.removeAt(index)
             config.set(field.key, current.toList())
         }
@@ -2129,17 +2235,17 @@ class ClickGuiController(
 
     fun handleKeybindCaptureKey(keyCode: Int): Boolean {
         val cap = capturingKeybind ?: return false
-        // Escape cancels capture WITHOUT modifying existing bind!
-        val isEscape = keyCode == 41 || keyCode == 256
-        if (isEscape) {
+        // Canonical SDL3 Escape (41) cancels capture without modifying existing bind
+        if (keyCode == 41) {
             capturingKeybind = null
             return true
         }
         val config = runtime.getFeatureConfig(cap.first, cap.second)
         if (config != null) {
-            // Backspace (42/259) or Delete (76/261) explicitly clears keybind to None (-1)
-            val isClearKey = keyCode == 42 || keyCode == 76 || keyCode == 259 || keyCode == 261
+            // Canonical SDL3 Backspace (42) or Delete (76) clears keybind to None (-1)
+            val isClearKey = keyCode == 42 || keyCode == 76
             val value = if (isClearKey) -1 else keyCode
+            pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
             config.set(cap.third, value)
         }
         capturingKeybind = null
@@ -2155,11 +2261,13 @@ class ClickGuiController(
         }
         if (sdlButton == UiInputMapping.SDL_MOUSE_RIGHT) {
             // Right-click clears the bind cleanly
+            pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
             runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, -1)
             capturingKeybind = null
             return true
         }
         val encoded = -100 - sdlButton
+        pushConfigUndoSnapshot(cap.first, cap.second, "keybind")
         runtime.getFeatureConfig(cap.first, cap.second)?.set(cap.third, encoded)
         capturingKeybind = null
         return true

@@ -250,12 +250,11 @@ class HudEditorRenderer(
     }
 
     private fun drawCornerHandle(canvas: UiCanvas, cx: Int, cy: Int, borderArgb: Int, highlighted: Boolean) {
-        val half = if (highlighted) 3.8f else 3.1f
-        val size = half * 2f
+        val radius = if (highlighted) 4.2f else 3.4f
         val fill = if (highlighted) borderArgb else 0xFFFFFFFF.toInt()
         val stroke = if (highlighted) 0xFFFFFFFF.toInt() else borderArgb
-        UiDrawPrimitives.fillRoundedRect(canvas, cx - half, cy - half, size, size, 1.5f, fill)
-        UiDrawPrimitives.strokeRoundedRect(canvas, cx - half, cy - half, size, size, 1.5f, stroke, 1f)
+        UiDrawPrimitives.fillCircle(canvas, cx.toFloat(), cy.toFloat(), radius, fill)
+        UiDrawPrimitives.strokeCircle(canvas, cx.toFloat(), cy.toFloat(), radius, stroke, 1.2f)
     }
 
     private fun renderContextMenu(

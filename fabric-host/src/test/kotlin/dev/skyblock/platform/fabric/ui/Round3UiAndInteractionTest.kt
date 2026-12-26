@@ -178,11 +178,10 @@ class Round3UiAndInteractionTest {
         val clipped = UiTextUtils.truncate("WS: ws.noamm.org", 66) { it.length * 5 }
         assertFalse(clipped.endsWith("...."), "Truncated text must not end with four dots: '$clipped'")
 
-        // SDL3 mouse & keyboard input evaluator
-        assertTrue(SkyblockPlatformMod.isEncodedInputDown(16, { it == 16 }, { 0 }))
-        assertTrue(SkyblockPlatformMod.isEncodedInputDown(-102, { false }, { 1 shl 1 })) // Middle
-        assertTrue(SkyblockPlatformMod.isEncodedInputDown(-104, { false }, { 1 shl 3 })) // Mouse4
-        assertTrue(SkyblockPlatformMod.isEncodedInputDown(-105, { false }, { 1 shl 4 })) // Mouse5
-        assertFalse(SkyblockPlatformMod.isEncodedInputDown(-104, { false }, { 1 shl 4 }))
+        // Canonical SDL3 keycode formatting for mouse & keyboard bindings
+        assertEquals("M", UiTextUtils.formatKeyCode(16))
+        assertEquals("Middle", UiTextUtils.formatKeyCode(-102))
+        assertEquals("Mouse4", UiTextUtils.formatKeyCode(-104))
+        assertEquals("Mouse5", UiTextUtils.formatKeyCode(-105))
     }
 }

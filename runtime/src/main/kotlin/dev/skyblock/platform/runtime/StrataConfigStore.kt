@@ -186,13 +186,32 @@ object StrataConfigStore {
         }
     }
 
-    fun serializeProfileJson(profile: ConfigProfile): String =
-        gson.toJson(serializeProfile(profile))
+    fun serializeProfileJson(
+        profile: ConfigProfile,
+        hudRelAnchors: Map<String, String> = emptyMap(),
+    ): String {
+        val obj = serializeProfile(profile)
+        if (hudRelAnchors.isNotEmpty()) {
+            obj.add("hudRelAnchors", JsonObject().apply {
+                for ((k, v) in hudRelAnchors) addProperty(k, v)
+            })
+        }
+        return gson.toJson(obj)
+    }
 
-    fun deserializeProfileJson(name: String, json: String): ConfigProfile {
+    fun deserializeProfileJson(name: String, json: String): ConfigProfile =
+        deserializeProfileWithRelAnchors(name, json).first
+
+    fun deserializeProfileWithRelAnchors(name: String, json: String): Pair<ConfigProfile, Map<String, String>> {
         val parsed = JsonParser.parseString(json)
         if (!parsed.isJsonObject) throw JsonParseException("Profile payload must be a JSON object")
-        return deserializeProfile(name, parsed.asJsonObject)
+        val obj = parsed.asJsonObject
+        val profile = deserializeProfile(name, obj)
+        val relAnchors = linkedMapOf<String, String>()
+        obj.getAsJsonObject("hudRelAnchors")?.entrySet()?.forEach { (k, el) ->
+            if (!el.isJsonNull) relAnchors[k] = el.asString
+        }
+        return profile to relAnchors
     }
 
     private fun serializeProfile(profile: ConfigProfile): JsonObject = JsonObject().apply {

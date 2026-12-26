@@ -118,12 +118,17 @@ class HudEditorController(
     val activeSnapLines: MutableList<SnapGuideLine> = mutableListOf()
     val activeDistanceCallouts: MutableList<DistanceCallout> = mutableListOf()
 
-    private val undoStack = ArrayDeque<List<HudAnchor>>()
-    private val redoStack = ArrayDeque<List<HudAnchor>>()
+    private data class HudUndoEntry(
+        val anchor: HudAnchor,
+        val relAnchor: String?,
+    )
+
+    private val undoStack = ArrayDeque<List<HudUndoEntry>>()
+    private val redoStack = ArrayDeque<List<HudUndoEntry>>()
     private var undoProfileName: String = runtime.activeProfileName
-    private var dragSnapshotBefore: HudAnchor? = null
-    private var resizeSnapshotBefore: HudAnchor? = null
-    private var contextScaleSnapshotBefore: HudAnchor? = null
+    private var dragSnapshotBefore: HudUndoEntry? = null
+    private var resizeSnapshotBefore: HudUndoEntry? = null
+    private var contextScaleSnapshotBefore: HudUndoEntry? = null
     private var autoFlippedToTop: Boolean = false
     private var manualBottomOverride: Boolean = false
     private var lastCoalesceKind: String? = null
@@ -204,13 +209,25 @@ class HudEditorController(
 
     fun hiddenCount(): Int = hiddenWidgets().size
 
-    private fun pushUndoSnapshot(before: HudAnchor, coalesceKind: String? = null, nowMs: Long = System.currentTimeMillis()) {
-        val current = runtime.hudAnchor(before.anchorKey)
-        if (current == before) return
+    private fun captureUndoEntry(anchor: HudAnchor): HudUndoEntry =
+        HudUndoEntry(anchor, runtime.getUiPreference(relPrefKey(anchor.anchorKey)))
+
+    private fun restoreRelativeAnchor(anchorKey: String, encoded: String?) {
+        if (encoded == null) {
+            clearRelativeAnchor(anchorKey)
+        } else {
+            runtime.setUiPreference(relPrefKey(anchorKey), encoded)
+        }
+    }
+
+    private fun pushUndoSnapshot(before: HudUndoEntry, coalesceKind: String? = null, nowMs: Long = System.currentTimeMillis()) {
+        val current = runtime.hudAnchor(before.anchor.anchorKey)
+        val currentRel = runtime.getUiPreference(relPrefKey(before.anchor.anchorKey))
+        if (current == before.anchor && currentRel == before.relAnchor) return
         ensureUndoProfileMatches()
         if (coalesceKind != null &&
             lastCoalesceKind == coalesceKind &&
-            lastCoalesceKey == before.anchorKey &&
+            lastCoalesceKey == before.anchor.anchorKey &&
             (nowMs - lastCoalesceTimeMs) <= 600L &&
             undoStack.isNotEmpty()
         ) {
@@ -221,14 +238,14 @@ class HudEditorController(
         pushUndoBatch(listOf(before))
         if (coalesceKind != null) {
             lastCoalesceKind = coalesceKind
-            lastCoalesceKey = before.anchorKey
+            lastCoalesceKey = before.anchor.anchorKey
             lastCoalesceTimeMs = nowMs
         } else {
             clearCoalesce()
         }
     }
 
-    private fun pushUndoBatch(beforeBatch: List<HudAnchor>) {
+    private fun pushUndoBatch(beforeBatch: List<HudUndoEntry>) {
         ensureUndoProfileMatches()
         if (beforeBatch.isEmpty()) return
         undoStack.addLast(beforeBatch)
@@ -240,13 +257,15 @@ class HudEditorController(
         ensureUndoProfileMatches()
         clearCoalesce()
         val batch = undoStack.removeLastOrNull() ?: return false
-        val redoBatch = batch.mapNotNull { prev -> runtime.hudAnchor(prev.anchorKey) }
+        val redoBatch = batch.mapNotNull { prev ->
+            runtime.hudAnchor(prev.anchor.anchorKey)?.let { captureUndoEntry(it) }
+        }
         if (redoBatch.isNotEmpty()) redoStack.addLast(redoBatch)
         for (prev in batch) {
-            runtime.updateHudAnchor(prev)
-            clearRelativeAnchor(prev.anchorKey)
+            runtime.updateHudAnchor(prev.anchor)
+            restoreRelativeAnchor(prev.anchor.anchorKey, prev.relAnchor)
         }
-        selectedAnchorKey = batch.firstOrNull { it.visible }?.anchorKey
+        selectedAnchorKey = batch.firstOrNull { it.anchor.visible }?.anchor?.anchorKey
         return true
     }
 
@@ -254,13 +273,15 @@ class HudEditorController(
         ensureUndoProfileMatches()
         clearCoalesce()
         val batch = redoStack.removeLastOrNull() ?: return false
-        val undoBatch = batch.mapNotNull { next -> runtime.hudAnchor(next.anchorKey) }
+        val undoBatch = batch.mapNotNull { next ->
+            runtime.hudAnchor(next.anchor.anchorKey)?.let { captureUndoEntry(it) }
+        }
         if (undoBatch.isNotEmpty()) undoStack.addLast(undoBatch)
         for (next in batch) {
-            runtime.updateHudAnchor(next)
-            clearRelativeAnchor(next.anchorKey)
+            runtime.updateHudAnchor(next.anchor)
+            restoreRelativeAnchor(next.anchor.anchorKey, next.relAnchor)
         }
-        selectedAnchorKey = batch.firstOrNull { it.visible }?.anchorKey
+        selectedAnchorKey = batch.firstOrNull { it.anchor.visible }?.anchor?.anchorKey
         return true
     }
 
@@ -573,12 +594,13 @@ class HudEditorController(
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return false
         val cur = anchorFor(reg, viewportWidth, viewportHeight)
         if (!cur.visible) return false
+        val beforeEntry = captureUndoEntry(cur)
         val w = reg.widget.baseWidth * cur.scale
         val updated = cur.copy(x = (viewportWidth - w) / 2.0)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
         saveRelativeAnchor(reg, updated, viewportWidth, viewportHeight)
-        pushUndoSnapshot(cur)
+        pushUndoSnapshot(beforeEntry)
         return true
     }
 
@@ -587,12 +609,13 @@ class HudEditorController(
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return false
         val cur = anchorFor(reg, viewportWidth, viewportHeight)
         if (!cur.visible) return false
+        val beforeEntry = captureUndoEntry(cur)
         val h = reg.widget.baseHeight * cur.scale
         val updated = cur.copy(y = (viewportHeight - h) / 2.0)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
         saveRelativeAnchor(reg, updated, viewportWidth, viewportHeight)
-        pushUndoSnapshot(cur)
+        pushUndoSnapshot(beforeEntry)
         return true
     }
 
@@ -741,7 +764,7 @@ class HudEditorController(
         shortcutsHelpOpen = false
         clearCoalesce()
         val a = anchorFor(reg, viewportWidth, viewportHeight)
-        resizeSnapshotBefore = a
+        resizeSnapshotBefore = captureUndoEntry(a)
         val w = reg.widget.baseWidth * a.scale
         val h = reg.widget.baseHeight * a.scale
         resizingAnchorKey = a.anchorKey
@@ -817,7 +840,7 @@ class HudEditorController(
             return false
         }
         val anchor = anchorFor(hit, viewportWidth, viewportHeight)
-        dragSnapshotBefore = anchor
+        dragSnapshotBefore = captureUndoEntry(anchor)
         selectedAnchorKey = anchor.anchorKey
         draggingAnchorKey = anchor.anchorKey
         dragOffsetX = mouseX - anchor.x
@@ -830,11 +853,13 @@ class HudEditorController(
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return
         val current = anchorFor(reg, viewportWidth, viewportHeight)
         if (!current.visible) return
-        manualBottomOverride = false
         var targetX = mouseX - dragOffsetX
         var targetY = mouseY - dragOffsetY
         val w = reg.widget.baseWidth * current.scale
         val h = reg.widget.baseHeight * current.scale
+        if (targetY + h > viewportHeight - 60) {
+            manualBottomOverride = false
+        }
 
         activeSnapLines.clear()
         activeDistanceCallouts.clear()
@@ -1009,7 +1034,7 @@ class HudEditorController(
     fun beginContextScaleDrag(anchorKey: String) {
         clearCoalesce()
         val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
-        contextScaleSnapshotBefore = anchorFor(reg)
+        contextScaleSnapshotBefore = captureUndoEntry(anchorFor(reg))
     }
 
     fun endContextScaleDrag() {
@@ -1019,9 +1044,9 @@ class HudEditorController(
 
     fun resetAllPositions() {
         clearCoalesce()
-        val beforeBatch = mutableListOf<HudAnchor>()
+        val beforeBatch = mutableListOf<HudUndoEntry>()
         for (reg in widgets()) {
-            beforeBatch.add(anchorFor(reg))
+            beforeBatch.add(captureUndoEntry(anchorFor(reg)))
             runtime.resetHudAnchor(reg.widget.anchorKey)
             clearRelativeAnchor(reg.widget.anchorKey)
         }
@@ -1048,6 +1073,7 @@ class HudEditorController(
             ?: return false
         val cur = anchorFor(target, viewportWidth, viewportHeight)
         if (!cur.visible) return false
+        val beforeEntry = captureUndoEntry(cur)
         val step = if (deltaY > 0.0) 0.05 else -0.05
         val nextScale = (Math.round((cur.scale + step) * 20.0) / 20.0).coerceIn(0.5, 3.0)
         if (abs(nextScale - cur.scale) < 0.001) return false
@@ -1056,7 +1082,7 @@ class HudEditorController(
             .clamped(viewportWidth, viewportHeight, target.widget.baseWidth.toDouble(), target.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
         saveRelativeAnchor(target, updated, viewportWidth, viewportHeight)
-        pushUndoSnapshot(cur, coalesceKind = "scroll_scale", nowMs = nowMs)
+        pushUndoSnapshot(beforeEntry, coalesceKind = "scroll_scale", nowMs = nowMs)
         return true
     }
 
@@ -1071,11 +1097,12 @@ class HudEditorController(
         val reg = widgets().firstOrNull { it.widget.anchorKey == key } ?: return false
         val cur = anchorFor(reg, viewportWidth, viewportHeight)
         if (!cur.visible) return false
+        val beforeEntry = captureUndoEntry(cur)
         val updated = cur.copy(x = cur.x + dx, y = cur.y + dy)
             .clamped(viewportWidth, viewportHeight, reg.widget.baseWidth.toDouble(), reg.widget.baseHeight.toDouble())
         runtime.updateHudAnchor(updated)
         saveRelativeAnchor(reg, updated, viewportWidth, viewportHeight)
-        pushUndoSnapshot(cur, coalesceKind = "nudge", nowMs = nowMs)
+        pushUndoSnapshot(beforeEntry, coalesceKind = "nudge", nowMs = nowMs)
         return true
     }
 
@@ -1124,8 +1151,9 @@ class HudEditorController(
         clearCoalesce()
         val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
         val cur = anchorFor(reg)
+        val beforeEntry = captureUndoEntry(cur)
         runtime.updateHudAnchor(cur.copy(visible = false))
-        pushUndoSnapshot(cur)
+        pushUndoSnapshot(beforeEntry)
         if (selectedAnchorKey == anchorKey) {
             selectedAnchorKey = null
         }
@@ -1136,19 +1164,20 @@ class HudEditorController(
         clearCoalesce()
         val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey } ?: return
         val cur = anchorFor(reg)
+        val beforeEntry = captureUndoEntry(cur)
         runtime.updateHudAnchor(cur.copy(visible = true))
-        pushUndoSnapshot(cur)
+        pushUndoSnapshot(beforeEntry)
         selectedAnchorKey = anchorKey
         if (hiddenCount() == 0) hiddenDrawerOpen = false
     }
 
     fun showAllHidden() {
         clearCoalesce()
-        val beforeBatch = mutableListOf<HudAnchor>()
+        val beforeBatch = mutableListOf<HudUndoEntry>()
         for (reg in widgets()) {
             val cur = anchorFor(reg)
             if (!cur.visible) {
-                beforeBatch.add(cur)
+                beforeBatch.add(captureUndoEntry(cur))
                 runtime.updateHudAnchor(cur.copy(visible = true))
             }
         }
@@ -1160,7 +1189,7 @@ class HudEditorController(
     fun resetPosition(anchorKey: String) {
         clearCoalesce()
         val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey }
-        val before = reg?.let { anchorFor(it) }
+        val before = reg?.let { captureUndoEntry(anchorFor(it)) }
         runtime.resetHudAnchor(anchorKey)
         clearRelativeAnchor(anchorKey)
         before?.let { pushUndoSnapshot(it) }

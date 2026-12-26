@@ -77,6 +77,7 @@ class BuiltinCoreModule : SkyblockModule {
 
                     val midVal: String
                     val midFrac: Float
+                    var midColor = 0xFF4ADE80.toInt()
                     if (!previewMode && bar.isNotBlank()) {
                         val def = DEF_REGEX.find(bar)?.groupValues?.getOrNull(1)
                         if (def != null) {
@@ -85,12 +86,22 @@ class BuiltinCoreModule : SkyblockModule {
                         } else {
                             val fps = snap.player.fps.coerceAtLeast(0)
                             midVal = "$fps FPS"
-                            midFrac = (fps / 240f).coerceIn(0.12f, 1f)
+                            midFrac = (fps / 60f).coerceIn(0.12f, 1f)
+                            midColor = when {
+                                fps >= 50 -> 0xFF4ADE80.toInt()
+                                fps >= 30 -> 0xFFFACC15.toInt()
+                                else -> 0xFFF87171.toInt()
+                            }
                         }
                     } else if (!previewMode && !snap.location.inSkyBlock) {
                         val fps = snap.player.fps.coerceAtLeast(0)
                         midVal = "$fps FPS"
-                        midFrac = (fps / 240f).coerceIn(0.12f, 1f)
+                        midFrac = (fps / 60f).coerceIn(0.12f, 1f)
+                        midColor = when {
+                            fps >= 50 -> 0xFF4ADE80.toInt()
+                            fps >= 30 -> 0xFFFACC15.toInt()
+                            else -> 0xFFF87171.toInt()
+                        }
                     } else {
                         midVal = "2,410 DEF"
                         midFrac = 0.74f
@@ -127,7 +138,7 @@ class BuiltinCoreModule : SkyblockModule {
                     }
 
                     val hpColor = 0xFFFF6B6B.toInt()
-                    val defColor = 0xFF4ADE80.toInt()
+                    val defColor = midColor
                     val manaColor = ctx.theme.hudAccentOrNeutral
 
                     val segW = 72

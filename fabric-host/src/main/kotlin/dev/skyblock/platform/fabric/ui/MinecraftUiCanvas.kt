@@ -101,6 +101,29 @@ class GuiGraphicsUiCanvas(
         roundRight = roundRight,
     )
 
+    override fun fillRoundedTopSheen(
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        argb: Int,
+        roundTop: Boolean,
+        roundLeft: Boolean,
+        roundRight: Boolean,
+    ): Boolean = UiSurfaceTextureAtlas.drawRoundedTopSheen(
+        graphics = graphics,
+        x = x.roundToInt(),
+        y = y.roundToInt(),
+        w = w.roundToInt(),
+        h = h.roundToInt(),
+        radius = radius,
+        argb = argb,
+        roundTop = roundTop,
+        roundLeft = roundLeft,
+        roundRight = roundRight,
+    )
+
     override fun strokeRoundedSurface(
         x: Float,
         y: Float,

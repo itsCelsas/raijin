@@ -57,6 +57,12 @@ data class ColorField(
     override val description: String = "",
 ) : ConfigField<Int>
 
+/**
+ * Keybind configuration field using canonical SDL3 USB HID scancodes on Minecraft 26.3:
+ * `A..Z = 4..29` (for example `L = 15`, `M = 16`, `R = 21`), `1..9 = 30..38`, `0 = 39`,
+ * `Enter = 40`, `Esc = 41`, `Backspace = 42`, `Tab = 43`, `Space = 44`, `Delete = 76`,
+ * `Right..Up = 79..82`, mouse buttons `-101..-108` (`-100 - sdlButton`), and `-1` for unbound.
+ */
 data class KeybindField(
     override val key: String,
     override val label: String,

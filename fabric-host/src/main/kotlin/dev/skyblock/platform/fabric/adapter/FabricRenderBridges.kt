@@ -96,6 +96,11 @@ class FabricHudRenderContext2D(
             graphics.fill(x, y, x + width, y + height, argb)
             return
         }
+        // Automatically elevate standard module HUD cards using theme.hudSurfaceTint into 2040 frosted glass
+        if (argb == theme.hudSurfaceTint && radius >= 4 && width >= 32 && height >= 16) {
+            drawGlassHudCard(x, y, width, height, radius.coerceAtLeast(6), argb, 0x55475569)
+            return
+        }
         UiDrawPrimitives.fillRoundedRect(
             canvas = uiCanvas,
             x = x.toFloat(),
@@ -179,19 +184,106 @@ class FabricHudRenderContext2D(
     }
 
     override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
-        if (useStrataHudFont && !text.contains('§')) {
-            uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow, family = UiFontFamily.MEDIUM)
+        if (useStrataHudFont) {
+            if (!text.contains('§')) {
+                uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow, family = UiFontFamily.MEDIUM)
+            } else {
+                drawFormattedStrataText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow)
+            }
         } else {
             graphics.text(font, text, x, y, argb, shadow)
         }
     }
 
     override fun textWidth(text: String): Int =
-        if (useStrataHudFont && !text.contains('§')) {
-            uiCanvas.measureFontText(text, scale = 0.88f, family = UiFontFamily.MEDIUM)
+        if (useStrataHudFont) {
+            if (!text.contains('§')) {
+                uiCanvas.measureFontText(text, scale = 0.88f, family = UiFontFamily.MEDIUM)
+            } else {
+                measureFormattedStrataText(text, scale = 0.88f)
+            }
         } else {
             font.width(text)
         }
+
+    private fun drawFormattedStrataText(text: String, startX: Float, y: Float, defaultArgb: Int, scale: Float, shadow: Boolean) {
+        val alphaMask = defaultArgb and 0xFF000000.toInt()
+        var currentColor = defaultArgb
+        var bold = false
+        var cursorX = startX
+        val seg = StringBuilder()
+        val canvas = uiCanvas
+
+        fun flush() {
+            if (seg.isEmpty()) return
+            val part = seg.toString()
+            seg.setLength(0)
+            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+            canvas.drawFontText(part, cursorX, y, currentColor, scale = scale, shadow = shadow, family = fam)
+            cursorX += canvas.measureFontText(part, scale = scale, family = fam)
+        }
+
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '§' && i + 1 < text.length) {
+                val code = text[i + 1].lowercaseChar()
+                flush()
+                when (code) {
+                    'l' -> bold = true
+                    'r' -> {
+                        bold = false
+                        currentColor = defaultArgb
+                    }
+                    in MC_FORMAT_COLORS -> {
+                        bold = false
+                        currentColor = alphaMask or (MC_FORMAT_COLORS[code] ?: (defaultArgb and 0x00FFFFFF))
+                    }
+                    else -> Unit // ignore italic/underline/obfuscated codes gracefully
+                }
+                i += 2
+            } else {
+                seg.append(ch)
+                i++
+            }
+        }
+        flush()
+    }
+
+    private fun measureFormattedStrataText(text: String, scale: Float): Int {
+        var bold = false
+        var total = 0
+        val seg = StringBuilder()
+        val canvas = uiCanvas
+
+        fun flush() {
+            if (seg.isEmpty()) return
+            val fam = if (bold) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM
+            total += canvas.measureFontText(seg.toString(), scale = scale, family = fam)
+            seg.setLength(0)
+        }
+
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '§' && i + 1 < text.length) {
+                val code = text[i + 1].lowercaseChar()
+                flush()
+                when (code) {
+                    'l' -> bold = true
+                    'r' -> bold = false
+                    in MC_FORMAT_COLORS -> bold = false
+                    else -> Unit
+                }
+                i += 2
+            } else {
+                seg.append(ch)
+                i++
+            }
+        }
+        flush()
+        return total
+    }
 
     override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
         val stack = resolveCachedItemStack(item.minecraftId, item.count)
@@ -203,6 +295,25 @@ class FabricHudRenderContext2D(
     companion object {
         @Volatile
         var useStrataHudFont: Boolean = true
+
+        private val MC_FORMAT_COLORS = mapOf(
+            '0' to 0x1E293B,
+            '1' to 0x3B82F6,
+            '2' to 0x22C55E,
+            '3' to 0x06B6D4,
+            '4' to 0xEF4444,
+            '5' to 0xA855F7,
+            '6' to 0xF59E0B,
+            '7' to 0xCBD5E1,
+            '8' to 0x94A3B8,
+            '9' to 0x60A5FA,
+            'a' to 0x4ADE80,
+            'b' to 0x38BDF8,
+            'c' to 0xF87171,
+            'd' to 0xF472B6,
+            'e' to 0xFACC15,
+            'f' to 0xF8FAFC,
+        )
 
         private const val MAX_ITEM_CACHE = 512
         private val itemCacheLock = Any()

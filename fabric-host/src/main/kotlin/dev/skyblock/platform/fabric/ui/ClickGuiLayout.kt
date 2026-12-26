@@ -41,10 +41,27 @@ data class StrataPalette(
             val (accentFill, accentInk) = ColorMath.accessibleAccentButton(accent)
 
             // Scale surface alpha aggressively enough below 0.85 so frosted glass visibly shows the blurred world!
-            val shellAlpha = (opacity * 255.0).roundToInt().coerceIn(115, 252)
-            val railAlpha = ((opacity + 0.04).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(128, 255)
-            val cardAlpha = ((opacity - 0.04).coerceAtLeast(0.42) * 255.0).roundToInt().coerceIn(108, 248)
-            val enabledAlpha = ((opacity + 0.02).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(124, 252)
+            val isFrost = opacity < 0.80
+            val shellAlpha = if (isFrost) {
+                (opacity * 224.0).roundToInt().coerceIn(96, 210)
+            } else {
+                (opacity * 255.0).roundToInt().coerceIn(115, 252)
+            }
+            val railAlpha = if (isFrost) {
+                ((opacity + 0.04) * 228.0).roundToInt().coerceIn(108, 224)
+            } else {
+                ((opacity + 0.04).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(128, 255)
+            }
+            val cardAlpha = if (isFrost) {
+                ((opacity - 0.16).coerceAtLeast(0.36) * 220.0).roundToInt().coerceIn(74, 175)
+            } else {
+                ((opacity - 0.04).coerceAtLeast(0.42) * 255.0).roundToInt().coerceIn(108, 248)
+            }
+            val enabledAlpha = if (isFrost) {
+                ((opacity - 0.06).coerceAtLeast(0.46) * 226.0).roundToInt().coerceIn(96, 198)
+            } else {
+                ((opacity + 0.02).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(124, 252)
+            }
 
             val tintMix = tint * 0.24
             val shellRgb = UiDrawPrimitives.blendOver(0xFF0E1320.toInt(), accent, tintMix * 0.65) and 0x00FFFFFF
@@ -56,9 +73,11 @@ data class StrataPalette(
             val popoverRgb = UiDrawPrimitives.blendOver(0xFF141B2B.toInt(), accent, tintMix * 0.60) and 0x00FFFFFF
 
             // Lighter backdrop scrim when panelOpacity is translucent so blurred world sky & geometry shine through!
-            val scrimScale = ((opacity - 0.40) / 0.60).coerceIn(0.20, 1.0)
-            val scrimTopA = (0x18 + (0x2A * scrimScale).roundToInt()).coerceIn(0x16, 0x48)
-            val scrimBotA = (0x24 + (0x38 * scrimScale).roundToInt()).coerceIn(0x22, 0x60)
+            val scrimScale = ((opacity - 0.40) / 0.60).coerceIn(0.15, 1.0)
+            val scrimTopA = if (isFrost) (0x0A + (0x14 * scrimScale).roundToInt()).coerceIn(0x0A, 0x22)
+            else (0x18 + (0x2A * scrimScale).roundToInt()).coerceIn(0x16, 0x48)
+            val scrimBotA = if (isFrost) (0x10 + (0x1C * scrimScale).roundToInt()).coerceIn(0x10, 0x2E)
+            else (0x24 + (0x38 * scrimScale).roundToInt()).coerceIn(0x22, 0x60)
 
             return StrataPalette(
                 accent = accent,
@@ -85,6 +104,83 @@ data class StrataPalette(
                 tintIntensity = tint,
             )
         }
+    }
+}
+
+/**
+ * Shared caret & select-all state for all editable single-line inputs (main search, inspector search,
+ * keybinds search, modules search, Command Palette, and Color Picker hex input).
+ */
+class UiCaretState(
+    var caretIndex: Int = 0,
+    var selectAll: Boolean = false,
+) {
+    fun clamp(text: String): Int {
+        caretIndex = caretIndex.coerceIn(0, text.length)
+        return caretIndex
+    }
+
+    fun syncToEnd(text: String) {
+        caretIndex = text.length
+        selectAll = false
+    }
+
+    fun insert(text: String, chunk: String, maxLength: Int = 256): String {
+        val clean = chunk.filter { !it.isISOControl() }
+        if (clean.isEmpty()) return text
+        val base = if (selectAll) {
+            caretIndex = 0
+            selectAll = false
+            ""
+        } else {
+            text
+        }
+        val rem = (maxLength - base.length).coerceAtLeast(0)
+        if (rem <= 0) return base
+        val ins = clean.take(rem)
+        val pos = caretIndex.coerceIn(0, base.length)
+        val updated = base.substring(0, pos) + ins + base.substring(pos)
+        caretIndex = pos + ins.length
+        return updated
+    }
+
+    fun backspace(text: String, deleteAll: Boolean = false): String {
+        if (deleteAll || selectAll) {
+            caretIndex = 0
+            selectAll = false
+            return ""
+        }
+        val pos = caretIndex.coerceIn(0, text.length)
+        if (pos <= 0) return text
+        val updated = text.substring(0, pos - 1) + text.substring(pos)
+        caretIndex = pos - 1
+        return updated
+    }
+
+    fun deleteForward(text: String): String {
+        if (selectAll) {
+            caretIndex = 0
+            selectAll = false
+            return ""
+        }
+        val pos = caretIndex.coerceIn(0, text.length)
+        if (pos >= text.length) return text
+        return text.substring(0, pos) + text.substring(pos + 1)
+    }
+
+    fun move(text: String, delta: Int) {
+        selectAll = false
+        caretIndex = (caretIndex.coerceIn(0, text.length) + delta).coerceIn(0, text.length)
+    }
+
+    fun moveToEdge(text: String, end: Boolean) {
+        selectAll = false
+        caretIndex = if (end) text.length else 0
+    }
+
+    fun armSelectAll(text: String) {
+        selectAll = text.isNotEmpty()
+        caretIndex = text.length
     }
 }
 

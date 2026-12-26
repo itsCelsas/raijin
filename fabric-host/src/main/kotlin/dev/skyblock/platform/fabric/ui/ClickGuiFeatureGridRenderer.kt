@@ -125,8 +125,8 @@ internal object ClickGuiFeatureGridRenderer {
             canvas = canvas,
             rect = textBox,
             text = controller.searchQuery,
-            caretIndex = controller.searchQuery.length,
-            selectAll = false,
+            caretIndex = controller.searchCaret.clamp(controller.searchQuery),
+            selectAll = controller.searchCaret.selectAll,
             focused = searchFocused,
             placeholder = if (searchRect.w >= 210) "Search Strata features, settings, keybinds..." else "Search Strata...",
             palette = pal,
@@ -137,6 +137,7 @@ internal object ClickGuiFeatureGridRenderer {
         )
         ctx.addClick(searchRect, UiClickLayer.COLUMNS, onLeft = {
             ctx.setSearchFocused(true)
+            controller.searchCaret.syncToEnd(controller.searchQuery)
             controller.focusedCardIndex = -1
         })
         if (controller.searchQuery.isNotEmpty()) {
@@ -145,6 +146,7 @@ internal object ClickGuiFeatureGridRenderer {
             UiDrawPrimitives.drawIcon(canvas, UiIcon.CLOSE, clearBtn.x + 3f, clearBtn.y + 3f, 10f, if (chov) pal.textPrimary else pal.textMuted)
             ctx.addClick(clearBtn, UiClickLayer.COLUMNS, onLeft = {
                 controller.searchQuery = ""
+                controller.searchCaret.syncToEnd("")
                 controller.mainScrollOffset = 0
                 ctx.setSearchFocused(false)
             })
@@ -431,14 +433,10 @@ internal object ClickGuiFeatureGridRenderer {
                     UiDrawPrimitives.drawAccessibleAccentButton(canvas, toggleRect, "Get", pal.accent, hovered, radius = 4f, scale = 0.72f)
                 }
 
-                // Description (clean 2-line wrap with whole-word breaks — ZERO mid-word truncation!)
+                // Description (ALWAYS preserve human description — never replace body with raw `ID: dungeon.*`!)
                 val descY = topY + 17
                 val descMaxW = (cardRect.w - 22).coerceAtLeast(48)
-                val descSource = when {
-                    row.searchMatchSnippet != null -> row.searchMatchSnippet
-                    row.description.isNotBlank() -> row.description
-                    else -> "${row.providerLabel} feature"
-                }
+                val descSource = if (row.description.isNotBlank()) row.description else "${row.providerLabel} feature"
                 val maxDescLines = if (compact) 1 else 2
                 val descLines = UiTextUtils.wrapLines(
                     descSource,
@@ -456,7 +454,7 @@ internal object ClickGuiFeatureGridRenderer {
                     }
                 }
 
-                // Compact Bottom Metadata Strip (only meaningful badges: Keybind chip, HUD chip, Key/Setting search match)
+                // Compact Bottom Metadata Strip (Keybind chip, centered HUD chip, and compact search match badge)
                 if (!compact) {
                     val metaY = cardRect.bottom - 16
                     var mx = cardRect.x + 11
@@ -477,17 +475,24 @@ internal object ClickGuiFeatureGridRenderer {
                         mx += kw + 5
                     }
                     if (row.hasHudAnchor) {
-                        val hw = 28
+                        val hudTxtW = canvas.measureFontText("HUD", 0.70f, UiFontFamily.MONO)
+                        val hw = (hudTxtW + 10).coerceAtLeast(26)
                         UiDrawPrimitives.fillRoundedRect(canvas, mx.toFloat(), metaY.toFloat(), hw.toFloat(), 12f, 3.5f, UiDrawPrimitives.multiplyAlpha(pal.accent, 0.16))
-                        UiDrawPrimitives.drawMonoText(canvas, "HUD", mx + 5f, metaY + 2f, pal.accent, 0.70f)
+                        UiDrawPrimitives.drawMonoText(canvas, "HUD", mx + (hw - hudTxtW) / 2f, metaY + 2f, pal.accent, 0.70f)
                         mx += hw + 5
                     }
-                    if (row.matchedFieldLabels.isNotEmpty() && query.isNotEmpty()) {
-                        val matchTag = "Setting: ${row.matchedFieldLabels.first()}"
+                    val matchChipLabel = when {
+                        row.matchedFieldLabels.isNotEmpty() && query.isNotEmpty() -> "Setting: ${row.matchedFieldLabels.first()}"
+                        row.searchMatchSnippet != null && query.isNotEmpty() -> row.searchMatchSnippet.removePrefix("ID: ")
+                        else -> null
+                    }
+                    if (matchChipLabel != null) {
                         val avail = (cardRect.right - 10 - mx).coerceAtLeast(0)
-                        if (avail >= 48) {
-                            val clippedMatch = UiTextUtils.truncate(matchTag, avail) { canvas.measureFontText(it, 0.72f, UiFontFamily.MEDIUM) }
-                            canvas.drawFontText(clippedMatch, mx.toFloat(), metaY + 2f, pal.accent, 0.72f, shadow = false, family = UiFontFamily.MEDIUM)
+                        if (avail >= 42) {
+                            val clippedMatch = UiTextUtils.truncate(matchChipLabel, avail - 8) { canvas.measureFontText(it, 0.68f, UiFontFamily.MONO) }
+                            val cw = (canvas.measureFontText(clippedMatch, 0.68f, UiFontFamily.MONO) + 8).coerceAtMost(avail)
+                            UiDrawPrimitives.fillRoundedRect(canvas, mx.toFloat(), metaY.toFloat(), cw.toFloat(), 12f, 3.5f, 0x18FFFFFF)
+                            UiDrawPrimitives.drawMonoText(canvas, clippedMatch, mx + 4f, metaY + 2f, pal.accent, 0.68f)
                         }
                     }
                 }

@@ -43,8 +43,10 @@ internal object ClickGuiSidebarRenderer {
         val brandY = headerY + (logoSize - canvas.lineHeight(brandScale)) / 2f - 0.5f
         canvas.drawFontText("Strata", brandX, brandY, pal.textPrimary, brandScale, shadow = false, family = UiFontFamily.SEMIBOLD)
 
-        // Compact Ctrl+K command palette button right-aligned in brand header
-        val cmdW = if (rail.w >= 148) 30 else 20
+        // Compact OS-aware Command Palette button right-aligned in brand header (Ctrl+K on Linux/Win, ⌘K on macOS)
+        val isMacOs = System.getProperty("os.name", "").lowercase().contains("mac")
+        val cmdLabel = if (isMacOs) "K" else "^K"
+        val cmdW = if (rail.w >= 148) (if (isMacOs) 30 else 28) else 20
         val cmdH = 18
         val cmdRect = UiRect(rail.right - pad - cmdW, headerY + (logoSize - cmdH) / 2, cmdW, cmdH)
         val cmdHover = ctx.hoveredInLayer(cmdRect, navLayer)
@@ -66,15 +68,20 @@ internal object ClickGuiSidebarRenderer {
             5f,
             if (cmdHover) pal.accentBorder else pal.borderSubtle,
         )
-        if (cmdW >= 28) {
-            UiDrawPrimitives.drawIcon(canvas, UiIcon.COMMAND, cmdRect.x + 4f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
-            UiDrawPrimitives.drawMonoText(canvas, "K", cmdRect.x + 16f, cmdRect.y + 5f, if (cmdHover) pal.textPrimary else pal.textSecondary, 0.76f)
+        if (cmdW >= 26) {
+            if (isMacOs) {
+                UiDrawPrimitives.drawIcon(canvas, UiIcon.COMMAND, cmdRect.x + 4f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
+                UiDrawPrimitives.drawMonoText(canvas, "K", cmdRect.x + 16f, cmdRect.y + 5f, if (cmdHover) pal.textPrimary else pal.textSecondary, 0.76f)
+            } else {
+                val cw = canvas.measureFontText(cmdLabel, 0.74f, UiFontFamily.MONO)
+                UiDrawPrimitives.drawMonoText(canvas, cmdLabel, cmdRect.x + (cmdRect.w - cw) / 2f, cmdRect.y + 5f, if (cmdHover) pal.textPrimary else pal.textSecondary, 0.74f)
+            }
         } else {
-            UiDrawPrimitives.drawIcon(canvas, UiIcon.COMMAND, cmdRect.x + 5.5f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
+            UiDrawPrimitives.drawIcon(canvas, UiIcon.SEARCH, cmdRect.x + 5.5f, cmdRect.y + 4.5f, 9f, if (cmdHover) pal.textPrimary else pal.textMuted)
         }
         ctx.addClick(cmdRect, navLayer, onLeft = { controller.openCommandPalette() })
         if (cmdHover) {
-            ctx.requestTooltip("Command Palette", "Ctrl+K", listOf("Jump to any feature, setting, profile, or workspace action."), null, cmdRect)
+            ctx.requestTooltip("Command Palette", if (isMacOs) "⌘K" else "Ctrl+K", listOf("Jump to any feature, setting, profile, or workspace action."), null, cmdRect)
         }
 
         // 2. Profile Selector Pill

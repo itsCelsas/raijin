@@ -86,7 +86,10 @@ class ScopedStorageImpl(
         return resolved
     }
 
+    private var cachedDiskUsageBytes: Long = -1L
+
     private fun currentDiskUsageBytes(): Long {
+        if (cachedDiskUsageBytes >= 0L) return cachedDiskUsageBytes
         var total = 0L
         Files.walk(canonicalRoot).use { stream ->
             val it = stream.iterator()
@@ -97,6 +100,7 @@ class ScopedStorageImpl(
                 }
             }
         }
+        cachedDiskUsageBytes = total
         return total
     }
 
@@ -119,6 +123,7 @@ class ScopedStorageImpl(
                 } catch (_: AtomicMoveNotSupportedException) {
                     Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING)
                 }
+                cachedDiskUsageBytes = projected
             } finally {
                 runCatching { Files.deleteIfExists(tmp) }
             }
@@ -147,7 +152,17 @@ class ScopedStorageImpl(
 
     override fun exists(relativePath: String): Boolean = Files.exists(resolveContained(relativePath))
 
-    override fun delete(relativePath: String): Boolean = Files.deleteIfExists(resolveContained(relativePath))
+    override fun delete(relativePath: String): Boolean {
+        synchronized(writeLock) {
+            val path = resolveContained(relativePath)
+            val existingSize = if (Files.isRegularFile(path)) runCatching { Files.size(path) }.getOrDefault(0L) else 0L
+            val deleted = Files.deleteIfExists(path)
+            if (deleted && cachedDiskUsageBytes >= 0L) {
+                cachedDiskUsageBytes = (cachedDiskUsageBytes - existingSize).coerceAtLeast(0L)
+            }
+            return deleted
+        }
+    }
 
     override fun listFiles(relativeDir: String): List<String> {
         val dir = if (relativeDir.isBlank()) canonicalRoot else resolveContained(relativeDir)
@@ -249,6 +264,11 @@ class JdkWebSocketTransport(
         val textBuffer = StringBuilder()
         val wsListener = object : WebSocket.Listener {
             override fun onOpen(webSocket: WebSocket) {
+                if (disposed.get()) {
+                    open.set(false)
+                    runCatching { webSocket.abort() }
+                    return
+                }
                 open.set(true)
                 listener.onOpen()
                 webSocket.request(1)
@@ -763,6 +783,8 @@ class HostScheduler(
     private val tracker: FeatureResourceTracker,
     private val sharedAsyncPool: ExecutorService,
     private val moduleAsyncPermits: Semaphore = Semaphore(MAX_CONCURRENT_ASYNC_PER_MODULE),
+    private val modulePendingAsyncCount: AtomicInteger = AtomicInteger(0),
+    private val onAsyncRejected: (String) -> Unit = {},
 ) : SchedulerApi {
 
     internal data class TickTask(
@@ -805,22 +827,42 @@ class HostScheduler(
     }
 
     override fun runAsync(action: () -> Unit): TaskHandle {
+        val currentPending = modulePendingAsyncCount.incrementAndGet()
+        if (currentPending > MAX_PENDING_ASYNC_PER_MODULE) {
+            modulePendingAsyncCount.decrementAndGet()
+            onAsyncRejected("Async task queue limit ($MAX_PENDING_ASYNC_PER_MODULE) exceeded for ${featureKey.moduleId}")
+            return NO_OP_TASK_HANDLE
+        }
         val handleRef = AtomicReference<TaskHandle?>(null)
-        val future = sharedAsyncPool.submit {
-            var acquired = false
-            try {
-                moduleAsyncPermits.acquire()
-                acquired = true
-                boundary.execute(featureKey, "async-task") { action() }
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } finally {
-                if (acquired) moduleAsyncPermits.release()
-                handleRef.get()?.dispose()
+        val releasedPending = AtomicBoolean(false)
+        fun releasePendingOnce() {
+            if (releasedPending.compareAndSet(false, true)) {
+                modulePendingAsyncCount.decrementAndGet()
             }
         }
+        val future = try {
+            sharedAsyncPool.submit {
+                var acquired = false
+                try {
+                    moduleAsyncPermits.acquire()
+                    acquired = true
+                    boundary.execute(featureKey, "async-task") { action() }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } finally {
+                    if (acquired) moduleAsyncPermits.release()
+                    releasePendingOnce()
+                    handleRef.get()?.dispose()
+                }
+            }
+        } catch (t: Throwable) {
+            releasePendingOnce()
+            throw t
+        }
         val handle = wrapTaskHandle("async-task") {
-            future.cancel(true)
+            if (future.cancel(true)) {
+                releasePendingOnce()
+            }
         }
         handleRef.set(handle)
         if (future.isDone) handle.dispose()
@@ -863,6 +905,14 @@ class HostScheduler(
 
     companion object {
         const val MAX_CONCURRENT_ASYNC_PER_MODULE: Int = 4
+        const val MAX_PENDING_ASYNC_PER_MODULE: Int = 64
+
+        private val NO_OP_TASK_HANDLE: TaskHandle = object : TaskHandle {
+            override val resourceId: String = "rejected-async-task"
+            override val kind: String = "async-task"
+            override val isDisposed: Boolean = true
+            override fun dispose() = Unit
+        }
 
         fun newDaemonExecutor(): ExecutorService =
             Executors.newThreadPerTaskExecutor(
