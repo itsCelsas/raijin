@@ -23,7 +23,7 @@ object PlatformLiveDemoMain {
         val acmeJar = Path.of(args[1])
         val odinJar = Path.of(args[2])
 
-        val tempDir = Files.createTempDirectory("skyblock-platform-live-verify")
+        val tempDir = Files.createTempDirectory("raijin-live-verify")
         val outgoingChat = mutableListOf<String>()
         val localChat = mutableListOf<String>()
         val runtime = PlatformRuntime(

@@ -14,7 +14,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Monochrome antialiased SVG vector icons packed in `textures/gui/strata_icons.png` (8x6 grid, 48x48 cells).
+ * Monochrome antialiased SVG vector icons packed in `textures/gui/raijin_icons.png` (8x6 grid, 48x48 cells).
  */
 enum class UiIcon(val index: Int) {
     BACK(0),
@@ -79,7 +79,7 @@ enum class UiIcon(val index: Int) {
  * super-sampled SVG vector icon blits on MC 26.3's Vulkan/OpenGL pipeline.
  */
 object UiSurfaceTextureAtlas {
-    private const val NS = "skyblock-platform"
+    private const val NS = "raijin"
     private const val RECT_TEX = 64
     private const val RECT_CORNER = 24
     private const val SHADOW_TEX = 96
@@ -102,7 +102,7 @@ object UiSurfaceTextureAtlas {
     private const val ICON_ATLAS_W = ICON_COLS * ICON_CELL
     private const val ICON_ATLAS_H = ICON_ROWS * ICON_CELL
 
-    private val ID_ICONS = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_icons.png")
+    private val ID_ICONS = Identifier.fromNamespaceAndPath(NS, "textures/gui/raijin_icons.png")
     private val ID_ROUNDED_FILL = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_fill")
     private val ID_GLASS_TOP_SHEEN = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_glass_top_sheen")
     private val ID_ROUNDED_BORDER = Identifier.fromNamespaceAndPath(NS, "dynamic/ui_rounded_border")
@@ -142,18 +142,18 @@ object UiSurfaceTextureAtlas {
             } ?: return false
 
             try {
-                register(tm, ID_ROUNDED_FILL, "strata-ui-rounded-fill", buildRoundedFillImage())
-                register(tm, ID_GLASS_TOP_SHEEN, "strata-ui-glass-top-sheen", buildRoundedTopSheenImage())
-                register(tm, ID_ROUNDED_BORDER, "strata-ui-rounded-border", buildRoundedBorderImage(strokeW = 2.6f))
-                register(tm, ID_ROUNDED_BORDER_SM, "strata-ui-rounded-border-sm", buildRoundedBorderImage(strokeW = 3.5f))
-                register(tm, ID_SOFT_SHADOW, "strata-ui-soft-shadow", buildSoftShadowImage())
-                register(tm, ID_CIRCLE, "strata-ui-circle", buildCircleImage())
-                register(tm, ID_CAPSULE_V, "strata-ui-capsule-v", buildVerticalCapsuleImage())
-                register(tm, ID_SLIDER_THUMB, "strata-ui-slider-thumb", buildCompositeThumbImage())
-                register(tm, ID_AMBIENT_GLOW, "strata-ui-ambient-glow", buildAmbientGlowImage())
-                register(tm, ID_HUE_STRIP, "strata-ui-hue", buildHueStripImage())
-                register(tm, ID_SV_SAT_MASK, "strata-ui-sv-sat-mask", buildSvSatMaskImage())
-                register(tm, ID_CHECKER, "strata-ui-checker", buildCheckerImage())
+                register(tm, ID_ROUNDED_FILL, "raijin-ui-rounded-fill", buildRoundedFillImage())
+                register(tm, ID_GLASS_TOP_SHEEN, "raijin-ui-glass-top-sheen", buildRoundedTopSheenImage())
+                register(tm, ID_ROUNDED_BORDER, "raijin-ui-rounded-border", buildRoundedBorderImage(strokeW = 2.6f))
+                register(tm, ID_ROUNDED_BORDER_SM, "raijin-ui-rounded-border-sm", buildRoundedBorderImage(strokeW = 3.5f))
+                register(tm, ID_SOFT_SHADOW, "raijin-ui-soft-shadow", buildSoftShadowImage())
+                register(tm, ID_CIRCLE, "raijin-ui-circle", buildCircleImage())
+                register(tm, ID_CAPSULE_V, "raijin-ui-capsule-v", buildVerticalCapsuleImage())
+                register(tm, ID_SLIDER_THUMB, "raijin-ui-slider-thumb", buildCompositeThumbImage())
+                register(tm, ID_AMBIENT_GLOW, "raijin-ui-ambient-glow", buildAmbientGlowImage())
+                register(tm, ID_HUE_STRIP, "raijin-ui-hue", buildHueStripImage())
+                register(tm, ID_SV_SAT_MASK, "raijin-ui-sv-sat-mask", buildSvSatMaskImage())
+                register(tm, ID_CHECKER, "raijin-ui-checker", buildCheckerImage())
                 initialized = true
                 return true
             } catch (_: Throwable) {

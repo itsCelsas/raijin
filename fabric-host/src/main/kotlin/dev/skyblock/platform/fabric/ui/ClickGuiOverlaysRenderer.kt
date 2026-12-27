@@ -304,7 +304,7 @@ internal object ClickGuiOverlaysRenderer {
             UiDrawPrimitives.strokeRoundedRect(canvas, box.x.toFloat(), box.y.toFloat(), box.w.toFloat(), box.h.toFloat(), 5f, pal.accent)
             val ph = when {
                 ed.isProfileRenameDraft -> "Rename profile (Enter)..."
-                ed.isProfileImportDraft -> "Paste STRATA1:... code (Enter)"
+                ed.isProfileImportDraft -> "Paste RAIJIN1:... code (Enter)"
                 else -> "New profile name (Enter)..."
             }
             ClickGuiLayoutMath.drawEditableText(canvas, box, ed.buffer, ed.caretIndex, ed.selectAll, true, ph, pal, 0.78f)
@@ -514,7 +514,7 @@ internal object ClickGuiOverlaysRenderer {
                 val stdTitleClip = UiTextUtils.truncate("Install ${modal.release.manifest.name}", innerW - 20) { canvas.measureFontText(it, 0.96f, UiFontFamily.SEMIBOLD) }
                 canvas.drawFontText(stdTitleClip, (innerX + 18).toFloat(), y.toFloat(), pal.textPrimary, 0.96f, shadow = false, family = UiFontFamily.SEMIBOLD)
                 y += 17
-                val subClip = UiTextUtils.truncate("Verified for Strata sandbox · review declared permissions", innerW) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
+                val subClip = UiTextUtils.truncate("Verified for Raijin sandbox · review declared permissions", innerW) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
                 canvas.drawFontText(subClip, innerX.toFloat(), y.toFloat(), pal.textMuted, 0.74f, shadow = false, family = UiFontFamily.REGULAR)
                 y += 16
                 val rows = listOf(
@@ -560,7 +560,7 @@ internal object ClickGuiOverlaysRenderer {
                 val lineH = 12
                 val maxLines = (textBudgetH / lineH).coerceIn(2, 5)
                 val warnLines = UiTextUtils.wrapLines(
-                    "This Alpha module uses raw Mixins pinned to MC ${modal.targetMcVersion} and bypasses Strata's bytecode sandbox. Only install from authors you trust.",
+                    "This Alpha module uses raw Mixins pinned to MC ${modal.targetMcVersion} and bypasses Raijin's bytecode sandbox. Only install from authors you trust.",
                     innerW,
                     { canvas.measureFontText(it, 0.76f, UiFontFamily.REGULAR) },
                     maxLines = maxLines,
@@ -582,7 +582,7 @@ internal object ClickGuiOverlaysRenderer {
                 UiDrawPrimitives.fillRoundedRect(canvas, innerX.toFloat(), (checkY + 3).toFloat(), 12f, 12f, 3f, if (modal.riskAcknowledged) 0xFFF59E0B.toInt() else pal.inputBg)
                 if (modal.riskAcknowledged) UiDrawPrimitives.drawIcon(canvas, UiIcon.CHECK, innerX + 1.5f, checkY + 4.5f, 9f, 0xFF090D16.toInt())
                 else UiDrawPrimitives.strokeRoundedRect(canvas, innerX.toFloat(), (checkY + 3).toFloat(), 12f, 12f, 3f, pal.borderStrong)
-                val ackClip = UiTextUtils.truncate("Bypasses Strata sandbox — I understand the risk", innerW - 20) { canvas.measureFontText(it, 0.76f, UiFontFamily.MEDIUM) }
+                val ackClip = UiTextUtils.truncate("Bypasses Raijin sandbox — I understand the risk", innerW - 20) { canvas.measureFontText(it, 0.76f, UiFontFamily.MEDIUM) }
                 canvas.drawFontText(ackClip, (innerX + 18).toFloat(), (checkY + 4).toFloat(), pal.textPrimary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
                 ctx.addClick(checkR, UiClickLayer.SECURITY_MODAL, onLeft = { ctx.modalController.toggleAlphaRiskCheckbox() })
 

@@ -87,7 +87,7 @@ data class HudContextMenuLayout(
 )
 
 /**
- * Pure-logic controller for Strata's 2040 Spatial HUD Studio.
+ * Pure-logic controller for Raijin's 2040 Spatial HUD Studio.
  * Handles magnetic edge/center/widget/grid snapping, 9-point relative viewport anchoring,
  * Figma-style distance callouts, coalesced undo/redo, selected widget alignment bar,
  * right-click context menu with live provider switching, and responsive zero-collision toolbar layout.

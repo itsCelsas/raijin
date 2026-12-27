@@ -348,7 +348,7 @@ class PlatformRuntime(
     @Volatile
     private var shuttingDown: Boolean = false
     private val configWriterExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "strata-config-writer").apply { isDaemon = true }
+        Thread(r, "raijin-config-writer").apply { isDaemon = true }
     }
     private val configSaveLock = Any()
     private val configWriteLock = Any()
@@ -386,12 +386,12 @@ class PlatformRuntime(
     private val activeSchedulers = ConcurrentHashMap<FeatureKey, HostScheduler>()
 
     private val profiles = linkedMapOf(
-        StrataConfigStore.DEFAULT_PROFILE_NAME to StrataConfigStore.newThreadSafeProfile(StrataConfigStore.DEFAULT_PROFILE_NAME),
-        "M7" to StrataConfigStore.newThreadSafeProfile("M7"),
+        RaijinConfigStore.DEFAULT_PROFILE_NAME to RaijinConfigStore.newThreadSafeProfile(RaijinConfigStore.DEFAULT_PROFILE_NAME),
+        "M7" to RaijinConfigStore.newThreadSafeProfile("M7"),
     )
     private val uiPreferences = linkedMapOf<String, String>()
     @Volatile
-    var activeProfileName: String = StrataConfigStore.DEFAULT_PROFILE_NAME
+    var activeProfileName: String = RaijinConfigStore.DEFAULT_PROFILE_NAME
         private set
 
     @Volatile
@@ -445,7 +445,7 @@ class PlatformRuntime(
 
     val activeProfile: ConfigProfile
         get() = synchronized(profiles) {
-            profiles.getOrPut(activeProfileName) { StrataConfigStore.newThreadSafeProfile(activeProfileName) }
+            profiles.getOrPut(activeProfileName) { RaijinConfigStore.newThreadSafeProfile(activeProfileName) }
         }
 
     fun availableProfiles(): List<String> = synchronized(profiles) { profiles.keys.toList() }
@@ -457,9 +457,9 @@ class PlatformRuntime(
         synchronized(profiles) {
             if (profiles.keys.any { it.equals(clean, ignoreCase = true) }) return false
             profiles[clean] = if (copyFromCurrent) {
-                StrataConfigStore.snapshotProfile(activeProfile).copy(name = clean)
+                RaijinConfigStore.snapshotProfile(activeProfile).copy(name = clean)
             } else {
-                StrataConfigStore.newThreadSafeProfile(clean)
+                RaijinConfigStore.newThreadSafeProfile(clean)
             }
         }
         markConfigDirty()
@@ -469,7 +469,7 @@ class PlatformRuntime(
     @Synchronized
     fun deleteProfile(profileName: String): Boolean {
         val clean = profileName.trim()
-        if (clean.isEmpty() || clean.equals(StrataConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
+        if (clean.isEmpty() || clean.equals(RaijinConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
         val actualKey: String
         val remaining = synchronized(profiles) {
             actualKey = profiles.keys.firstOrNull { it.equals(clean, ignoreCase = true) } ?: return false
@@ -494,7 +494,7 @@ class PlatformRuntime(
         val cleanOld = oldName.trim()
         val cleanNew = newName.trim()
         if (cleanOld.isEmpty() || cleanNew.isEmpty()) return false
-        if (cleanOld.equals(StrataConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
+        if (cleanOld.equals(RaijinConfigStore.DEFAULT_PROFILE_NAME, ignoreCase = true)) return false
         if (cleanNew.lowercase() in RESERVED_PROFILE_NAMES) return false
         synchronized(profiles) {
             val actualOld = profiles.keys.firstOrNull { it.equals(cleanOld, ignoreCase = true) } ?: return false
@@ -532,7 +532,7 @@ class PlatformRuntime(
             val actualSrc = profiles.keys.firstOrNull { it.equals(cleanSrc, ignoreCase = true) } ?: return false
             if (profiles.keys.any { it.equals(cleanTarget, ignoreCase = true) }) return false
             val src = profiles[actualSrc] ?: return false
-            profiles[cleanTarget] = StrataConfigStore.snapshotProfile(src).copy(name = cleanTarget)
+            profiles[cleanTarget] = RaijinConfigStore.snapshotProfile(src).copy(name = cleanTarget)
             synchronized(uiPreferences) {
                 val srcRelPrefix = "$HUD_REL_ANCHOR_PREFIX$actualSrc."
                 val dstRelPrefix = "$HUD_REL_ANCHOR_PREFIX$cleanTarget."
@@ -566,7 +566,7 @@ class PlatformRuntime(
     fun exportProfileShareCode(profileName: String = activeProfileName): String? {
         val pair = synchronized(profiles) {
             val actual = profiles.keys.firstOrNull { it.equals(profileName, ignoreCase = true) } ?: return@synchronized null
-            val snap = profiles[actual]?.let { StrataConfigStore.snapshotProfile(it) } ?: return@synchronized null
+            val snap = profiles[actual]?.let { RaijinConfigStore.snapshotProfile(it) } ?: return@synchronized null
             val relPrefix = "$HUD_REL_ANCHOR_PREFIX$actual."
             val rels = synchronized(uiPreferences) {
                 uiPreferences.entries
@@ -575,7 +575,7 @@ class PlatformRuntime(
             }
             snap to rels
         } ?: return null
-        val json = StrataConfigStore.serializeProfileJson(pair.first, pair.second)
+        val json = RaijinConfigStore.serializeProfileJson(pair.first, pair.second)
         val baos = java.io.ByteArrayOutputStream()
         java.util.zip.GZIPOutputStream(baos).use { gz ->
             gz.write(json.toByteArray(StandardCharsets.UTF_8))
@@ -627,7 +627,7 @@ class PlatformRuntime(
                 }
                 out.toByteArray()
             }
-            val (decoded, relAnchors) = StrataConfigStore.deserializeProfileWithRelAnchors(
+            val (decoded, relAnchors) = RaijinConfigStore.deserializeProfileWithRelAnchors(
                 cleanName,
                 String(jsonBytes, StandardCharsets.UTF_8),
             )
@@ -724,15 +724,15 @@ class PlatformRuntime(
         onConfigOrProfileMutated?.invoke()
     }
 
-    private fun capturePersistedStateSnapshot(): PersistedStrataState {
+    private fun capturePersistedStateSnapshot(): PersistedRaijinState {
         val profileSnapshots = synchronized(profiles) {
             LinkedHashMap<String, ConfigProfile>().apply {
                 for ((k, p) in profiles) {
-                    put(k, StrataConfigStore.snapshotProfile(p))
+                    put(k, RaijinConfigStore.snapshotProfile(p))
                 }
             }
         }
-        return PersistedStrataState(
+        return PersistedRaijinState(
             activeProfileName = activeProfileName,
             uiTint = uiTintConfig,
             profiles = profileSnapshots,
@@ -740,9 +740,9 @@ class PlatformRuntime(
         )
     }
 
-    private fun writePersistedState(state: PersistedStrataState): Boolean {
+    private fun writePersistedState(state: PersistedRaijinState): Boolean {
         return try {
-            StrataConfigStore.save(dataRoot, state)
+            RaijinConfigStore.save(dataRoot, state)
             lastConfigSaveMs = System.currentTimeMillis()
             true
         } catch (t: Throwable) {
@@ -750,9 +750,9 @@ class PlatformRuntime(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
                     kind = DiagnosticKind.INFO,
-                    moduleId = "strata-core",
+                    moduleId = "raijin-core",
                     featureId = null,
-                    title = "Failed to save strata-config.json",
+                    title = "Failed to save raijin-config.json",
                     detail = t.message ?: t::class.simpleName ?: "IO error",
                 )
             )
@@ -760,7 +760,7 @@ class PlatformRuntime(
         }
     }
 
-    private fun writePersistedStateGuarded(seq: Long, snapshotMutationSeq: Long, state: PersistedStrataState): Boolean {
+    private fun writePersistedStateGuarded(seq: Long, snapshotMutationSeq: Long, state: PersistedRaijinState): Boolean {
         if (configReadOnlyFutureSchema) return false
         synchronized(configWriteLock) {
             if (seq < lastWrittenSaveSeq) {
@@ -788,7 +788,7 @@ class PlatformRuntime(
         if (configReadOnlyFutureSchema) return
         val seq: Long
         val snapshotMutation: Long
-        val state: PersistedStrataState
+        val state: PersistedRaijinState
         synchronized(configSaveLock) {
             // Read mutation seq BEFORE capturing snapshot so any concurrent mutation increments past snapshotMutation
             snapshotMutation = configMutationSeq.get()
@@ -822,7 +822,7 @@ class PlatformRuntime(
         if (configReadOnlyFutureSchema) return false
         val seq: Long
         val snapshotMutation: Long
-        val state: PersistedStrataState
+        val state: PersistedRaijinState
         synchronized(configSaveLock) {
             snapshotMutation = configMutationSeq.get()
             seq = ++configSaveSeq
@@ -840,12 +840,12 @@ class PlatformRuntime(
 
     @Synchronized
     private fun loadConfigFromDisk() {
-        val outcome = StrataConfigStore.loadWithOutcome(dataRoot) { backupPath, err ->
+        val outcome = RaijinConfigStore.loadWithOutcome(dataRoot) { backupPath, err ->
             recordDiagnostic(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
                     kind = DiagnosticKind.INFO,
-                    moduleId = "strata-core",
+                    moduleId = "raijin-core",
                     featureId = null,
                     title = "Recovered corrupt config (backed up to ${backupPath.fileName})",
                     detail = err.message ?: err::class.simpleName ?: "Malformed JSON",
@@ -858,10 +858,10 @@ class PlatformRuntime(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
                     kind = DiagnosticKind.INFO,
-                    moduleId = "strata-core",
+                    moduleId = "raijin-core",
                     featureId = null,
-                    title = "Newer strata-config.json schema (v${outcome.unsupportedFutureSchemaVersion})",
-                    detail = "Running in read-only config mode to avoid overwriting your newer Strata config.",
+                    title = "Newer raijin-config.json schema (v${outcome.unsupportedFutureSchemaVersion})",
+                    detail = "Running in read-only config mode to avoid overwriting your newer Raijin config.",
                 )
             )
             return
@@ -889,7 +889,7 @@ class PlatformRuntime(
         val newProfile = synchronized(profiles) {
             resolvedName = profiles.keys.firstOrNull { it.equals(rawName, ignoreCase = true) } ?: rawName
             if (resolvedName == activeProfileName && profiles.containsKey(resolvedName)) return
-            profiles.computeIfAbsent(resolvedName) { StrataConfigStore.newThreadSafeProfile(resolvedName) }
+            profiles.computeIfAbsent(resolvedName) { RaijinConfigStore.newThreadSafeProfile(resolvedName) }
         }
         activeProfileName = resolvedName
 
@@ -1260,7 +1260,7 @@ class PlatformRuntime(
                     featureId = null,
                     title = "Could not load $failedId (dependency error)",
                     detail = reason,
-                    suggestedFix = "Install the required library dependency into config/skyblock-platform/modules/.",
+                    suggestedFix = "Install the required library dependency into config/raijin/modules/.",
                 )
             )
             results.add(ModuleLoadResult(false, failedId, 0L, reason))
@@ -1290,7 +1290,7 @@ class PlatformRuntime(
             name = module.name,
             version = SemVer.parse(module.version),
             sdkVersion = SemVerRange.parse("^1.0"),
-            repository = "https://github.com/skyblock-platform/${module.id}",
+            repository = "https://github.com/itsCelsas/${module.id}",
             license = "MIT",
             entrypoint = module::class.java.name,
             exportedPackages = exportedPackages,
@@ -1918,7 +1918,7 @@ class PlatformRuntime(
     /**
      * Collects all currently bound input codes across registered feature keybinds,
      * active-provider default keybinds, and universal feature-toggle keybinds
-     * (`_strata_toggle_keybind`), including negative encoded SDL3 mouse buttons.
+     * (`_raijin_toggle_keybind`), including negative encoded SDL3 mouse buttons.
      */
     fun activeEncodedKeybindCodes(): Set<Int> {
         val codes = linkedSetOf<Int>()
@@ -2555,9 +2555,9 @@ class PlatformRuntime(
 
     companion object {
         const val MAX_MANIFEST_BYTES: Int = 256 * 1024
-        const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_strata_toggle_keybind"
+        const val FEATURE_TOGGLE_KEYBIND_KEY: String = "_raijin_toggle_keybind"
         const val UNSET_KEYBIND_SENTINEL: Int = -9999
-        const val SHARE_CODE_PREFIX: String = "STRATA1:"
+        const val SHARE_CODE_PREFIX: String = "RAIJIN1:"
         const val MAX_SHARE_CODE_CHARS: Int = 256 * 1024
         const val MAX_SHARE_JSON_BYTES: Int = 512 * 1024
         const val PROFILE_AUTO_AREAS_PREFIX: String = "profile.autoAreas."

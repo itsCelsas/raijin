@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
  * Ensures translucent presets (e.g. Midnight Frost 66% or 62% opacity) visibly reveal the
  * Vulkan-blurred 3D Minecraft world while preserving WCAG AA text legibility across all surfaces.
  */
-data class StrataPalette(
+data class RaijinPalette(
     val accent: Int,
     val accentFill: Int,
     val accentInk: Int,
@@ -34,7 +34,7 @@ data class StrataPalette(
     val tintIntensity: Double,
 ) {
     companion object {
-        fun from(tokens: UiThemeTokens, panelOpacityRaw: Double, tintIntensityRaw: Double): StrataPalette {
+        fun from(tokens: UiThemeTokens, panelOpacityRaw: Double, tintIntensityRaw: Double): RaijinPalette {
             val opacity = panelOpacityRaw.coerceIn(0.45, 1.0)
             val tint = tintIntensityRaw.coerceIn(0.0, 1.0)
             val accent = (0xFF000000.toInt()) or (tokens.accentColor and 0x00FFFFFF)
@@ -79,7 +79,7 @@ data class StrataPalette(
             val scrimBotA = if (isFrost) (0x10 + (0x1C * scrimScale).roundToInt()).coerceIn(0x10, 0x2E)
             else (0x24 + (0x38 * scrimScale).roundToInt()).coerceIn(0x22, 0x60)
 
-            return StrataPalette(
+            return RaijinPalette(
                 accent = accent,
                 accentFill = accentFill,
                 accentInk = accentInk,
@@ -261,7 +261,7 @@ object ClickGuiLayoutMath {
         selectAll: Boolean,
         focused: Boolean,
         placeholder: String,
-        palette: StrataPalette,
+        palette: RaijinPalette,
         scale: Float = 0.80f,
         family: UiFontFamily = UiFontFamily.MEDIUM,
         padLeft: Int = 7,
@@ -350,7 +350,7 @@ internal class ClickGuiFrameContext(
     var railRect: UiRect = UiRect(0, 0, 166, 540)
     var contentRect: UiRect = UiRect(166, 0, 794, 540)
     var profileBtnRect: UiRect = UiRect(0, 0, 140, 24)
-    var palette: StrataPalette = StrataPalette.from(controller.runtime.currentTokens(), 0.92, 0.20)
+    var palette: RaijinPalette = RaijinPalette.from(controller.runtime.currentTokens(), 0.92, 0.20)
     var pendingTooltip: ClickGuiRenderer.PendingTooltip? = null
     var activeLayer: UiClickLayer = UiClickLayer.COLUMNS
 

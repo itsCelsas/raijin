@@ -265,8 +265,8 @@ class ClickGuiController(
     var newProfileError: String? = null
     var devOverlayVisible: Boolean = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
     var reducedMotion: Boolean = (runtime.getUiPreference("ui.reducedMotion") == "true").also { UiMotionEngine.reducedMotion = it }
-    var useStrataHudFont: Boolean = (runtime.getUiPreference("hud.useStrataFont") != "false").also {
-        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useStrataHudFont = it
+    var useRaijinHudFont: Boolean = (runtime.getUiPreference("hud.useRaijinFont") != "false").also {
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = it
     }
     var activeThemePresetId: String = runtime.getUiPreference("theme.preset") ?: ThemeMaterialPreset.OBSIDIAN_GLASS.id
     val recentColors: MutableList<Int> = loadRecentColors()
@@ -372,11 +372,11 @@ class ClickGuiController(
         showToast(if (reducedMotion) "Reduced Motion enabled" else "Smooth Motion enabled")
     }
 
-    fun toggleStrataHudFont() {
-        useStrataHudFont = !useStrataHudFont
-        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useStrataHudFont = useStrataHudFont
-        runtime.setUiPreference("hud.useStrataFont", useStrataHudFont.toString())
-        showToast(if (useStrataHudFont) "HUD Font: Strata Inter" else "HUD Font: Vanilla Bitmap")
+    fun toggleRaijinHudFont() {
+        useRaijinHudFont = !useRaijinHudFont
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = useRaijinHudFont
+        runtime.setUiPreference("hud.useRaijinFont", useRaijinHudFont.toString())
+        showToast(if (useRaijinHudFont) "HUD Font: Raijin Inter" else "HUD Font: Vanilla Bitmap")
     }
 
     fun applyThemePreset(preset: ThemeMaterialPreset) {
@@ -741,8 +741,8 @@ class ClickGuiController(
                 val ok = devController?.reloadActiveDevModule() == true
                 showToast(devController?.lastConsoleStatus ?: if (ok) "Reloaded active module" else "No reloadable module found")
             },
-            CommandPaletteEntry("act:save", "Save Strata Config Now", "Flush all profiles and settings to disk", "Action", UiIcon.CHECK) {
-                closeCommandPalette(); runtime.saveConfigAsync(); showToast("Saved strata-config.json", 0xFF3FB950.toInt())
+            CommandPaletteEntry("act:save", "Save Raijin Config Now", "Flush all profiles and settings to disk", "Action", UiIcon.CHECK) {
+                closeCommandPalette(); runtime.saveConfigAsync(); showToast("Saved raijin-config.json", 0xFF3FB950.toInt())
             },
             CommandPaletteEntry("act:motion", if (reducedMotion) "Enable Smooth Motion" else "Enable Reduced Motion", "Toggle spring UI transitions", "Action", UiIcon.SPARKLES) {
                 closeCommandPalette(); toggleReducedMotion()
@@ -2111,7 +2111,7 @@ class ClickGuiController(
         clearPendingDeleteProfile()
         newProfileError = null
         activeTextEdit = ActiveTextEdit(
-            moduleId = "_strata",
+            moduleId = "_raijin",
             featureId = "_profile",
             fieldKey = "_new_profile",
             maxLength = 24,
@@ -2125,7 +2125,7 @@ class ClickGuiController(
         clearPendingDeleteProfile()
         newProfileError = null
         activeTextEdit = ActiveTextEdit(
-            moduleId = "_strata",
+            moduleId = "_raijin",
             featureId = "_profile",
             fieldKey = "_rename_profile",
             maxLength = 24,
@@ -2140,7 +2140,7 @@ class ClickGuiController(
         clearPendingDeleteProfile()
         newProfileError = null
         activeTextEdit = ActiveTextEdit(
-            moduleId = "_strata",
+            moduleId = "_raijin",
             featureId = "_profile",
             fieldKey = "_import_profile",
             maxLength = 65536,
@@ -2460,7 +2460,7 @@ class ClickGuiController(
     }
 
     companion object {
-        const val FEATURE_TOGGLE_KEYBIND_CONFIG_KEY: String = "_strata_toggle_keybind"
+        const val FEATURE_TOGGLE_KEYBIND_CONFIG_KEY: String = "_raijin_toggle_keybind"
         val SCALE_PRESETS: List<Double> = listOf(0.65, 0.75, 0.85, 1.0, 1.15)
         val SOUND_PRESETS: List<String> = listOf(
             "minecraft:entity.experience_orb.pickup",

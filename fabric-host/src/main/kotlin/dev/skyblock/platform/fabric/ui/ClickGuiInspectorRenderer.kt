@@ -389,7 +389,7 @@ internal object ClickGuiInspectorRenderer {
     private fun renderDungeonMapPreview(
         canvas: UiCanvas,
         rect: UiRect,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         config: ConfigValues?,
         enabled: Boolean,
     ) {

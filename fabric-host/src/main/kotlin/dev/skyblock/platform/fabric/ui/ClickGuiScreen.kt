@@ -15,7 +15,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Unified Strata Command Center ClickGUI screen with Minecraft 26.3 SDL3 text input,
+ * Unified Raijin Command Center ClickGUI screen with Minecraft 26.3 SDL3 text input,
  * mouse/keyboard keybind capture, strict layer-gated keyboard routing, and real Vulkan blur.
  */
 class ClickGuiScreen(

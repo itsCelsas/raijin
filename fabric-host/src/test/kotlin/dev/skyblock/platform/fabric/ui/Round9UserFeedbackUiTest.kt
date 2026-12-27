@@ -67,14 +67,14 @@ class Round9UserFeedbackUiTest {
     fun `Stats Bar dynamically shrinks baseWidth when stats are disabled and Scoreboard hides mock lines outside preview`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
-        runtime.enableFeature("platform-core", "hud.scoreboard_theme")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.scoreboard_theme")
 
         val statsWidget = runtime.registeredHudWidgets().first { it.widget.anchorKey == "hud.stats_bar.main" }.widget
         assertEquals(236, statsWidget.baseWidth)
-        runtime.getFeatureConfig("platform-core", "hud.stats_bar")!!.set("show_right", false)
+        runtime.getFeatureConfig("raijin-core", "hud.stats_bar")!!.set("show_right", false)
         assertEquals(160, statsWidget.baseWidth)
-        runtime.getFeatureConfig("platform-core", "hud.stats_bar")!!.set("show_mid", false)
+        runtime.getFeatureConfig("raijin-core", "hud.stats_bar")!!.set("show_mid", false)
         assertEquals(84, statsWidget.baseWidth)
 
         // Scoreboard must render nothing in live mode when scoreboard lines are empty, and render preview in previewMode

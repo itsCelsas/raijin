@@ -166,10 +166,10 @@ class SkyhanniBatch1HostTest {
 
     @Test
     fun `mixins json registers living entity render state and renderer mixins`() {
-        val text = javaClass.classLoader.getResourceAsStream("skyblock-platform.mixins.json")
+        val text = javaClass.classLoader.getResourceAsStream("raijin.mixins.json")
             ?.bufferedReader()
             ?.readText()
-            ?: error("skyblock-platform.mixins.json not found on test classpath")
+            ?: error("raijin.mixins.json not found on test classpath")
         assertTrue("\"LivingEntityRenderStateMixin\"" in text)
         assertTrue("\"LivingEntityRendererMixin\"" in text)
     }

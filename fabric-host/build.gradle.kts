@@ -13,7 +13,7 @@ val junitVersion = providers.gradleProperty("junit_version").get()
 val junitPlatformVersion = providers.gradleProperty("junit_platform_version").get()
 
 base {
-    archivesName.set("skyblock-platform-fabric-$minecraftVersion")
+    archivesName.set("raijin-fabric-$minecraftVersion")
 }
 
 dependencies {

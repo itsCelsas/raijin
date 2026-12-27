@@ -117,7 +117,7 @@ internal object ClickGuiFeatureGridRenderer {
             caretIndex = controller.searchCaret.clamp(controller.searchQuery),
             selectAll = controller.searchCaret.selectAll,
             focused = searchFocused,
-            placeholder = if (searchRect.w >= 210) "Search Strata features, settings, keybinds..." else "Search Strata...",
+            placeholder = if (searchRect.w >= 210) "Search Raijin features, settings, keybinds..." else "Search Raijin...",
             palette = pal,
             scale = 0.82f,
             family = UiFontFamily.MEDIUM,

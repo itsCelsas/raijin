@@ -27,16 +27,16 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
-class StrataBrandingAndCommandsTest {
+class RaijinBrandingAndCommandsTest {
 
     @Test
-    fun `strata primary command and sbplatform legacy alias dispatch all subcommands identically`() {
+    fun `raijin primary command and sbplatform legacy alias dispatch all subcommands identically`() {
         val invoked = mutableListOf<String>()
         val dispatcher = CommandDispatcher<Unit>()
-        StrataBrand.registerClientCommands(
+        RaijinBrand.registerClientCommands(
             dispatcher = dispatcher,
             literal = { name -> LiteralArgumentBuilder.literal(name) },
-            actions = StrataCommandActions(
+            actions = RaijinCommandActions(
                 openClickGui = { invoked.add("gui") },
                 openHudEditor = { invoked.add("hud") },
                 openModules = { invoked.add("modules") },
@@ -46,7 +46,7 @@ class StrataBrandingAndCommandsTest {
         )
 
         val expectedSequence = listOf("gui", "gui", "hud", "modules", "dev", "reload")
-        for (root in listOf("strata", "sbplatform")) {
+        for (root in listOf("raijin", "sbplatform")) {
             invoked.clear()
             assertEquals(1, dispatcher.execute(root, Unit))
             assertEquals(1, dispatcher.execute("$root gui", Unit))
@@ -59,58 +59,58 @@ class StrataBrandingAndCommandsTest {
     }
 
     @Test
-    fun `chat prefix formatting rewrites Platform prefix to Strata while preserving module prefixes`() {
+    fun `chat prefix formatting rewrites Platform prefix to Raijin while preserving module prefixes`() {
         assertEquals(
-            "[Strata] dungeon.map paused due to NullPointerException (swept 2 resources)",
-            StrataBrand.formatChatMessage("[Platform] dungeon.map paused due to NullPointerException (swept 2 resources)"),
+            "[Raijin] dungeon.map paused due to NullPointerException (swept 2 resources)",
+            RaijinBrand.formatChatMessage("[Platform] dungeon.map paused due to NullPointerException (swept 2 resources)"),
         )
         assertEquals(
             "[acme-dungeons] Score hit 300",
-            StrataBrand.formatChatMessage("[acme-dungeons] Score hit 300"),
+            RaijinBrand.formatChatMessage("[acme-dungeons] Score hit 300"),
         )
         assertEquals(
             "Plain message",
-            StrataBrand.formatChatMessage("Plain message"),
+            RaijinBrand.formatChatMessage("Plain message"),
         )
     }
 
     @Test
-    fun `builtin core module preserves technical id while using Strata display branding`() {
+    fun `builtin core module preserves technical id while using Raijin display branding`() {
         val core = BuiltinCoreModule()
-        assertEquals("platform-core", core.id)
-        assertEquals("Strata Core", core.name)
-        assertEquals("Strata ClickGUI", StrataBrand.CLICKGUI_TITLE)
-        assertEquals("Strata HUD Editor", StrataBrand.HUD_EDITOR_TITLE)
+        assertEquals("raijin-core", core.id)
+        assertEquals("Raijin Core", core.name)
+        assertEquals("Raijin ClickGUI", RaijinBrand.CLICKGUI_TITLE)
+        assertEquals("Raijin HUD Editor", RaijinBrand.HUD_EDITOR_TITLE)
     }
 
     @Test
-    fun `fabric mod metadata, lang keys, and icon resource are wired with Strata branding`() {
-        val cl = StrataBrandingAndCommandsTest::class.java.classLoader
+    fun `fabric mod metadata, lang keys, and icon resource are wired with Raijin branding`() {
+        val cl = RaijinBrandingAndCommandsTest::class.java.classLoader
         val modJson = cl.getResourceAsStream("fabric.mod.json")?.bufferedReader()?.readText()
         assertNotNull(modJson, "fabric.mod.json must exist on test classpath")
-        assertTrue(modJson!!.contains("\"id\": \"skyblock-platform\""), "Mod ID must remain skyblock-platform")
-        assertTrue(modJson.contains("\"name\": \"Strata\""))
-        assertTrue(modJson.contains("\"description\": \"One host. Sandboxed SkyBlock modules.\""))
-        assertTrue(modJson.contains("\"icon\": \"assets/skyblock-platform/icon.png\""))
-        assertTrue(modJson.contains("\"skyblock-platform.mixins.json\""))
+        assertTrue(modJson!!.contains("\"id\": \"raijin\""), "Mod ID must be raijin")
+        assertTrue(modJson.contains("\"name\": \"Raijin\""))
+        assertTrue(modJson.contains("\"description\": \"Your home for everything SkyBlock.\""))
+        assertTrue(modJson.contains("\"icon\": \"assets/raijin/icon.png\""))
+        assertTrue(modJson.contains("\"raijin.mixins.json\""))
 
-        val iconStream = cl.getResourceAsStream("assets/skyblock-platform/icon.png")
-        assertNotNull(iconStream, "Fabric mod icon.png must exist at assets/skyblock-platform/icon.png")
+        val iconStream = cl.getResourceAsStream("assets/raijin/icon.png")
+        assertNotNull(iconStream, "Fabric mod icon.png must exist at assets/raijin/icon.png")
         val iconBytes = iconStream!!.readBytes()
         assertTrue(iconBytes.size > 1000 && iconBytes[0] == 0x89.toByte() && iconBytes[1] == 'P'.code.toByte())
 
-        val langJson = cl.getResourceAsStream("assets/skyblock-platform/lang/en_us.json")?.bufferedReader()?.readText()
-        assertNotNull(langJson, "en_us.json must exist for Strata keybind localization")
-        assertTrue(langJson!!.contains("\"key.category.skyblock-platform.platform\": \"Strata\""))
-        assertTrue(langJson.contains("\"key.skyblock_platform.open_gui\": \"Open Strata ClickGUI\""))
+        val langJson = cl.getResourceAsStream("assets/raijin/lang/en_us.json")?.bufferedReader()?.readText()
+        assertNotNull(langJson, "en_us.json must exist for Raijin keybind localization")
+        assertTrue(langJson!!.contains("\"key.category.raijin.platform\": \"Raijin\""))
+        assertTrue(langJson.contains("\"key.raijin.open_gui\": \"Open Raijin ClickGUI\""))
     }
 
     @Test
-    fun `ui renderers emit Strata branding across ClickGUI, Modules, Security, HUD Editor, and Dev Overlay`(@TempDir tempDir: Path) {
+    fun `ui renderers emit Raijin branding across ClickGUI, Modules, Security, HUD Editor, and Dev Overlay`(@TempDir tempDir: Path) {
         val runtime = PlatformRuntime(tempDir.resolve("brand-ui-test"))
         val registry = ModuleRegistryIndex()
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         val gui = ClickGuiController(runtime, registry)
         val modules = ModulesOverlayController(runtime, registry)
@@ -123,13 +123,13 @@ class StrataBrandingAndCommandsTest {
         // 1. ClickGUI bottom dock search placeholder
         val dockCanvas = TextRecordingCanvas()
         clickRenderer.render(dockCanvas, 960, 540, 0, 0)
-        assertTrue(dockCanvas.texts.any { it.contains("Search Strata") }, "Expected 'Search Strata...' in dock, saw: ${dockCanvas.texts}")
+        assertTrue(dockCanvas.texts.any { it.contains("Search Raijin") }, "Expected 'Search Raijin...' in dock, saw: ${dockCanvas.texts}")
 
-        // 2. Modules overlay keeps clean Strata sidebar branding without cluttered version header
+        // 2. Modules overlay keeps clean Raijin sidebar branding without cluttered version header
         gui.modulesOverlayOpen = true
         val modCanvas = TextRecordingCanvas()
         clickRenderer.render(modCanvas, 960, 540, 0, 0)
-        assertTrue(modCanvas.texts.any { it == "Strata" }, "Expected Strata sidebar branding in Modules view, saw: ${modCanvas.texts}")
+        assertTrue(modCanvas.texts.any { it == "Raijin" }, "Expected Raijin sidebar branding in Modules view, saw: ${modCanvas.texts}")
         assertTrue(modCanvas.texts.any { it == "Modules" }, "Expected Modules title, saw: ${modCanvas.texts}")
         gui.modulesOverlayOpen = false
 
@@ -150,7 +150,7 @@ class StrataBrandingAndCommandsTest {
         modals.openInstallPrompt(stdRelease)
         val stdCanvas = TextRecordingCanvas()
         clickRenderer.render(stdCanvas, 960, 540, 0, 0)
-        assertTrue(stdCanvas.texts.any { it.contains("Strata sandbox") }, "Expected 'Strata sandbox' in standard modal, saw: ${stdCanvas.texts}")
+        assertTrue(stdCanvas.texts.any { it.contains("Raijin sandbox") }, "Expected 'Raijin sandbox' in standard modal, saw: ${stdCanvas.texts}")
 
         // 4. Alpha security modal branding
         val alphaRelease = RegistryRelease(
@@ -165,7 +165,7 @@ class StrataBrandingAndCommandsTest {
                 alphaMixins = AlphaMixinMetadata(
                     targets = listOf("net.minecraft.client.gui.components.BossHealthOverlay"),
                     mcVersion = "26.3",
-                    corePr = "platform-core#142",
+                    corePr = "raijin-core#142",
                     mixinConfig = "kuudra-alpha.mixins.json",
                 ),
             ),
@@ -175,21 +175,21 @@ class StrataBrandingAndCommandsTest {
         modals.openInstallPrompt(alphaRelease)
         val alphaCanvas = TextRecordingCanvas()
         clickRenderer.render(alphaCanvas, 960, 540, 0, 0)
-        assertTrue(alphaCanvas.texts.any { it.contains("Bypasses Strata sandbox") }, "Expected 'Bypasses Strata sandbox' in alpha modal, saw: ${alphaCanvas.texts}")
+        assertTrue(alphaCanvas.texts.any { it.contains("Bypasses Raijin sandbox") }, "Expected 'Bypasses Raijin sandbox' in alpha modal, saw: ${alphaCanvas.texts}")
         modals.dismiss()
 
         // 5. HUD Editor bottom bar branding
         val hudCanvas = TextRecordingCanvas()
         HudEditorRenderer(runtime, hud).render(hudCanvas, 960, 540, 0, 0)
-        assertTrue(hudCanvas.texts.any { it.contains("Strata HUD") }, "Expected 'Strata HUD' in HUD editor bar, saw: ${hudCanvas.texts}")
+        assertTrue(hudCanvas.texts.any { it.contains("Raijin HUD") }, "Expected 'Raijin HUD' in HUD editor bar, saw: ${hudCanvas.texts}")
 
         // 6. Dev Overlay header branding
-        runtime.boundary.execute(FeatureKey("platform-core", "hud.stats_bar"), "tick") {
+        runtime.boundary.execute(FeatureKey("raijin-core", "hud.stats_bar"), "tick") {
             throw IllegalStateException("Test fault")
         }
         val devCanvas = TextRecordingCanvas()
         DevOverlayRenderer(dev).render(devCanvas, 960, 540, runtime.currentTokens())
-        assertTrue(devCanvas.texts.any { it.startsWith("Strata Dev (") }, "Expected 'Strata Dev (...)' in dev diagnostics, saw: ${devCanvas.texts}")
+        assertTrue(devCanvas.texts.any { it.startsWith("Raijin Dev (") }, "Expected 'Raijin Dev (...)' in dev diagnostics, saw: ${devCanvas.texts}")
     }
 
     private class TextRecordingCanvas : UiCanvas {

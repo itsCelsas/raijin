@@ -57,7 +57,7 @@ data class ProvenancePolicy(
     companion object {
         const val DEFAULT_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
         const val DEFAULT_WORKFLOW_REF_PREFIX =
-            "https://github.com/skyblock-platform/module-builder/.github/workflows/build.yml@refs/tags/v"
+            "https://github.com/itsCelsas/module-builder/.github/workflows/build.yml@refs/tags/v"
     }
 }
 

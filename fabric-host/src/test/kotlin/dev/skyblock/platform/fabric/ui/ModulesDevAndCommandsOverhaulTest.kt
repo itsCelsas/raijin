@@ -65,24 +65,24 @@ class ModulesDevAndCommandsOverhaulTest {
                 clipboard = setOf(ClipboardPermission.WRITE),
             ),
         )
-        rt.enableFeature("platform-core", "hud.stats_bar")
+        rt.enableFeature("raijin-core", "hud.stats_bar")
 
         val mods = ModulesOverlayController(rt, ModuleRegistryIndex())
-        val row = mods.installedRows().first { it.record.manifest.id == "platform-core" }
+        val row = mods.installedRows().first { it.record.manifest.id == "raijin-core" }
         val permSummary = mods.formatPermissionAudit(row.record)
         assertTrue(permSummary.contains("api.hypixel.net"))
         assertTrue(permSummary.contains("ws.example.org"))
         assertTrue(permSummary.contains("party"))
 
         // Trigger a feature crash and verify copyable crash trace formatting & profiler reset
-        rt.boundary.execute(FeatureKey("platform-core", "hud.stats_bar"), "render") {
+        rt.boundary.execute(FeatureKey("raijin-core", "hud.stats_bar"), "render") {
             throw IllegalStateException("Simulated HUD failure")
         }
         val dev = DevOverlayController(rt) { 45123 }
         val snap = dev.snapshot()
         assertTrue(snap.diagnostics.isNotEmpty())
         val report = dev.formatCrashReport(snap.diagnostics.first())
-        assertTrue(report.contains("platform-core"))
+        assertTrue(report.contains("raijin-core"))
         assertTrue(report.contains("Simulated HUD failure"))
         assertTrue(report.contains("IllegalStateException"))
 
@@ -111,7 +111,7 @@ class ModulesDevAndCommandsOverhaulTest {
                 switchProfile = { p -> events.add("profile:$p") },
                 reloadModuleById = { id -> events.add("reload:$id") },
                 profileSuggestions = { listOf("M7", "Default", "Kuudra") },
-                moduleIdSuggestions = { listOf("noammaddons", "platform-core") },
+                moduleIdSuggestions = { listOf("noammaddons", "raijin-core") },
             ),
         )
 

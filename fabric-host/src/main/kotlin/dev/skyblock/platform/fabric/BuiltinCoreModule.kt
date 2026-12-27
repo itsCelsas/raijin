@@ -18,12 +18,12 @@ import dev.skyblock.platform.sdk.VanillaHudElement
 import dev.skyblock.platform.sdk.VanillaHudOverride
 
 /**
- * Built-in Strata Core module providing flagship 2040 glass Economy & HUD widgets using
- * Strata's native-DPI Inter + Geist Mono typography and analytical SDF surfaces.
+ * Built-in Raijin Core module providing flagship 2040 glass Economy & HUD widgets using
+ * Raijin's native-DPI Inter + Geist Mono typography and analytical SDF surfaces.
  */
 class BuiltinCoreModule : SkyblockModule {
-    override val id: String = "platform-core"
-    override val name: String = StrataBrand.CORE_MODULE_NAME
+    override val id: String = "raijin-core"
+    override val name: String = RaijinBrand.CORE_MODULE_NAME
     override val version: String = "1.0.0"
 
     override fun features(): List<SkyblockFeature> = listOf(
@@ -37,7 +37,7 @@ class BuiltinCoreModule : SkyblockModule {
             id = "hud.stats_bar",
             canonical = true,
             name = "Stats Bar",
-            description = "Glass Strata HP, Defense, and Mana HUD bar with live segmented meters.",
+            description = "Glass Raijin HP, Defense, and Mana HUD bar with live segmented meters.",
             category = FeatureCategory.ECONOMY_HUD,
             hudAnchors = listOf("hud.stats_bar.main"),
         )
@@ -261,7 +261,7 @@ class BuiltinCoreModule : SkyblockModule {
             id = "hud.scoreboard_theme",
             canonical = true,
             name = "Scoreboard Theme",
-            description = "Replaces the vanilla sidebar with a glass, repositionable Strata HUD widget.",
+            description = "Replaces the vanilla sidebar with a glass, repositionable Raijin HUD widget.",
             category = FeatureCategory.ECONOMY_HUD,
             hudAnchors = listOf("hud.scoreboard.main"),
         )

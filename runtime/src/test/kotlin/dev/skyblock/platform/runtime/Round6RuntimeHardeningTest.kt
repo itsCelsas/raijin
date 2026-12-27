@@ -190,11 +190,11 @@ class Round6RuntimeHardeningTest {
     }
 
     @Test
-    fun `StrataConfigStore rejects fractional schemaVersion instead of silently truncating`(@TempDir dir: Path) {
-        val cfgFile = StrataConfigStore.configFile(dir)
+    fun `RaijinConfigStore rejects fractional schemaVersion instead of silently truncating`(@TempDir dir: Path) {
+        val cfgFile = RaijinConfigStore.configFile(dir)
         Files.writeString(cfgFile, """{"schemaVersion": 1.5, "activeProfileName": "Default"}""")
         var backedUp = false
-        val outcome = StrataConfigStore.loadWithOutcome(dir) { _, _ -> backedUp = true }
+        val outcome = RaijinConfigStore.loadWithOutcome(dir) { _, _ -> backedUp = true }
         assertNull(outcome.state)
         assertNull(outcome.unsupportedFutureSchemaVersion)
         assertTrue(backedUp, "Fractional schemaVersion 1.5 must be treated as malformed JSON, not truncated to 1")

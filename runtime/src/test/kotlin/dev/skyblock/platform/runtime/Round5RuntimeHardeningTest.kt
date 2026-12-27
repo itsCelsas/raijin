@@ -172,11 +172,11 @@ class Round5RuntimeHardeningTest {
         // Verify schemaVersion exceeding Int.MAX_VALUE does not throw NumberFormatException or quarantine
         val hugeDir = dir.resolve("huge-schema")
         Files.createDirectories(hugeDir)
-        val cfgFile = StrataConfigStore.configFile(hugeDir)
+        val cfgFile = RaijinConfigStore.configFile(hugeDir)
         val hugeJson = """{"schemaVersion": 999999999999, "activeProfileName": "Future"}"""
         Files.writeString(cfgFile, hugeJson)
         var quarantined = false
-        val outcome = StrataConfigStore.loadWithOutcome(hugeDir) { _, _ -> quarantined = true }
+        val outcome = RaijinConfigStore.loadWithOutcome(hugeDir) { _, _ -> quarantined = true }
         assertNull(outcome.state)
         assertEquals(999999999999L, outcome.unsupportedFutureSchemaVersion)
         assertFalse(quarantined)
@@ -209,7 +209,7 @@ class Round5RuntimeHardeningTest {
         assertTrue(runtime.hasUnsavedConfigMutations())
         runtime.shutdown()
 
-        val reloaded = StrataConfigStore.load(dir)
+        val reloaded = RaijinConfigStore.load(dir)
         assertEquals("after-save", reloaded?.uiPreferences?.get("phase"))
     }
 }

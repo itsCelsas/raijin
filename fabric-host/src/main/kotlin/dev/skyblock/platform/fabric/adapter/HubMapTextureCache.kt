@@ -22,13 +22,13 @@ object HubMapTextureCache {
     private const val TARGET_HEIGHT = 896
     const val MAX_SOURCE_DIMENSION = 4096
     const val MAX_SOURCE_PIXELS = 16_777_216L // 4096 x 4096
-    private val TEXTURE_ID: Identifier = Identifier.fromNamespaceAndPath("skyblock-platform", "dynamic/hub_map")
+    private val TEXTURE_ID: Identifier = Identifier.fromNamespaceAndPath("raijin", "dynamic/hub_map")
 
     private data class Sig(val key: String, val hash: Int, val cropMode: Boolean)
     private data class ReadyImage(val sig: Sig, val image: NativeImage?)
 
     private val decodeExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "strata-hubmap-decoder").apply { isDaemon = true }
+        Thread(r, "raijin-hubmap-decoder").apply { isDaemon = true }
     }
 
     private var cachedSig: Sig? = null
@@ -51,7 +51,7 @@ object HubMapTextureCache {
                 releaseTextureOnly(mc)
                 var dyn: DynamicTexture? = null
                 try {
-                    dyn = DynamicTexture({ "skyblock-platform-hub-map-${sig.key}" }, ready.image)
+                    dyn = DynamicTexture({ "raijin-hub-map-${sig.key}" }, ready.image)
                     mc.textureManager.register(TEXTURE_ID, dyn)
                 } catch (_: Throwable) {
                     if (dyn != null) {

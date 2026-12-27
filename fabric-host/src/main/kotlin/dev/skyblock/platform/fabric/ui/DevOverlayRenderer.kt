@@ -38,15 +38,15 @@ class DevOverlayRenderer(
         UiDrawPrimitives.fillTopRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), headerH.toFloat(), 7f, tokens.headerBackground)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 1, cr.y + headerH, cr.w - 2, 0xFF232630.toInt())
 
-        // Header: Strata emblem + module id + reload ms
-        UiDrawPrimitives.drawStrataEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
+        // Header: Raijin emblem + module id + reload ms
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
         val reloadLabel = "${snap.lastReloadMs}ms"
         val reloadW = canvas.measureText(reloadLabel, metaScale)
         val hdrTextY = cr.y + (headerH - canvas.lineHeight(textScale)) / 2f
         val hdrMetaY = cr.y + (headerH - canvas.lineHeight(metaScale)) / 2f
         UiDrawPrimitives.drawTextTruncated(
             canvas,
-            snap.activeDevModuleId ?: "strata-dev",
+            snap.activeDevModuleId ?: "raijin-dev",
             (cr.x + 24).toFloat(),
             hdrTextY,
             cr.w - 38 - reloadW,
@@ -128,7 +128,7 @@ class DevOverlayRenderer(
         // Footer hint
         val fDivY = cr.bottom - footerH
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 8, fDivY, cr.w - 16, 0xFF1D2029.toInt())
-        val hint = "/strata dev to hide"
+        val hint = "/raijin dev to hide"
         val hintW = canvas.measureText(hint, metaScale)
         val hintX = (cr.centerX - hintW / 2).coerceAtLeast(cr.x + 8)
         UiDrawPrimitives.drawTextTruncated(
@@ -154,9 +154,9 @@ class DevOverlayRenderer(
 
         val thTextY = tr.y + (termHdrH - canvas.lineHeight(textScale)) / 2f
         val thMetaY = tr.y + (termHdrH - canvas.lineHeight(metaScale)) / 2f
-        val diagTitle = "Strata Dev (${snap.diagnostics.size})"
+        val diagTitle = "Raijin Dev (${snap.diagnostics.size})"
         canvas.drawStyledText(diagTitle, (tr.x + 11).toFloat(), thTextY, 0xFFEDF0F5.toInt(), textScale, bold = true)
-        val consoleHint = "/strata dev console"
+        val consoleHint = "/raijin dev console"
         val hintCW = canvas.measureText(consoleHint, metaScale)
         canvas.drawText(consoleHint, (tr.right - 10 - hintCW).toFloat(), thMetaY, 0xFF6B758A.toInt(), metaScale)
 

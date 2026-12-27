@@ -171,7 +171,7 @@ class HudAndKeybindDialogOverhaulTest {
     fun `rendered HUD widget coordinates match HUD Editor selection bounds pixel-for-pixel across GUI scales 1 to 4`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         val hud = HudEditorController(runtime)
         val statsReg = hud.widgets().first { it.widget.anchorKey == "hud.stats_bar.main" }
@@ -218,14 +218,14 @@ class HudAndKeybindDialogOverhaulTest {
     fun `built-in Stats Bar and Scoreboard support Glass Minimal No Background styles and Scoreboard omits trailing colons`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
-        runtime.enableFeature("platform-core", "hud.scoreboard_theme")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.scoreboard_theme")
 
-        val statsStyle = runtime.getFeatureSchema("platform-core", "hud.stats_bar").field("style") as? DropdownField
+        val statsStyle = runtime.getFeatureSchema("raijin-core", "hud.stats_bar").field("style") as? DropdownField
         assertNotNull(statsStyle, "Stats Bar must expose a surface style dropdown")
         assertEquals(listOf("Glass", "Minimal", "No Background"), statsStyle!!.options)
 
-        val sbStyle = runtime.getFeatureSchema("platform-core", "hud.scoreboard_theme").field("style") as? DropdownField
+        val sbStyle = runtime.getFeatureSchema("raijin-core", "hud.scoreboard_theme").field("style") as? DropdownField
         assertNotNull(sbStyle, "Scoreboard must expose a surface style dropdown")
         assertEquals(listOf("Glass", "Minimal", "No Background"), sbStyle!!.options)
 
@@ -241,8 +241,8 @@ class HudAndKeybindDialogOverhaulTest {
     fun `HUD Studio dock is compact and clears vanilla hotbar and default Scoreboard at Scale 3`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
-        runtime.enableFeature("platform-core", "hud.scoreboard_theme")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.scoreboard_theme")
 
         val hud = HudEditorController(runtime)
         val bar = hud.computeBottomBarLayout(640, 360)

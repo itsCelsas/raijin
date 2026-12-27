@@ -170,29 +170,29 @@ class Round3RuntimeHardeningTest {
     }
 
     @Test
-    fun `StrataConfigStore does not quarantine newer schemaVersion and sanitizes NaN doubles`(@TempDir dir: Path) {
-        val cfgFile = StrataConfigStore.configFile(dir)
+    fun `RaijinConfigStore does not quarantine newer schemaVersion and sanitizes NaN doubles`(@TempDir dir: Path) {
+        val cfgFile = RaijinConfigStore.configFile(dir)
         Files.writeString(cfgFile, """{"schemaVersion": 99, "activeProfileName": "Future"}""")
         var quarantined = false
-        val loaded = StrataConfigStore.load(dir) { _, _ -> quarantined = true }
+        val loaded = RaijinConfigStore.load(dir) { _, _ -> quarantined = true }
         assertNull(loaded)
         assertFalse(quarantined, "Future schemaVersion must not be quarantined as corrupt")
         assertTrue(Files.isRegularFile(cfgFile), "Original future config file must remain intact")
 
         // Now verify NaN / Infinity in HudAnchor and DoubleRangeValue serialize and deserialize safely
-        val profile = StrataConfigStore.newThreadSafeProfile("Default")
+        val profile = RaijinConfigStore.newThreadSafeProfile("Default")
         profile.hudAnchors["a"] = HudAnchor("a", Double.NaN, Double.POSITIVE_INFINITY, Double.NaN, true, false)
         profile.featureConfigs["m:f"] = mutableMapOf("r" to DoubleRangeValue(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY))
-        StrataConfigStore.save(
+        RaijinConfigStore.save(
             dir,
-            PersistedStrataState(
+            PersistedRaijinState(
                 activeProfileName = "Default",
                 uiTint = dev.skyblock.platform.sdk.GeneralUiTintConfig(),
                 profiles = linkedMapOf("Default" to profile),
                 uiPreferences = linkedMapOf(),
             )
         )
-        val reloaded = StrataConfigStore.load(dir)
+        val reloaded = RaijinConfigStore.load(dir)
         assertNotNull(reloaded)
         val anchor = reloaded!!.profiles["Default"]!!.hudAnchors["a"]!!
         assertTrue(anchor.x.isFinite() && anchor.y.isFinite() && anchor.scale.isFinite())

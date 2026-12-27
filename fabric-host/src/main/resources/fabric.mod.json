@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "skyblock-platform",
+  "id": "raijin",
   "version": "${version}",
   "name": "Raijin",
   "description": "Your home for everything SkyBlock.",
@@ -8,7 +8,7 @@
     "Raijin Contributors"
   ],
   "license": "MIT",
-  "icon": "assets/skyblock-platform/icon.png",
+  "icon": "assets/raijin/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": [
@@ -19,7 +19,7 @@
     ]
   },
   "mixins": [
-    "skyblock-platform.mixins.json"
+    "raijin.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.20.0",

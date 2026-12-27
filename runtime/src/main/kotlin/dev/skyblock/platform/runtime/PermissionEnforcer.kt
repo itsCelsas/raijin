@@ -95,7 +95,7 @@ class ScopedStorageImpl(
             val it = stream.iterator()
             while (it.hasNext()) {
                 val p = it.next()
-                if (Files.isRegularFile(p) && !p.fileName.toString().endsWith(".strata.tmp")) {
+                if (Files.isRegularFile(p) && !p.fileName.toString().endsWith(".raijin.tmp")) {
                     total += runCatching { Files.size(p) }.getOrDefault(0L)
                 }
             }
@@ -115,7 +115,7 @@ class ScopedStorageImpl(
                 )
             }
             Files.createDirectories(path.parent)
-            val tmp = path.parent.resolve("${path.fileName}.${UUID.randomUUID()}.strata.tmp")
+            val tmp = path.parent.resolve("${path.fileName}.${UUID.randomUUID()}.raijin.tmp")
             try {
                 Files.write(tmp, bytes)
                 try {
@@ -169,7 +169,7 @@ class ScopedStorageImpl(
         if (!Files.isDirectory(dir)) return emptyList()
         return Files.list(dir).use { stream ->
             stream.map { it.fileName.toString() }
-                .filter { !it.endsWith(".strata.tmp") }
+                .filter { !it.endsWith(".raijin.tmp") }
                 .sorted()
                 .toList()
         }
@@ -918,7 +918,7 @@ class HostScheduler(
 
         fun newDaemonExecutor(): ExecutorService =
             Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("skyblock-platform-vworker-", 0L).factory()
+                Thread.ofVirtual().name("raijin-vworker-", 0L).factory()
             )
     }
 }

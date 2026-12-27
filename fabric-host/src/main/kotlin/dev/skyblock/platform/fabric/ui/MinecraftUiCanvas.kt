@@ -184,14 +184,14 @@ class GuiGraphicsUiCanvas(
     override fun drawHorizontalAlphaRamp(x: Int, y: Int, w: Int, h: Int, opaqueRgb: Int): Boolean =
         UiSurfaceTextureAtlas.drawHorizontalAlphaRamp(graphics, x, y, w, h, opaqueRgb)
 
-    override fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean {
+    override fun drawRaijinLogo(x: Float, y: Float, size: Float): Boolean {
         val s = size.roundToInt().coerceAtLeast(8)
         val physPx = s * pixelDensity.coerceIn(1, 4)
         val (tex, texSize) = when {
-            physPx <= 36 -> STRATA_MARK_32_TEXTURE to 32
-            physPx <= 64 -> STRATA_MARK_48_TEXTURE to 48
-            physPx <= 112 -> STRATA_MARK_96_TEXTURE to 96
-            else -> STRATA_MARK_128_TEXTURE to 128
+            physPx <= 36 -> RAIJIN_MARK_32_TEXTURE to 32
+            physPx <= 64 -> RAIJIN_MARK_48_TEXTURE to 48
+            physPx <= 112 -> RAIJIN_MARK_96_TEXTURE to 96
+            else -> RAIJIN_MARK_128_TEXTURE to 128
         }
         graphics.blit(
             RenderPipelines.GUI_TEXTURED,
@@ -359,14 +359,14 @@ class GuiGraphicsUiCanvas(
     }
 
     companion object {
-        private const val NS = "skyblock-platform"
+        private const val NS = "raijin"
         private const val TOTAL_STYLE_SLOTS = 4 * 5 * 5 // 4 densities x 5 families x 5 tiers = 100
         private const val MAX_TEXT_CACHE = 384
 
-        private val STRATA_MARK_32_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_32.png")
-        private val STRATA_MARK_48_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark.png")
-        private val STRATA_MARK_96_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_96.png")
-        private val STRATA_MARK_128_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/strata_mark_128.png")
+        private val RAIJIN_MARK_32_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/raijin_mark_32.png")
+        private val RAIJIN_MARK_48_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/raijin_mark.png")
+        private val RAIJIN_MARK_96_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/raijin_mark_96.png")
+        private val RAIJIN_MARK_128_TEXTURE: Identifier = Identifier.fromNamespaceAndPath(NS, "textures/gui/raijin_mark_128.png")
 
         private val TIER_NAMES = arrayOf("xs", "sm", "md", "lg", "xl")
 
@@ -380,7 +380,7 @@ class GuiGraphicsUiCanvas(
             val famIdx = rem / 5
             val tierIdx = rem % 5
             val famId = UiFontFamily.entries[famIdx].id
-            fontStyle("strata_${famId}_${TIER_NAMES[tierIdx]}_${density}x")
+            fontStyle("raijin_${famId}_${TIER_NAMES[tierIdx]}_${density}x")
         }
 
         // Lock-free, thread-confined text caches for the render thread (zero monitor contention)

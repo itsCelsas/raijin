@@ -18,8 +18,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Event-driven zero-latency SDL3 mouse button press hook for Strata feature keybinds
- * and interactive HUD widget clicks on open non-Strata screens.
+ * Event-driven zero-latency SDL3 mouse button press hook for Raijin feature keybinds
+ * and interactive HUD widget clicks on open non-Raijin screens.
  */
 @Mixin(MouseHandler.class)
 public abstract class MouseHandlerMixin {
@@ -56,7 +56,7 @@ public abstract class MouseHandlerMixin {
     }
 
     @Inject(method = "onButton", at = @At("TAIL"))
-    private void strata$onMouseButton(long window, MouseButtonInfo buttonInfo, int action, CallbackInfo ci) {
+    private void raijin$onMouseButton(long window, MouseButtonInfo buttonInfo, int action, CallbackInfo ci) {
         if (action != 1) return; // 1 = PRESS
         if (this.minecraft.gui.screen() != null || !this.minecraft.isWindowActive()) return;
         int btn = buttonInfo.button();

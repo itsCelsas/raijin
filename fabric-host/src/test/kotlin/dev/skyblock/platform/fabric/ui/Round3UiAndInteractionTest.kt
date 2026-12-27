@@ -6,8 +6,8 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
 import dev.skyblock.platform.fabric.BuiltinCoreModule
 import dev.skyblock.platform.fabric.SkyblockPlatformMod
-import dev.skyblock.platform.fabric.StrataBrand
-import dev.skyblock.platform.fabric.StrataCommandActions
+import dev.skyblock.platform.fabric.RaijinBrand
+import dev.skyblock.platform.fabric.RaijinCommandActions
 import dev.skyblock.platform.registry.ModuleRegistryIndex
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.sdk.CanonicalSlots
@@ -29,7 +29,7 @@ class Round3UiAndInteractionTest {
     fun `HUD editor hint pill never collides with default Stats Bar at 640x360 853x480 or 960x540`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         val hud = HudEditorController(runtime)
         val statsReg = hud.widgets().first { it.widget.anchorKey == "hud.stats_bar.main" }
 
@@ -52,7 +52,7 @@ class Round3UiAndInteractionTest {
     fun `HUD editor atomic reset undo profile clear and 2-step reset confirm`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         val hud = HudEditorController(runtime)
 
         // Move Stats Bar and confirm 2-step reset
@@ -129,15 +129,15 @@ class Round3UiAndInteractionTest {
     }
 
     @Test
-    fun `StrataBrand profile subcommands have zero ambiguity and show usage without argument`() {
+    fun `RaijinBrand profile subcommands have zero ambiguity and show usage without argument`() {
         val dispatcher = CommandDispatcher<Any>()
         val usageCalls = mutableListOf<String>()
         val switched = mutableListOf<String>()
-        StrataBrand.registerClientCommands(
+        RaijinBrand.registerClientCommands(
             dispatcher = dispatcher,
             literal = { LiteralArgumentBuilder.literal(it) },
             argument = { name, type -> RequiredArgumentBuilder.argument(name, type) },
-            actions = StrataCommandActions(
+            actions = RaijinCommandActions(
                 openClickGui = {},
                 openHudEditor = {},
                 openModules = {},
@@ -148,13 +148,13 @@ class Round3UiAndInteractionTest {
             ),
         )
 
-        dispatcher.execute("strata profile use", Any())
-        dispatcher.execute("strata profile create", Any())
-        dispatcher.execute("strata profile delete", Any())
+        dispatcher.execute("raijin profile use", Any())
+        dispatcher.execute("raijin profile create", Any())
+        dispatcher.execute("raijin profile delete", Any())
         assertEquals(3, usageCalls.size)
         assertTrue(switched.isEmpty(), "Bare 'profile use' must never fall through to switchProfile('use')")
 
-        dispatcher.execute("strata profile use M7", Any())
+        dispatcher.execute("raijin profile use M7", Any())
         assertEquals(listOf("M7"), switched)
     }
 

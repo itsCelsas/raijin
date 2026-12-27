@@ -60,7 +60,7 @@ class Round4UiAndInteractionTest {
     fun `profile creation copies current config rejects duplicates with inline error and outside click cancels draft`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         val ctrl = ClickGuiController(runtime, ModuleRegistryIndex())
         val mods = ModulesOverlayController(runtime, ModuleRegistryIndex())
@@ -89,7 +89,7 @@ class Round4UiAndInteractionTest {
         assertEquals("SlayersR4", runtime.activeProfileName)
         assertEquals(
             dev.skyblock.platform.sdk.LifecycleState.ENABLED,
-            runtime.featureState("platform-core", "hud.stats_bar"),
+            runtime.featureState("raijin-core", "hud.stats_bar"),
             "New profile created from popover must copy current enabled features",
         )
 
@@ -174,7 +174,7 @@ class Round4UiAndInteractionTest {
     fun `HUD editor top dock dodges Stats Bar Bot overrides auto-flip and external profile change clears undo`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         runtime.createProfile("M7", copyFromCurrent = true)
 
         val hud = HudEditorController(runtime)
@@ -200,7 +200,7 @@ class Round4UiAndInteractionTest {
         hud.toggleToolbarPosition()
         assertFalse(hud.isToolbarAtTop(), "Clicking 'Bot' while auto-flipped must actually return toolbar to bottom")
 
-        // External profile switch (e.g. from ClickGUI or /strata profile) must clear HUD undo stack!
+        // External profile switch (e.g. from ClickGUI or /raijin profile) must clear HUD undo stack!
         assertTrue(hud.canUndo)
         runtime.switchProfile("M7")
         assertFalse(hud.canUndo, "Undo stack must auto-clear when profile changes outside HUD Editor")

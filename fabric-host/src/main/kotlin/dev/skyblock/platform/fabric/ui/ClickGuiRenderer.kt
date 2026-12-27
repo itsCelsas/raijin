@@ -4,7 +4,7 @@ import dev.skyblock.platform.registry.RegistryRelease
 import kotlin.math.roundToInt
 
 /**
- * Modular coordinator for Strata's 2040 Command Center ClickGUI.
+ * Modular coordinator for Raijin's 2040 Command Center ClickGUI.
  * Delegates all pane rendering to focused sub-renderers:
  * - [ClickGuiSidebarRenderer]
  * - [ClickGuiFeatureGridRenderer]
@@ -98,7 +98,7 @@ class ClickGuiRenderer(
         controller.layoutForViewport(viewportWidth, viewportHeight)
 
         val cfg = controller.runtime.currentConfig()
-        val pal = StrataPalette.from(controller.runtime.currentTokens(), cfg.panelOpacity, cfg.surfaceTintIntensity)
+        val pal = RaijinPalette.from(controller.runtime.currentTokens(), cfg.panelOpacity, cfg.surfaceTintIntensity)
         frameCtx.palette = pal
 
         // 1. Real Vulkan/OpenGL backdrop blur + translucent scrim tuned to panelOpacity

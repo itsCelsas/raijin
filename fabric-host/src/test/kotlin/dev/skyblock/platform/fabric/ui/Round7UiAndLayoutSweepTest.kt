@@ -63,7 +63,7 @@ class Round7UiAndLayoutSweepTest {
                         SliderField("scale", "Scale", min = 0.5, max = 2.5, step = 0.1, defaultValue = 1.0, unitSuffix = "x"),
                         ColorField("tint", "Tint Color", defaultValue = 0xCC5B9CF6.toInt(), allowAlpha = true),
                         DropdownField("mode", "Render Mode", options = listOf("Classic", "Minimal", "2040 Glass"), defaultValue = "2040 Glass"),
-                        TextField("label", "Custom Label", defaultValue = "Strata"),
+                        TextField("label", "Custom Label", defaultValue = "Raijin"),
                         KeybindField("hotkey", "Action Key", defaultValue = if (idx == 0) 9 else -1),
                     ),
                 )
@@ -78,7 +78,7 @@ class Round7UiAndLayoutSweepTest {
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(makeRichModule("mod-a", "Alpha Pack", "M"), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(makeRichModule("mod-b", "Beta Pack", "M"), ModuleChannel.LOCAL_DEV)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         runtime.enableFeature("mod-a", "dungeon.map")
 
         val ctrl = ClickGuiController(runtime, registry)
@@ -206,20 +206,20 @@ class Round7UiAndLayoutSweepTest {
         val ctrl = ClickGuiController(runtime, registry)
 
         // 1. Caret editing (Left, Right, Home, End, Delete, insert in middle, Ctrl+A replace)
-        val textField = TextField("label", "Custom Label", defaultValue = "Strata")
+        val textField = TextField("label", "Custom Label", defaultValue = "Raijin")
         ctrl.beginTextFieldEdit("mod-a", "dungeon.map", textField)
         val ed = ctrl.activeTextEdit!!
-        assertEquals("Strata", ed.buffer)
+        assertEquals("Raijin", ed.buffer)
         assertEquals(6, ed.caretIndex)
-        ctrl.moveTextEditCaret(-2) // "Stra|ta"
+        ctrl.moveTextEditCaret(-2) // "Raij|in"
         assertEquals(4, ed.caretIndex)
-        ctrl.appendTextEditChar("X") // "StraX|ta"
-        assertEquals("StraXta", ed.buffer)
-        ctrl.deleteForwardTextEdit() // "StraX|a"
-        assertEquals("StraXa", ed.buffer)
+        ctrl.appendTextEditChar("X") // "RaijX|in"
+        assertEquals("RaijXin", ed.buffer)
+        ctrl.deleteForwardTextEdit() // "RaijX|n"
+        assertEquals("RaijXn", ed.buffer)
         ctrl.moveTextEditCaretToEdge(end = false)
         ctrl.appendTextEditChar("1")
-        assertEquals("1StraXa", ed.buffer)
+        assertEquals("1RaijXn", ed.buffer)
         ctrl.selectAllTextEdit()
         ctrl.appendTextEditChar("Fresh")
         assertEquals("Fresh", ed.buffer)
@@ -227,8 +227,8 @@ class Round7UiAndLayoutSweepTest {
         assertEquals("Fresh", runtime.getFeatureConfig("mod-a", "dungeon.map")!!.getString("label", ""))
 
         // 2. Keybind conflict detection & search indexing
-        runtime.getFeatureConfig("mod-a", "dungeon.map")!!.set("_strata_toggle_keybind", 16) // 'M'
-        runtime.getFeatureConfig("mod-a", "mod-a_feat_1")!!.set("_strata_toggle_keybind", 16) // 'M' conflict
+        runtime.getFeatureConfig("mod-a", "dungeon.map")!!.set("_raijin_toggle_keybind", 16) // 'M'
+        runtime.getFeatureConfig("mod-a", "mod-a_feat_1")!!.set("_raijin_toggle_keybind", 16) // 'M' conflict
         val audit = ctrl.allKeybindEntries()
         assertTrue(audit.any { it.keyCode == 16 && it.conflictsWith.isNotEmpty() }, "Duplicate M bind must flag conflict")
         assertTrue(ctrl.keybindConflictCount() >= 2)
@@ -271,7 +271,7 @@ class Round7UiAndLayoutSweepTest {
     fun `HUD Studio toolbar has zero collisions down to 285x160 and supports grid snap, coalesced undo, relative anchors, and Bot preservation`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         val hud = HudEditorController(runtime)
         val renderer = HudEditorRenderer(runtime, hud)
         val canvas = makeTestCanvas()

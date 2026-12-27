@@ -5,7 +5,7 @@ import dev.skyblock.platform.sdk.UiThemeTokens
 import kotlin.math.roundToInt
 
 /**
- * Renderer for Strata's 2040 Spatial HUD Studio:
+ * Renderer for Raijin's 2040 Spatial HUD Studio:
  * - Subtle alignment grid + Vanilla safe-zone guides (Hotbar, Bossbar, Chat) during drag
  * - High-contrast magnetic snap lines + Figma-style pixel-distance callouts
  * - Floating Selected Widget Inspector Pill (tabular Geist Mono readout + Center H/V + Settings)
@@ -25,7 +25,7 @@ class HudEditorRenderer(
     ) {
         val tokens = runtime.currentTokens()
         val cfg = runtime.currentConfig()
-        val pal = StrataPalette.from(tokens, cfg.panelOpacity.coerceAtLeast(0.84), cfg.surfaceTintIntensity)
+        val pal = RaijinPalette.from(tokens, cfg.panelOpacity.coerceAtLeast(0.84), cfg.surfaceTintIntensity)
         val density = UiDensityProfile.forViewport(viewportWidth, viewportHeight)
 
         // 0. Optional subtle alignment grid overlay
@@ -227,7 +227,7 @@ class HudEditorRenderer(
     private fun renderSelectedInspectorPill(
         canvas: UiCanvas,
         pill: HudSelectedInspectorLayout,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         viewportWidth: Int,
         viewportHeight: Int,
         mouseX: Int,
@@ -261,12 +261,12 @@ class HudEditorRenderer(
         drawMiniBtn(pill.settingsRect, UiIcon.SETTINGS, "Open Feature Settings")
     }
 
-    private fun renderShortcutsHelpPopover(canvas: UiCanvas, pal: StrataPalette, vw: Int, vh: Int) {
+    private fun renderShortcutsHelpPopover(canvas: UiCanvas, pal: RaijinPalette, vw: Int, vh: Int) {
         val r = controller.computeShortcutsHelpRect(vw, vh) ?: return
         UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 8f, offsetY = 4f, spread = 10f, maxAlpha = 0x8A)
         UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 8f, pal.popoverBg, pal.borderStrong, sheenAlpha = 0x0E, rimAlpha = 0x20)
 
-        canvas.drawFontText("Strata HUD Shortcuts", (r.x + 10).toFloat(), (r.y + 8).toFloat(), pal.textPrimary, 0.84f, shadow = false, family = UiFontFamily.SEMIBOLD)
+        canvas.drawFontText("Raijin HUD Shortcuts", (r.x + 10).toFloat(), (r.y + 8).toFloat(), pal.textPrimary, 0.84f, shadow = false, family = UiFontFamily.SEMIBOLD)
         UiDrawPrimitives.drawHorizontalDivider(canvas, r.x + 8, r.y + 23, r.w - 16, pal.borderSubtle)
 
         val rows = listOf(
@@ -300,7 +300,7 @@ class HudEditorRenderer(
         canvas: UiCanvas,
         menu: HudContextMenuState,
         tokens: UiThemeTokens,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         viewportWidth: Int,
         viewportHeight: Int,
         mouseX: Int,
@@ -422,7 +422,7 @@ class HudEditorRenderer(
     private fun renderHiddenDrawer(
         canvas: UiCanvas,
         tokens: UiThemeTokens,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         viewportWidth: Int,
         viewportHeight: Int,
         mouseX: Int,
@@ -482,7 +482,7 @@ class HudEditorRenderer(
     private fun renderBottomBar(
         canvas: UiCanvas,
         tokens: UiThemeTokens,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         viewportWidth: Int,
         viewportHeight: Int,
         mouseX: Int,
@@ -496,10 +496,10 @@ class HudEditorRenderer(
         UiDrawPrimitives.drawGlassSurface(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 10f, pal.popoverBg, pal.borderStrong, sheenAlpha = 0x10, rimAlpha = 0x24)
 
         val emblemSize = if (r.h <= 26) 13f else 15f
-        UiDrawPrimitives.drawStrataEmblem(canvas, (r.x + 7).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (r.x + 7).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
         if (bar.showBrandLabel) {
             canvas.drawFontText(
-                "Strata HUD",
+                "Raijin HUD",
                 (r.x + 25).toFloat(),
                 r.y + (r.h - canvas.lineHeight(0.78f)) / 2f,
                 pal.textPrimary,
@@ -601,7 +601,7 @@ class HudEditorRenderer(
 
         // Compact Profile chip
         val profHov = bar.profileRect.contains(mouseX.toDouble(), mouseY.toDouble())
-        if (profHov) hoveredDockTooltip = bar.profileRect to ("Profile: ${runtime.activeProfileName}" to "Click to cycle active Strata profile.")
+        if (profHov) hoveredDockTooltip = bar.profileRect to ("Profile: ${runtime.activeProfileName}" to "Click to cycle active Raijin profile.")
         UiDrawPrimitives.fillRoundedRect(
             canvas, bar.profileRect.x.toFloat(), bar.profileRect.y.toFloat(), bar.profileRect.w.toFloat(), bar.profileRect.h.toFloat(), 5.5f,
             if (profHov) pal.cardHoverBg else pal.inputBg,

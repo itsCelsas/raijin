@@ -185,9 +185,9 @@ class Round7RuntimeSecurityAndLifecycleTest {
             assertTrue("Imported Tank" in runtime.availableProfiles())
 
             // Favorites persistence
-            assertTrue(runtime.toggleFavoriteFeature("strata-core", "core.stats_bar"))
-            assertTrue(runtime.isFavoriteFeature("strata-core", "core.stats_bar"))
-            assertFalse(runtime.toggleFavoriteFeature("strata-core", "core.stats_bar"))
+            assertTrue(runtime.toggleFavoriteFeature("raijin-core", "core.stats_bar"))
+            assertTrue(runtime.isFavoriteFeature("raijin-core", "core.stats_bar"))
+            assertFalse(runtime.toggleFavoriteFeature("raijin-core", "core.stats_bar"))
         } finally {
             runtime.shutdown()
         }

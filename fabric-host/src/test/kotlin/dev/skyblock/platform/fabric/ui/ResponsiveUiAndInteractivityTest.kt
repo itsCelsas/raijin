@@ -376,7 +376,7 @@ class ResponsiveUiAndInteractivityTest {
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(makeRichConfigModule(), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(makeSecondProvider(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         runtime.enableFeature("rich-config-mod", "dungeon.map")
 
         val hud = HudEditorController(runtime)
@@ -533,7 +533,7 @@ class ResponsiveUiAndInteractivityTest {
         val runtime = PlatformRuntime(tempDir.resolve("live-regressions"))
         val registry = ModuleRegistryIndex()
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         // Register a library LOCAL_DEV module BEFORE a feature-bearing LOCAL_DEV module
         val libMod = object : SkyblockModule {

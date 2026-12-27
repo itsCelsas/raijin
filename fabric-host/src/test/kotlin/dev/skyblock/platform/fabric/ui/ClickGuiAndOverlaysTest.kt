@@ -187,7 +187,7 @@ class ClickGuiAndOverlaysTest {
             alphaMixins = AlphaMixinMetadata(
                 targets = listOf("net.minecraft.client.gui.components.BossHealthOverlay"),
                 mcVersion = "26.3",
-                corePr = "platform-core#142",
+                corePr = "raijin-core#142",
                 mixinConfig = "kuudra-alpha.mixins.json",
             ),
         )

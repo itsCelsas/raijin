@@ -122,7 +122,7 @@ class Round6UiAndInteractionTest {
         }
         runtime.registerInMemoryModule(mod)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         val ctrl = ClickGuiController(runtime, ModuleRegistryIndex())
         runtime.getFeatureConfig("edit-mod", "f1")!!.set("scale", 1.8)

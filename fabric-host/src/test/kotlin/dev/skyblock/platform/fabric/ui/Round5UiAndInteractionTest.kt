@@ -16,7 +16,7 @@ class Round5UiAndInteractionTest {
     fun `hiding selected HUD widget clears selection and blocks ghost scale or nudge`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         runtime.registerInMemoryModule(BuiltinCoreModule())
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
 
         val hud = HudEditorController(runtime)
         val statsReg = hud.widgets().first { it.widget.anchorKey == "hud.stats_bar.main" }

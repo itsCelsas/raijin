@@ -4,7 +4,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Snapshot state for Strata's flagship Keybind Capture Dialog.
+ * Snapshot state for Raijin's flagship Keybind Capture Dialog.
  */
 data class KeybindCaptureModalState(
     val moduleId: String,
@@ -43,7 +43,7 @@ data class KeybindCaptureDialogLayout(
 )
 
 /**
- * Flagship Strata Keybind Capture Modal featuring a custom-drawn vector gaming mouse diagram
+ * Flagship Raijin Keybind Capture Modal featuring a custom-drawn vector gaming mouse diagram
  * with interactive zones for LMB (M1), RMB (M2), MMB (M3), Mouse 4 (Back), and Mouse 5 (Forward),
  * synchronized quick-bind pills, pulsing listening state, and live conflict detection.
  */
@@ -413,7 +413,7 @@ internal object KeybindCaptureDialog {
     private fun renderGamingMouseDiagram(
         canvas: UiCanvas,
         layout: KeybindCaptureDialogLayout,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         activeCode: Int,
         hoveredCode: Int?,
         conflictCode: Int?,
@@ -516,9 +516,9 @@ internal object KeybindCaptureDialog {
         // Register MMB click AFTER LMB/RMB so scroll wheel sits strictly on top in hit testing!
         ctx.addClick(mmb, UiClickLayer.KEYBIND_MODAL, onLeft = { controller.captureKeybindCode(-102) })
 
-        // Sculpted palm-rest contour + subtle glowing Strata emblem on mouse palm
+        // Sculpted palm-rest contour + subtle glowing Raijin emblem on mouse palm
         val emblemSize = (shellW * 0.24f).coerceIn(12f, 18f)
-        UiDrawPrimitives.drawStrataEmblem(canvas, shellX + (shellW - emblemSize) / 2f, shellY + lmb.h + (shellH - lmb.h - emblemSize) * 0.52f, emblemSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, shellX + (shellW - emblemSize) / 2f, shellY + lmb.h + (shellH - lmb.h - emblemSize) * 0.52f, emblemSize)
 
         // Left-flank protruding side buttons: M5 (Forward, upper) and M4 (Back, lower)
         fun drawSideThumbButton(code: Int, rect: UiRect, tag: String) {

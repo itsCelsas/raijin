@@ -8,14 +8,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Focused renderer for Strata's four Workspace panes:
+ * Focused renderer for Raijin's four Workspace panes:
  * 1. **Modules Browser**: 32x32 module identity tiles, Verified/Sandboxed trust badges, scannable capability chips,
  *    canonical conflict badges (`Replaces ...`), and responsive wrapped tabs/actions down to `320x240`
  * 2. **Theme & Scale Studio**: Live interactive Preview Card + mini Stats HUD pill, 4 curated Material Presets,
  *    accent swatches + custom picker, tint/opacity sliders, Reduced Motion & HUD Font toggles, shared chip-wrap math
  * 3. **Global Keybinds**: Searchable table of every toggle & action bind with live conflict warnings & 1-click rebind/clear
  * 4. **Dev & Profiler**: Defaults to `All Active`, top Telemetry Summary Strip (live FPS, 64-frame sparkline,
- *    Strata budget %, JVM heap MB), per-row mini-sparklines + inline toggles, responsive narrow columns
+ *    Raijin budget %, JVM heap MB), per-row mini-sparklines + inline toggles, responsive narrow columns
  */
 internal object ClickGuiWorkspacePanesRenderer {
 
@@ -709,7 +709,7 @@ internal object ClickGuiWorkspacePanesRenderer {
             if (tCard.bottom > bodyTop && tCard.y < bodyBottom) {
                 UiDrawPrimitives.drawGlassSurface(canvas, tCard.x.toFloat(), tCard.y.toFloat(), tCard.w.toFloat(), tCard.h.toFloat(), 8f, pal.cardBg, pal.borderSubtle)
                 val items = listOf(
-                    Triple("Strata Inter HUD Font", controller.useStrataHudFont, { controller.toggleStrataHudFont() }),
+                    Triple("Raijin Inter HUD Font", controller.useRaijinHudFont, { controller.toggleRaijinHudFont() }),
                     Triple("Reduced Motion", controller.reducedMotion, { controller.toggleReducedMotion() }),
                     Triple("Tint Module HUD Surfaces", controller.runtime.currentConfig().tintModuleHuds, { controller.toggleTintModuleHuds() }),
                 )
@@ -1048,8 +1048,8 @@ internal object ClickGuiWorkspacePanesRenderer {
         val liveFps = if (avgFrameMs > 0.1) (1000.0 / avgFrameMs).roundToInt().coerceIn(1, 999) else 120
         val allHealth = dev.allModuleFeatureHealth()
         val activeHealth = allHealth.filter { it.state == LifecycleState.ENABLED || it.state == LifecycleState.CRASHED_PAUSED }
-        val strataMs = activeHealth.sumOf { it.avgExecutionMs }
-        val budgetPct = ((strataMs / 16.67) * 100.0).coerceIn(0.0, 999.9)
+        val raijinMs = activeHealth.sumOf { it.avgExecutionMs }
+        val budgetPct = ((raijinMs / 16.67) * 100.0).coerceIn(0.0, 999.9)
         val rt = Runtime.getRuntime()
         val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
         val maxMb = rt.maxMemory() / (1024L * 1024L)
@@ -1058,7 +1058,7 @@ internal object ClickGuiWorkspacePanesRenderer {
         data class KpiSpec(val title: String, val value: String, val col: Int)
         val kpis = listOf(
             KpiSpec("FRAME RATE", "$liveFps FPS", if (liveFps >= 60) 0xFF3FB950.toInt() else 0xFFF59E0B.toInt()),
-            KpiSpec("STRATA BUDGET", String.format("%.2f%%", budgetPct), if (budgetPct < 5.0) pal.accent else 0xFFF59E0B.toInt()),
+            KpiSpec("RAIJIN BUDGET", String.format("%.2f%%", budgetPct), if (budgetPct < 5.0) pal.accent else 0xFFF59E0B.toInt()),
             KpiSpec("JVM HEAP", "${usedMb}MB", pal.textPrimary),
         )
         val valScale = if (compact) 0.80f else 0.92f
@@ -1095,7 +1095,7 @@ internal object ClickGuiWorkspacePanesRenderer {
                 ctx.requestTooltip(
                     "Frame-Time Telemetry (64f)",
                     String.format("Avg %.2f ms · %d FPS", avgFrameMs, liveFps),
-                    listOf("Heap: $usedMb / $maxMb MB", String.format("Strata total: %.3f ms (%.2f%% of 16.67ms budget)", strataMs, budgetPct)),
+                    listOf("Heap: $usedMb / $maxMb MB", String.format("Raijin total: %.3f ms (%.2f%% of 16.67ms budget)", raijinMs, budgetPct)),
                     null,
                     sparkRect,
                 )

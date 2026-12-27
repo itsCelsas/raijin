@@ -72,7 +72,7 @@ interface UiCanvas {
     fun drawSliderThumb(x: Float, y: Float, w: Float, h: Float, argb: Int = 0xFFFFFFFF.toInt()): Boolean = false
     fun drawAmbientGlow(cx: Float, cy: Float, radiusX: Float, radiusY: Float, argb: Int): Boolean = false
     fun drawHorizontalAlphaRamp(x: Int, y: Int, w: Int, h: Int, opaqueRgb: Int): Boolean = false
-    fun drawStrataLogo(x: Float, y: Float, size: Float): Boolean = false
+    fun drawRaijinLogo(x: Float, y: Float, size: Float): Boolean = false
     fun drawHsvSvSquare(x: Int, y: Int, w: Int, h: Int, hue: Float): Boolean = false
     fun drawHsvHueStrip(x: Int, y: Int, w: Int, h: Int): Boolean = false
     fun drawAlphaChecker(x: Int, y: Int, w: Int, h: Int): Boolean = false
@@ -108,7 +108,7 @@ interface UiCanvas {
 
 /**
  * High-DPI batched UI drawing primitives delivering flagship smooth corners, circular controls,
- * subtle depth shadows, vector icons, and the Strata 3-layer isometric emblem at 240+ FPS.
+ * subtle depth shadows, vector icons, and the Raijin 3-layer isometric emblem at 240+ FPS.
  */
 object UiDrawPrimitives {
 
@@ -407,42 +407,61 @@ object UiDrawPrimitives {
     }
 
     /**
-     * Draws the Strata 3-layer isometric brand emblem (derived from assets/icon.svg)
-     * in 10 batched physical-pixel quads so it stays crisp and ultra-fast.
+     * Draws the Raijin cracked-R and golden thunderbolt emblem (derived from assets/icon.svg).
+     * Uses the pre-rendered high-DPI texture on MinecraftUiCanvas and falls back to physical-pixel
+     * quads on headless canvases.
      */
-    fun drawStrataEmblem(canvas: UiCanvas, x: Float, y: Float, size: Float) {
-        if (canvas.drawStrataLogo(x, y, size)) return
+    fun drawRaijinEmblem(canvas: UiCanvas, x: Float, y: Float, size: Float) {
+        if (canvas.drawRaijinLogo(x, y, size)) return
         val d = canvas.pixelDensity.coerceIn(1, 4)
         val px = (x * d).roundToInt()
         val py = (y * d).roundToInt()
-        val ps = (size * d).roundToInt().coerceAtLeast(10)
-        val cx = px + ps / 2
-        val slabH = max(2, (ps * 0.16f).roundToInt())
-        val baseW = (ps * 0.84f).roundToInt().coerceAtLeast(8)
-        val midW = (ps * 0.84f).roundToInt().coerceAtLeast(8)
-        val topW = (ps * 0.76f).roundToInt().coerceAtLeast(6)
+        val ps = (size * d).roundToInt().coerceAtLeast(12)
+        val stroke = max(2, (ps * 0.14f).roundToInt())
+        val letterTop = py + (ps * 0.34f).roundToInt()
+        val letterBot = py + (ps * 0.92f).roundToInt()
+        val letterH = (letterBot - letterTop).coerceAtLeast(8)
+        val leftX = px + (ps * 0.14f).roundToInt()
+        val midBarY = letterTop + (letterH * 0.44f).roundToInt()
+        val rightX = px + (ps * 0.86f).roundToInt()
+        val gapLeft = px + (ps * 0.48f).roundToInt()
+        val gapRight = px + (ps * 0.64f).roundToInt()
+        val silverBright = 0xFFF2F5FB.toInt()
+        val silverMid = 0xFFB8C6DB.toInt()
+        val amber = 0xFFFFD13B.toInt()
+        val amberHot = 0xFFFFF8D6.toInt()
+        val amberRim = 0xFFFFE57F.toInt()
 
         canvas.withPhysicalPixels {
-            // Bottom stratum (Version Adapter Foundation - slate)
-            val y3 = py + (ps * 0.72f).roundToInt()
-            canvas.fillPhysicalRect(cx - baseW / 2, y3, baseW / 2, slabH, 0xFF2B3548.toInt())
-            canvas.fillPhysicalRect(cx, y3, baseW - baseW / 2, slabH, 0xFF42506A.toInt())
-            canvas.fillPhysicalRect(cx - baseW / 2 + 2, y3 - 1, (baseW - 4).coerceAtLeast(2), 1, 0xFF4E5E7C.toInt())
+            canvas.fillPhysicalRect(leftX, letterTop, stroke, letterH, silverMid)
+            canvas.fillPhysicalRect(leftX, letterTop, (gapLeft - leftX).coerceAtLeast(stroke), stroke, silverBright)
+            canvas.fillPhysicalRect(leftX, midBarY, (gapLeft - leftX - 1).coerceAtLeast(stroke), max(2, stroke - 1), silverBright)
+            canvas.fillPhysicalRect(gapLeft - 1, letterTop, 1, stroke, amberRim)
+            canvas.fillPhysicalRect(gapLeft - 2, midBarY, 1, max(2, stroke - 1), amberRim)
 
-            // Middle stratum (Host Core + Sandbox Boundary - cobalt)
-            val y2 = py + (ps * 0.46f).roundToInt()
-            canvas.fillPhysicalRect(cx - midW / 2, y2, midW / 2, slabH, 0xFF2A4D82.toInt())
-            canvas.fillPhysicalRect(cx, y2, midW - midW / 2, slabH, 0xFF487EC9.toInt())
-            canvas.fillPhysicalRect(cx - midW / 2 + 2, y2 - 1, (midW - 4).coerceAtLeast(2), 1, 0xFF609BE8.toInt())
+            val bowW = (rightX - gapRight).coerceAtLeast(stroke)
+            canvas.fillPhysicalRect(gapRight, letterTop, max(2, bowW - 1), stroke, silverBright)
+            canvas.fillPhysicalRect(rightX - stroke, letterTop + 1, stroke, (midBarY - letterTop + stroke - 1).coerceAtLeast(stroke), silverBright)
+            canvas.fillPhysicalRect(gapRight, midBarY, max(2, bowW - 1), max(2, stroke - 1), silverMid)
+            canvas.fillPhysicalRect(gapRight, letterTop, 1, stroke, amberRim)
+            val legSteps = max(2, (letterBot - (midBarY + stroke)).coerceAtLeast(2))
+            for (i in 0 until legSteps) {
+                val t = i.toFloat() / max(1, legSteps - 1)
+                val lx = (gapRight - 1 + t * (rightX - stroke - gapRight + 1)).roundToInt()
+                canvas.fillPhysicalRect(lx, midBarY + stroke + i, stroke, 1, silverMid)
+            }
 
-            // Top stratum (Sandboxed Module Slot Block - luminous Strata blue)
-            val y1 = py + (ps * 0.18f).roundToInt()
-            canvas.fillPhysicalRect(cx - topW / 2, y1 + slabH / 2, topW / 2, slabH, 0xFF3264B6.toInt())
-            canvas.fillPhysicalRect(cx, y1 + slabH / 2, topW - topW / 2, slabH, 0xFF5B9CF6.toInt())
-            canvas.fillPhysicalRect(cx - topW / 2 + 2, y1, (topW - 4).coerceAtLeast(4), max(2, slabH / 2 + 1), 0xFF8CC2FF.toInt())
-            // Recessed luminous center tile on top face
-            val coreW = max(3, (topW * 0.42f).roundToInt())
-            canvas.fillPhysicalRect(cx - coreW / 2, y1 + 1, coreW, max(1, slabH / 2), 0xF0EAF4FF.toInt())
+            val boltW = max(2, (ps * 0.13f).roundToInt())
+            val boltTopY = py + (ps * 0.04f).roundToInt()
+            val boltMidY = py + (ps * 0.30f).roundToInt()
+            val boltTipY = py + (ps * 0.62f).roundToInt()
+            val b1x = px + (ps * 0.64f).roundToInt()
+            val b2x = px + (ps * 0.54f).roundToInt()
+            val b3x = px + (ps * 0.58f).roundToInt()
+            canvas.fillPhysicalRect(b1x, boltTopY, boltW, max(2, (boltMidY - boltTopY) / 2 + 1), amberHot)
+            canvas.fillPhysicalRect(b2x, boltTopY + (boltMidY - boltTopY) / 2, boltW + 1, max(2, (boltMidY - boltTopY) / 2 + 1), amber)
+            canvas.fillPhysicalRect(b3x, boltMidY, boltW, max(2, (boltTipY - boltMidY) / 2 + 1), amberHot)
+            canvas.fillPhysicalRect(b2x + 1, boltMidY + (boltTipY - boltMidY) / 2, max(1, boltW - 1), max(2, (boltTipY - boltMidY) / 2 + 1), amber)
         }
     }
 
@@ -1052,7 +1071,7 @@ object UiDrawPrimitives {
         canvas: UiCanvas,
         rect: UiRect,
         keyCode: Int,
-        pal: StrataPalette,
+        pal: RaijinPalette,
         hovered: Boolean = false,
         capturing: Boolean = false,
         conflict: Boolean = false,

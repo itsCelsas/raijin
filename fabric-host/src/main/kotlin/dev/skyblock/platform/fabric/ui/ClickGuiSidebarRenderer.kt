@@ -4,7 +4,7 @@ import dev.skyblock.platform.sdk.FeatureCategory
 
 /**
  * Focused renderer for the left navigation rail:
- * - Official HiDPI Strata isometric diamond emblem + radial ambient glow + `⌘K` quick launcher
+ * - Official HiDPI Raijin isometric diamond emblem + radial ambient glow + `⌘K` quick launcher
  * - Profile selector pill (records exact [ClickGuiFrameContext.profileBtnRect] for zero-gap popover anchoring)
  * - Scrollable, scissored `CATEGORIES` list with antialiased SVG vector icons
  * - Pinned 5-item `WORKSPACE` footer (`Modules`, `Keybinds`, `HUD Editor`, `Theme & Scale`, `Dev & Profiler`)
@@ -38,15 +38,15 @@ internal object ClickGuiSidebarRenderer {
             canvas.popScissor()
         }
 
-        // 1. Brand Header (official 1:1 HiDPI Strata mark + vertically centered Strata SemiBold + Quick Search button)
+        // 1. Brand Header (official 1:1 HiDPI Raijin mark + vertically centered Raijin SemiBold + Quick Search button)
         val logoSize = if (compact) 18 else 24
         val headerY = rail.y + (if (compact) 8 else 12)
-        UiDrawPrimitives.drawStrataEmblem(canvas, (rail.x + pad).toFloat(), headerY.toFloat(), logoSize.toFloat())
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (rail.x + pad).toFloat(), headerY.toFloat(), logoSize.toFloat())
 
         val brandX = (rail.x + pad + logoSize + 7).toFloat()
         val brandScale = if (compact) 1.02f else 1.20f
         val brandY = headerY + (logoSize - canvas.lineHeight(brandScale)) / 2f + (if (compact) 2.5f else 3.75f)
-        canvas.drawFontText("Strata", brandX, brandY, pal.textPrimary, brandScale, shadow = false, family = UiFontFamily.SEMIBOLD)
+        canvas.drawFontText("Raijin", brandX, brandY, pal.textPrimary, brandScale, shadow = false, family = UiFontFamily.SEMIBOLD)
 
         // Clean magnifying-glass Quick Command Palette button (avoids cryptic "^K" glyph)
         val isMacOs = System.getProperty("os.name", "").lowercase().contains("mac")

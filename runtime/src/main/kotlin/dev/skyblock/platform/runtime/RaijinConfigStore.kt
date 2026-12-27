@@ -21,7 +21,7 @@ import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-data class PersistedStrataState(
+data class PersistedRaijinState(
     val activeProfileName: String,
     val uiTint: GeneralUiTintConfig,
     val profiles: LinkedHashMap<String, ConfigProfile>,
@@ -29,22 +29,22 @@ data class PersistedStrataState(
 )
 
 data class ConfigLoadOutcome(
-    val state: PersistedStrataState?,
+    val state: PersistedRaijinState?,
     val unsupportedFutureSchemaVersion: Long? = null,
 )
 
 /**
- * Atomic, typed JSON persistence for Strata profiles, feature configs, HUD anchors,
+ * Atomic, typed JSON persistence for Raijin profiles, feature configs, HUD anchors,
  * ClickGUI theme tint, and UI layout preferences.
  */
-object StrataConfigStore {
-    const val FILE_NAME: String = "strata-config.json"
+object RaijinConfigStore {
+    const val FILE_NAME: String = "raijin-config.json"
     private const val SCHEMA_VERSION: Int = 1
     private val gson = GsonBuilder().setPrettyPrinting().create()
 
     fun configFile(dataRoot: Path): Path = dataRoot.resolve(FILE_NAME)
 
-    fun save(dataRoot: Path, state: PersistedStrataState) {
+    fun save(dataRoot: Path, state: PersistedRaijinState) {
         Files.createDirectories(dataRoot)
         val root = JsonObject().apply {
             addProperty("schemaVersion", SCHEMA_VERSION)
@@ -94,7 +94,7 @@ object StrataConfigStore {
     fun load(
         dataRoot: Path,
         onCorruptBackup: (Path, Throwable) -> Unit = { _, _ -> },
-    ): PersistedStrataState? = loadWithOutcome(dataRoot, onCorruptBackup).state
+    ): PersistedRaijinState? = loadWithOutcome(dataRoot, onCorruptBackup).state
 
     fun loadWithOutcome(
         dataRoot: Path,
@@ -128,7 +128,7 @@ object StrataConfigStore {
                 SCHEMA_VERSION.toLong()
             }
             if (version > SCHEMA_VERSION.toLong()) {
-                // Newer schema version from a future Strata build: do NOT quarantine or overwrite user config
+                // Newer schema version from a future Raijin build: do NOT quarantine or overwrite user config
                 return ConfigLoadOutcome(state = null, unsupportedFutureSchemaVersion = version)
             }
             val activeProfile = root.get("activeProfileName")?.asString?.takeIf { it.isNotBlank() } ?: DEFAULT_PROFILE_NAME
@@ -165,7 +165,7 @@ object StrataConfigStore {
             }
 
             ConfigLoadOutcome(
-                state = PersistedStrataState(
+                state = PersistedRaijinState(
                     activeProfileName = activeProfile,
                     uiTint = uiTint,
                     profiles = profiles,

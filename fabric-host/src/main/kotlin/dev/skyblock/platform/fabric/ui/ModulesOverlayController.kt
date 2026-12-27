@@ -192,7 +192,7 @@ class ModulesOverlayController(
     fun disableAll(moduleId: String) = runtime.disableAllInPack(moduleId)
 
     fun isBuiltInModule(moduleId: String): Boolean =
-        moduleId == "platform-core" || runtime.getModule(moduleId)?.archivePath == null
+        moduleId == "raijin-core" || runtime.getModule(moduleId)?.archivePath == null
 
     fun uninstallModule(moduleId: String) {
         if (isBuiltInModule(moduleId)) {

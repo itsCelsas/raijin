@@ -191,11 +191,11 @@ class FabricHudRenderContext2D(
     }
 
     override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
-        if (useStrataHudFont) {
+        if (useRaijinHudFont) {
             if (!text.contains('§')) {
                 uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow, family = UiFontFamily.MEDIUM)
             } else {
-                drawFormattedStrataText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow)
+                drawFormattedRaijinText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow)
             }
         } else {
             graphics.text(font, text, x, y, argb, shadow)
@@ -203,17 +203,17 @@ class FabricHudRenderContext2D(
     }
 
     override fun textWidth(text: String): Int =
-        if (useStrataHudFont) {
+        if (useRaijinHudFont) {
             if (!text.contains('§')) {
                 uiCanvas.measureFontText(text, scale = 0.88f, family = UiFontFamily.MEDIUM)
             } else {
-                measureFormattedStrataText(text, scale = 0.88f)
+                measureFormattedRaijinText(text, scale = 0.88f)
             }
         } else {
             font.width(text)
         }
 
-    private fun drawFormattedStrataText(text: String, startX: Float, y: Float, defaultArgb: Int, scale: Float, shadow: Boolean) {
+    private fun drawFormattedRaijinText(text: String, startX: Float, y: Float, defaultArgb: Int, scale: Float, shadow: Boolean) {
         val alphaMask = defaultArgb and 0xFF000000.toInt()
         var currentColor = defaultArgb
         var bold = false
@@ -263,7 +263,7 @@ class FabricHudRenderContext2D(
         }
     }
 
-    private fun measureFormattedStrataText(text: String, scale: Float): Int {
+    private fun measureFormattedRaijinText(text: String, scale: Float): Int {
         var bold = false
         var total = 0
         val seg = formatScratch
@@ -309,7 +309,7 @@ class FabricHudRenderContext2D(
 
     companion object {
         @Volatile
-        var useStrataHudFont: Boolean = true
+        var useRaijinHudFont: Boolean = true
 
         private fun mcFormatColorRgb(code: Char): Int = when (code) {
             '0' -> 0x1E293B

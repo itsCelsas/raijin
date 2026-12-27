@@ -112,7 +112,7 @@ object RaijinBrand {
                 profileNode
                     .then(
                         literal("use")
-                            .executes { actions.showProfileUsage("Usage: /strata profile use <name>"); 1 }
+                            .executes { actions.showProfileUsage("Usage: /raijin profile use <name>"); 1 }
                             .then(
                                 argument("name", StringArgumentType.greedyString())
                                     .suggests { _, builder ->
@@ -127,7 +127,7 @@ object RaijinBrand {
                     )
                     .then(
                         literal("create")
-                            .executes { actions.showProfileUsage("Usage: /strata profile create <name>"); 1 }
+                            .executes { actions.showProfileUsage("Usage: /raijin profile create <name>"); 1 }
                             .then(
                                 argument("name", StringArgumentType.greedyString())
                                     .executes { ctx ->
@@ -138,7 +138,7 @@ object RaijinBrand {
                     )
                     .then(
                         literal("delete")
-                            .executes { actions.showProfileUsage("Usage: /strata profile delete <name>"); 1 }
+                            .executes { actions.showProfileUsage("Usage: /raijin profile delete <name>"); 1 }
                             .then(
                                 argument("name", StringArgumentType.greedyString())
                                     .suggests { _, builder ->

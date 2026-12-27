@@ -191,7 +191,7 @@ class Round2UiAndInteractionTest {
 
         // Built-in module cannot be uninstalled via ModulesOverlayController
         val modules = ModulesOverlayController(runtime, ModuleRegistryIndex())
-        modules.uninstallModule("platform-core")
+        modules.uninstallModule("raijin-core")
         assertNotNull(modules.lastStatusMessage)
         runtime.shutdown()
     }

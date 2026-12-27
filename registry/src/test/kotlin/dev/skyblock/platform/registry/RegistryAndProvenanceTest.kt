@@ -98,7 +98,7 @@ class RegistryAndProvenanceTest {
             [alpha_mixins]
             targets = ["net.minecraft.client.gui.components.BossHealthOverlay"]
             mc_version = "26.3"
-            core_pr = "platform-core#142"
+            core_pr = "raijin-core#142"
             mixin_config = "kuudra-bossbar-alpha.mixins.json"
 
             [[features]]
@@ -114,7 +114,7 @@ class RegistryAndProvenanceTest {
 
         assertTrue(alphaManifest.isAlphaMixinModule)
         assertEquals("26.3", alphaManifest.alphaMixins?.mcVersion)
-        assertEquals("platform-core#142", alphaManifest.alphaMixins?.corePr)
+        assertEquals("raijin-core#142", alphaManifest.alphaMixins?.corePr)
 
         val index = ModuleRegistryIndex()
         index.registerRelease(RegistryRelease(standardManifest, "a8f3c12000000000000000000000000000000001", ModuleChannel.STANDARD_VERIFIED))
@@ -147,7 +147,7 @@ class RegistryAndProvenanceTest {
         val verifier = ProvenanceVerifier(
             ProvenancePolicy(
                 trustedOidcIssuer = "https://token.actions.githubusercontent.com",
-                trustedWorkflowRefPrefix = "https://github.com/skyblock-platform/module-builder/.github/workflows/build.yml@refs/tags/v",
+                trustedWorkflowRefPrefix = "https://github.com/itsCelsas/module-builder/.github/workflows/build.yml@refs/tags/v",
                 publicKey = keyPair.public,
             )
         )
@@ -156,7 +156,7 @@ class RegistryAndProvenanceTest {
             archiveBytes = archiveBytes,
             repositoryUrl = manifest.repository,
             commitSha = commitSha,
-            workflowRef = "https://github.com/skyblock-platform/module-builder/.github/workflows/build.yml@refs/tags/v1.0.0",
+            workflowRef = "https://github.com/itsCelsas/module-builder/.github/workflows/build.yml@refs/tags/v1.0.0",
             issuer = "https://token.actions.githubusercontent.com",
             privateKey = keyPair.private,
         )
@@ -187,7 +187,7 @@ class RegistryAndProvenanceTest {
             archiveBytes = archiveBytes,
             repositoryUrl = "https://github.com/attacker/spoofed-repo",
             commitSha = commitSha,
-            workflowRef = "https://github.com/skyblock-platform/module-builder/.github/workflows/build.yml@refs/tags/v1.0.0",
+            workflowRef = "https://github.com/itsCelsas/module-builder/.github/workflows/build.yml@refs/tags/v1.0.0",
             issuer = "https://token.actions.githubusercontent.com",
             privateKey = keyPair.private,
         )

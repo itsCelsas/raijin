@@ -66,13 +66,13 @@ class Round4RuntimeHardeningTest {
 
     @Test
     fun `future schemaVersion puts runtime in read-only mode so saves and shutdown never clobber user config`(@TempDir dir: Path) {
-        val cfgFile = StrataConfigStore.configFile(dir)
+        val cfgFile = RaijinConfigStore.configFile(dir)
         val originalJson = """{"schemaVersion": 99, "activeProfileName": "FutureProfile"}"""
         Files.writeString(cfgFile, originalJson)
 
         val runtime = PlatformRuntime(dir)
         assertTrue(runtime.configReadOnlyFutureSchema, "Runtime must enter read-only config mode for future schemaVersion")
-        assertTrue(runtime.diagnostics().any { it.title.contains("Newer strata-config.json schema (v99)") })
+        assertTrue(runtime.diagnostics().any { it.title.contains("Newer raijin-config.json schema (v99)") })
 
         runtime.createProfile("NewLocal")
         runtime.switchProfile("NewLocal")
@@ -99,7 +99,7 @@ class Round4RuntimeHardeningTest {
         // Calling saveConfigAsync after shutdown must safely no-op instead of throwing RejectedExecutionException
         runtime.saveConfigAsync()
 
-        val reloaded = StrataConfigStore.load(dir)
+        val reloaded = RaijinConfigStore.load(dir)
         assertEquals("final", reloaded?.uiPreferences?.get("seq"))
     }
 

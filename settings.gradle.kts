@@ -8,7 +8,7 @@ pluginManagement {
     }
 }
 
-rootProject.name = "skyblock-platform"
+rootProject.name = "raijin"
 
 include(
     ":sdk",

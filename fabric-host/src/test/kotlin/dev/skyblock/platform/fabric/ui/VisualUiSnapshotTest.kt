@@ -222,7 +222,7 @@ class VisualUiSnapshotTest {
         runtime.registerInMemoryModule(BuiltinCoreModule(), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(demoAcmeModule(), ModuleChannel.STANDARD_VERIFIED)
         runtime.registerInMemoryModule(demoOdinModule(), ModuleChannel.LOCAL_DEV)
-        runtime.enableFeature("platform-core", "hud.stats_bar")
+        runtime.enableFeature("raijin-core", "hud.stats_bar")
         runtime.enableFeature("acme-dungeons", "dungeon.map")
         runtime.enableFeature("acme-dungeons", "dungeon.starred_mobs")
         runtime.enableFeature("acme-dungeons", "acme-dungeons.score_callout")
@@ -337,7 +337,7 @@ class VisualUiSnapshotTest {
                 alphaMixins = AlphaMixinMetadata(
                     targets = listOf("net.minecraft.client.gui.components.BossHealthOverlay"),
                     mcVersion = "26.3",
-                    corePr = "platform-core#142",
+                    corePr = "raijin-core#142",
                     mixinConfig = "kuudra-alpha.mixins.json",
                 ),
             ),

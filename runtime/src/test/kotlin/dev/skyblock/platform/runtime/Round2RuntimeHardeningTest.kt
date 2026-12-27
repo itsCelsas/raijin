@@ -274,7 +274,7 @@ class Round2RuntimeHardeningTest {
     }
 
     @Test
-    fun `StrataConfigStore preserves Long and handles NaN safely`(@TempDir dir: Path) {
+    fun `RaijinConfigStore preserves Long and handles NaN safely`(@TempDir dir: Path) {
         val runtime = PlatformRuntime(dir)
         val bigLong = 9_876_543_210_123L
         runtime.activeProfile.featureConfigs["m:f"] = mutableMapOf(
@@ -283,7 +283,7 @@ class Round2RuntimeHardeningTest {
         )
         assertTrue(runtime.saveConfig(), "saveConfig must succeed even when Double.NaN is present")
 
-        val loaded = StrataConfigStore.load(dir)!!
+        val loaded = RaijinConfigStore.load(dir)!!
         val restored = loaded.profiles[runtime.activeProfileName]!!.featureConfigs["m:f"]!!
         assertEquals(bigLong, restored["ts"], "64-bit Long must round-trip without Int truncation")
         runtime.shutdown()
