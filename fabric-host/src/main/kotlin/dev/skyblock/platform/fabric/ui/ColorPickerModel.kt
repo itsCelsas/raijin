@@ -380,7 +380,8 @@ class ColorPickerPopoverState(
 
     companion object {
         val PRESET_SWATCHES: List<Int> = listOf(
-            0x5B9CF6, // Strata Blue
+            0xFFB703, // Raijin Gold
+            0x5B9CF6, // Sky Blue
             0xA371F7, // Violet
             0x3FB950, // Emerald
             0xF59E0B, // Amber

@@ -1,8 +1,8 @@
-# Strata: Hypixel SkyBlock Modding Platform Specification
+# Raijin: Hypixel SkyBlock Modding Platform Specification
 
 ## 1. Overview and Goals
 
-This document specifies Strata, a Fabric-based modding platform for modern Hypixel SkyBlock. Strata targets two concrete failures in the current ecosystem.
+This document specifies Raijin, a Fabric-based modding platform for modern Hypixel SkyBlock. Raijin targets two concrete failures in the current ecosystem.
 
 For developers, writing Minecraft mods requires slow rebuilds, full game restarts, and fragile Mixins that break on every Minecraft update. Unhandled exceptions crash the client and interrupt testing.
 
@@ -23,7 +23,7 @@ The platform splits into four layers so Minecraft version churn does not break m
 flowchart TD
     MC["Minecraft Client on Fabric 26.3 or 26.4"]
     ADAPTER["Version Adapter Layer with Host Mixins"]
-    CORE["Strata Host Core"]
+    CORE["Raijin Host Core"]
     PARSER["Thin SkyBlock Data Parser"]
     UI["Unified Catalog, Config, and HUD Host"]
     SANDBOX["Bytecode Verifier and Isolated ClassLoaders"]

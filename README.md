@@ -1,17 +1,17 @@
 <p align="center">
-  <img src="assets/logo-dark.png" alt="Strata logo" width="680" />
+  <img src="assets/logo-dark.png" alt="Raijin logo" width="680" />
 </p>
 
-# Strata
+# Raijin
 
-One host. Sandboxed SkyBlock modules.
+Your home for everything SkyBlock.
 
-Strata is a Fabric modding platform for modern Hypixel SkyBlock. It runs Kotlin and Java modules inside bytecode-verified isolated classloaders with per-feature crash circuit breakers, localhost hot reload, feature-first provider switching, a unified ClickGUI and HUD editor, and Git-backed OIDC provenance verification.
+Raijin is a Fabric modding platform for modern Hypixel SkyBlock. It runs Kotlin and Java modules inside bytecode-verified isolated classloaders with per-feature crash circuit breakers, localhost hot reload, feature-first provider switching, a unified ClickGUI and HUD editor, and Git-backed OIDC provenance verification.
 
 ## In-Game Commands and Keybinds
 
-- `/strata` (or `/sbplatform`) opens the unified ClickGUI. Subcommands: `gui`, `hud`, `modules`, `dev`, `reload`.
-- `Right Shift` opens the Strata ClickGUI.
+- `/raijin` (or `/sbplatform`) opens the unified ClickGUI. Subcommands: `gui`, `hud`, `modules`, `dev`, `reload`.
+- `Right Shift` opens the Raijin ClickGUI.
 - `Ctrl + R` hot-reloads the active local development module without restarting Minecraft.
 
 ## Brand Assets
@@ -23,7 +23,7 @@ Strata is a Fabric modding platform for modern Hypixel SkyBlock. It runs Kotlin 
 
 ## Documentation
 
-- [Strata Platform Specification](docs/spec.md)
+- [Raijin Platform Specification](docs/spec.md)
 - ClickGUI UI Mockups:
   - [01 Feature Catalog ClickGUI](docs/ui/01-feature-catalog-clickgui.svg)
   - [02 Modules and Packs Browser](docs/ui/02-modules-browser-clickgui.svg)

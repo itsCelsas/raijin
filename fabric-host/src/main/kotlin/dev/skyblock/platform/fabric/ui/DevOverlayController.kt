@@ -252,7 +252,7 @@ class DevOverlayController(
     }
 
     fun formatCrashReport(entry: DiagnosticEntry): String = buildString {
-        appendLine("=== Strata Diagnostic Report ===")
+        appendLine("=== Raijin Diagnostic Report ===")
         appendLine("Module: ${entry.moduleId}")
         entry.featureId?.let { appendLine("Feature: $it") }
         appendLine("Kind: ${entry.kind}")

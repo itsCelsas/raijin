@@ -2,7 +2,7 @@ package dev.skyblock.platform.fabric.ui
 
 import com.mojang.blaze3d.platform.InputConstants
 import dev.skyblock.platform.fabric.SkyblockPlatformMod
-import dev.skyblock.platform.fabric.StrataBrand
+import dev.skyblock.platform.fabric.RaijinBrand
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
@@ -18,7 +18,7 @@ class HudEditorScreen(
     private val controller: HudEditorController,
     private val onDone: () -> Unit,
     private val onOpenSettingsFor: (String, String) -> Unit,
-) : Screen(Component.literal(StrataBrand.HUD_EDITOR_TITLE)) {
+) : Screen(Component.literal(RaijinBrand.HUD_EDITOR_TITLE)) {
 
     private var draggingContextScale: Boolean = false
     private var draggingHiddenScrollbar: Boolean = false

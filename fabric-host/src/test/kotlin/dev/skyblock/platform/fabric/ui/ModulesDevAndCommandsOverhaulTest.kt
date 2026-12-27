@@ -5,8 +5,8 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
 import dev.skyblock.platform.fabric.BuiltinCoreModule
-import dev.skyblock.platform.fabric.StrataBrand
-import dev.skyblock.platform.fabric.StrataCommandActions
+import dev.skyblock.platform.fabric.RaijinBrand
+import dev.skyblock.platform.fabric.RaijinCommandActions
 import dev.skyblock.platform.registry.ClipboardPermission
 import dev.skyblock.platform.registry.ModuleChannel
 import dev.skyblock.platform.registry.ModuleManifest
@@ -92,14 +92,14 @@ class ModulesDevAndCommandsOverhaulTest {
     }
 
     @Test
-    fun `strata commands support help, status, save, profile switching, and targeted reload on both roots`() {
+    fun `raijin commands support help, status, save, profile switching, and targeted reload on both roots`() {
         val events = mutableListOf<String>()
         val dispatcher = CommandDispatcher<Unit>()
-        StrataBrand.registerClientCommands(
+        RaijinBrand.registerClientCommands(
             dispatcher = dispatcher,
             literal = { name -> LiteralArgumentBuilder.literal(name) },
             argument = { name, type -> RequiredArgumentBuilder.argument(name, type) },
-            actions = StrataCommandActions(
+            actions = RaijinCommandActions(
                 openClickGui = { events.add("gui") },
                 openHudEditor = { events.add("hud") },
                 openModules = { events.add("modules") },
@@ -115,7 +115,7 @@ class ModulesDevAndCommandsOverhaulTest {
             ),
         )
 
-        for (root in listOf("strata", "sbplatform")) {
+        for (root in listOf("raijin", "sbplatform")) {
             events.clear()
             assertEquals(1, dispatcher.execute("$root help", Unit))
             assertEquals(1, dispatcher.execute("$root status", Unit))

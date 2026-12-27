@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "skyblock-platform",
   "version": "${version}",
-  "name": "Strata",
-  "description": "One host. Sandboxed SkyBlock modules.",
+  "name": "Raijin",
+  "description": "Your home for everything SkyBlock.",
   "authors": [
-    "Strata Contributors"
+    "Raijin Contributors"
   ],
   "license": "MIT",
   "icon": "assets/skyblock-platform/icon.png",
