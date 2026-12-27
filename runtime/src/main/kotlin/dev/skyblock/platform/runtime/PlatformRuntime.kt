@@ -365,13 +365,13 @@ class PlatformRuntime(
     @Synchronized
     fun saveConfig(): Boolean {
         return try {
-            val state = PersistedStrataState(
+            val state = PersistedRaijinState(
                 activeProfileName = activeProfileName,
                 uiTint = uiTintConfig,
                 profiles = LinkedHashMap(profiles),
                 uiPreferences = synchronized(uiPreferences) { LinkedHashMap(uiPreferences) },
             )
-            StrataConfigStore.save(dataRoot, state)
+            RaijinConfigStore.save(dataRoot, state)
             configDirty = false
             lastConfigSaveMs = System.currentTimeMillis()
             true
@@ -380,9 +380,9 @@ class PlatformRuntime(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
                     kind = DiagnosticKind.INFO,
-                    moduleId = "strata-core",
+                    moduleId = "raijin-core",
                     featureId = null,
-                    title = "Failed to save strata-config.json",
+                    title = "Failed to save raijin-config.json",
                     detail = t.message ?: t::class.simpleName ?: "IO error",
                 )
             )
@@ -392,12 +392,12 @@ class PlatformRuntime(
 
     @Synchronized
     private fun loadConfigFromDisk() {
-        val loaded = StrataConfigStore.load(dataRoot) { backupPath, err ->
+        val loaded = RaijinConfigStore.load(dataRoot) { backupPath, err ->
             recordDiagnostic(
                 DiagnosticEntry(
                     id = diagSeq.incrementAndGet(),
                     kind = DiagnosticKind.INFO,
-                    moduleId = "strata-core",
+                    moduleId = "raijin-core",
                     featureId = null,
                     title = "Recovered corrupt config (backed up to ${backupPath.fileName})",
                     detail = err.message ?: err::class.simpleName ?: "Malformed JSON",

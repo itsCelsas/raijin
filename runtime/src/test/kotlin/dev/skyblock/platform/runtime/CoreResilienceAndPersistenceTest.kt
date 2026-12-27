@@ -170,7 +170,7 @@ class CoreResilienceAndPersistenceTest {
 
     @Test
     fun `config persistence saves and restores all field types, hud anchors, profiles, theme tint, and ui prefs across restarts`(@TempDir tempDir: Path) {
-        val dataRoot = tempDir.resolve("strata-data")
+        val dataRoot = tempDir.resolve("raijin-data")
 
         val rt1 = PlatformRuntime(dataRoot)
         rt1.registerInMemoryModule(testModule(), ModuleChannel.STANDARD_VERIFIED)
@@ -181,7 +181,7 @@ class CoreResilienceAndPersistenceTest {
         cfg1.set("mode", "Fancy")
         cfg1.set("color", 0x80AA55FF.toInt())
         cfg1.set("key", 16)
-        cfg1.set("label", "Strata!")
+        cfg1.set("label", "Raijin!")
         cfg1.set("checks", setOf("A", "C"))
         cfg1.set("items", listOf("alpha", "beta"))
         cfg1.set("range", DoubleRangeValue(15.0, 85.0))
@@ -212,7 +212,7 @@ class CoreResilienceAndPersistenceTest {
         assertEquals("Fancy", cfg2.getString("mode"))
         assertEquals(0x80AA55FF.toInt(), cfg2.getColor("color"))
         assertEquals(16, cfg2.getKeybind("key"))
-        assertEquals("Strata!", cfg2.getString("label"))
+        assertEquals("Raijin!", cfg2.getString("label"))
         assertEquals(setOf("A", "C"), cfg2.getStringSet("checks"))
         assertEquals(listOf("alpha", "beta"), cfg2.getStringList("items"))
         assertEquals(DoubleRangeValue(15.0, 85.0), cfg2.getRange("range"))
@@ -229,12 +229,12 @@ class CoreResilienceAndPersistenceTest {
     fun `corrupt config file is backed up and recovered cleanly without crashing startup`(@TempDir tempDir: Path) {
         val dataRoot = tempDir.resolve("corrupt-cfg")
         Files.createDirectories(dataRoot)
-        Files.writeString(dataRoot.resolve("strata-config.json"), "{ invalid json !!!")
+        Files.writeString(dataRoot.resolve("raijin-config.json"), "{ invalid json !!!")
 
         val rt = PlatformRuntime(dataRoot)
         assertEquals("M7", rt.activeProfileName)
         assertTrue(
-            Files.list(dataRoot).use { s -> s.anyMatch { it.fileName.toString().startsWith("strata-config.json.corrupt") } },
+            Files.list(dataRoot).use { s -> s.anyMatch { it.fileName.toString().startsWith("raijin-config.json.corrupt") } },
             "Corrupt config should be backed up before reset",
         )
         assertTrue(rt.diagnostics().any { it.title.contains("config", ignoreCase = true) })

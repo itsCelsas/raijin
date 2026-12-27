@@ -2,7 +2,7 @@ package dev.skyblock.platform.fabric.ui
 
 import com.mojang.blaze3d.platform.InputConstants
 import dev.skyblock.platform.fabric.SkyblockPlatformMod
-import dev.skyblock.platform.fabric.StrataBrand
+import dev.skyblock.platform.fabric.RaijinBrand
 import dev.skyblock.platform.registry.RegistryRelease
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
@@ -29,7 +29,7 @@ class ClickGuiScreen(
     private val onWriteClipboard: (String) -> Unit = { text -> SkyblockPlatformMod.versionAdapter.writeClipboard(text) },
     private val onToggleDevOverlay: (Boolean) -> Unit = { visible -> SkyblockPlatformMod.devOverlayController.visible = visible },
     private val devController: DevOverlayController? = SkyblockPlatformMod.devOverlayController,
-) : Screen(Component.literal(StrataBrand.CLICKGUI_TITLE)) {
+) : Screen(Component.literal(RaijinBrand.CLICKGUI_TITLE)) {
 
     private val renderer = ClickGuiRenderer(
         controller = controller,

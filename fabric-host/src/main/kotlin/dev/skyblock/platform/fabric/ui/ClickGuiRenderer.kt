@@ -254,7 +254,7 @@ class ClickGuiRenderer(
             )
         }
 
-        // 4. Strata-Branded Bottom Command Dock
+        // 4. Raijin-Branded Bottom Command Dock
         val dockInteractive = activeLayer == UiClickLayer.COLUMNS || activeLayer == UiClickLayer.MODULES_OVERLAY || activeLayer == UiClickLayer.DEV_CONSOLE
         renderBottomDock(
             canvas = canvas,
@@ -347,7 +347,7 @@ class ClickGuiRenderer(
     }
 
     // -------------------------------------------------------------------------
-    // Flagship Strata Floating Category Columns
+    // Flagship Raijin Floating Category Columns
     // -------------------------------------------------------------------------
 
     private fun renderColumn(
@@ -1280,7 +1280,7 @@ class ClickGuiRenderer(
         if (hdrHov) {
             pendingTooltip = PendingTooltip(
                 "ClickGUI Theme & Scale",
-                "Strata Appearance",
+                "Raijin Appearance",
                 listOf("Customize accent color, surface tint, panel opacity, and interface scaling."),
                 "R-Click to expand settings",
             )
@@ -1798,9 +1798,9 @@ class ClickGuiRenderer(
             clickRegions.add(ClickRegion(bounds))
         }
 
-        // Strata emblem on left of Modules Browser top bar
+        // Raijin emblem on left of Modules Browser top bar
         val embSize = (topBarH - 12).coerceIn(12, 18).toFloat()
-        UiDrawPrimitives.drawStrataEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
 
         val tabs = listOf(
             ModulesOverlayTab.INSTALLED to "Installed (${modulesController.installedRows().size})",
@@ -2017,7 +2017,7 @@ class ClickGuiRenderer(
 
         val footerY = y + h - footerH
         UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, footerY, w - 2, 0xFF222530.toInt())
-        val statusText = modulesController.lastStatusMessage ?: "Strata · Fabric $runningMcVersion · ${modulesController.installedRows().size} modules"
+        val statusText = modulesController.lastStatusMessage ?: "Raijin · Fabric $runningMcVersion · ${modulesController.installedRows().size} modules"
         UiDrawPrimitives.drawTextTruncated(canvas, statusText, (x + 12).toFloat(), footerY + (footerH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, w - 24, 0xFF676F80.toInt(), density.metaTextScale)
         UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 3f, 0xFF262A35.toInt())
     }
@@ -2184,7 +2184,7 @@ class ClickGuiRenderer(
         }
 
         val embSize = (topBarH - 12).coerceIn(12, 18).toFloat()
-        UiDrawPrimitives.drawStrataEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (x + 10).toFloat(), y + (topBarH - embSize) / 2f + 1f, embSize)
 
         var tx = x + 16 + embSize.roundToInt()
         val tabY = y + 2 + (topBarH - 2 - canvas.lineHeight(density.textScale)) / 2f
@@ -2416,13 +2416,13 @@ class ClickGuiRenderer(
         val footerY = y + h - footerH
         UiDrawPrimitives.drawHorizontalDivider(canvas, x + 1, footerY, w - 2, 0xFF232838.toInt())
         val portStr = snap.hotReloadPort?.let { "127.0.0.1:$it" } ?: "offline"
-        val footText = devCtrl.lastConsoleStatus ?: "Strata Dev · Hot-reload $portStr · Sandbox enforced · Ctrl+R reloads"
+        val footText = devCtrl.lastConsoleStatus ?: "Raijin Dev · Hot-reload $portStr · Sandbox enforced · Ctrl+R reloads"
         UiDrawPrimitives.drawTextTruncated(canvas, footText, (x + 12).toFloat(), footerY + (footerH - canvas.lineHeight(density.metaTextScale)) / 2f + 0.5f, w - 24, 0xFF7B879E.toInt(), density.metaTextScale)
         UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, tokens.panelBorder, 1f)
     }
 
     // -------------------------------------------------------------------------
-    // Strata-Branded Bottom Command & Search Dock
+    // Raijin-Branded Bottom Command & Search Dock
     // -------------------------------------------------------------------------
 
     private fun renderBottomDock(
@@ -2455,9 +2455,9 @@ class ClickGuiRenderer(
         val scale = density.metaTextScale
         val textY = dy + (dockH - canvas.lineHeight(scale)) / 2f + 0.5f
 
-        // Strata 3-layer isometric emblem on left of dock
+        // Raijin split-R lightning emblem on left of dock
         val emblemSize = (dockH - 10).coerceIn(12, 18).toFloat()
-        UiDrawPrimitives.drawStrataEmblem(canvas, (dx + 8).toFloat(), dy + (dockH - emblemSize) / 2f, emblemSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (dx + 8).toFloat(), dy + (dockH - emblemSize) / 2f, emblemSize)
         val afterEmblemX = dx + 12 + emblemSize.roundToInt()
         UiDrawPrimitives.drawVerticalDivider(canvas, afterEmblemX, dy + 6, dockH - 12, 0xFF232838.toInt())
 
@@ -2502,7 +2502,7 @@ class ClickGuiRenderer(
 
         val searchRect = UiRect(searchStartX, dy + 2, (rightSearchLimit - searchStartX).coerceAtLeast(36), dockH - 4)
         val caret = if (searchFocused && (cursorBlinkFrame / 20L) % 2L == 0L) "|" else ""
-        val searchText = if (!hasQuery && !searchFocused) "Search Strata..." else "${controller.searchQuery}$caret"
+        val searchText = if (!hasQuery && !searchFocused) "Search Raijin..." else "${controller.searchQuery}$caret"
         val searchColor = if (!hasQuery && !searchFocused) 0xFF6B7489.toInt() else 0xFFF4F7FC.toInt()
         UiDrawPrimitives.drawTextTruncated(canvas, searchText, (searchStartX + 13).toFloat(), textY, (searchRect.w - 14).coerceAtLeast(24), searchColor, scale)
         if (interactive) {
@@ -2618,11 +2618,11 @@ class ClickGuiRenderer(
                 canvas.fillRect(x + 5, y, (w - 10).coerceAtLeast(4), 2, tokens.accentColor)
                 UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 6f, 0xFF2B3244.toInt())
 
-                UiDrawPrimitives.drawStrataEmblem(canvas, (x + pad).toFloat(), (y + pad - 1).toFloat(), 15f)
+                UiDrawPrimitives.drawRaijinEmblem(canvas, (x + pad).toFloat(), (y + pad - 1).toFloat(), 15f)
                 val oidcW = canvas.measureText("OIDC OK", metaScale)
                 canvas.drawText("OIDC OK", (x + w - pad - oidcW).toFloat(), (y + pad + 1).toFloat(), tokens.semanticVerifiedGreen, metaScale)
                 UiDrawPrimitives.drawTextTruncated(canvas, "Install ${modal.release.manifest.name}", (x + pad + 20).toFloat(), (y + pad).toFloat(), w - pad * 2 - oidcW - 30, 0xFFF4F7FC.toInt(), titleScale)
-                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · Strata sandbox", (x + pad + 20).toFloat(), (y + pad + 15).toFloat(), w - pad * 2 - 20, 0xFF7B879E.toInt(), metaScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "${modal.release.manifest.id} @ ${modal.release.shortCommitSha} · Raijin sandbox", (x + pad + 20).toFloat(), (y + pad + 15).toFloat(), w - pad * 2 - 20, 0xFF7B879E.toInt(), metaScale)
 
                 val div1Y = y + pad + 29
                 UiDrawPrimitives.drawHorizontalDivider(canvas, x + pad, div1Y, w - pad * 2, 0xFF222838.toInt())
@@ -2706,7 +2706,7 @@ class ClickGuiRenderer(
                 val targetName = alpha?.targets?.firstOrNull()?.substringAfterLast('.') ?: "Minecraft"
                 UiDrawPrimitives.drawTextTruncated(canvas, "Ships raw Mixins targeting $targetName.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFEDF0F5.toInt(), bodyScale)
                 py += 13
-                UiDrawPrimitives.drawTextTruncated(canvas, "Bypasses Strata sandbox and permissions.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFC7CEDB.toInt(), bodyScale)
+                UiDrawPrimitives.drawTextTruncated(canvas, "Bypasses Raijin sandbox and permissions.", (x + pad).toFloat(), py.toFloat(), w - pad * 2, 0xFFC7CEDB.toInt(), bodyScale)
                 py += 18
 
                 canvas.drawText("Core PR", (x + pad).toFloat(), py.toFloat(), 0xFF7D8596.toInt(), bodyScale)

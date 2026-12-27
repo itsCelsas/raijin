@@ -7,9 +7,9 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import com.mojang.brigadier.builder.RequiredArgumentBuilder
 
 /**
- * Actions dispatched by the `/strata` primary client command and its `/sbplatform` alias.
+ * Actions dispatched by the `/raijin` primary client command and its `/sbplatform` alias.
  */
-data class StrataCommandActions(
+data class RaijinCommandActions(
     val openClickGui: () -> Unit,
     val openHudEditor: () -> Unit,
     val openModules: () -> Unit,
@@ -25,22 +25,22 @@ data class StrataCommandActions(
 )
 
 /**
- * Centralized Strata user-facing branding constants, chat prefix formatting,
+ * Centralized Raijin user-facing branding constants, chat prefix formatting,
  * and client command registration helper.
  */
-object StrataBrand {
-    const val DISPLAY_NAME: String = "Strata"
-    const val TAGLINE: String = "One host. Sandboxed SkyBlock modules."
-    const val CHAT_PREFIX: String = "[Strata]"
-    const val CLICKGUI_TITLE: String = "Strata ClickGUI"
-    const val HUD_EDITOR_TITLE: String = "Strata HUD Editor"
-    const val CORE_MODULE_NAME: String = "Strata Core"
-    const val PRIMARY_COMMAND: String = "strata"
+object RaijinBrand {
+    const val DISPLAY_NAME: String = "Raijin"
+    const val TAGLINE: String = "Your home for everything SkyBlock."
+    const val CHAT_PREFIX: String = "[Raijin]"
+    const val CLICKGUI_TITLE: String = "Raijin ClickGUI"
+    const val HUD_EDITOR_TITLE: String = "Raijin HUD Editor"
+    const val CORE_MODULE_NAME: String = "Raijin Core"
+    const val PRIMARY_COMMAND: String = "raijin"
     const val LEGACY_COMMAND_ALIAS: String = "sbplatform"
     val CLIENT_COMMAND_ROOTS: List<String> = listOf(PRIMARY_COMMAND, LEGACY_COMMAND_ALIAS)
 
     /**
-     * Normalizes runtime host chat messages prefixed with `[Platform]` to `[Strata]`
+     * Normalizes runtime host chat messages prefixed with `[Platform]` to `[Raijin]`
      * without altering module-specific chat prefixes.
      */
     fun formatChatMessage(message: String): String =
@@ -51,12 +51,12 @@ object StrataBrand {
         }
 
     /**
-     * Registers `/strata` and the `/sbplatform` compatibility alias on any Brigadier dispatcher.
+     * Registers `/raijin` and the `/sbplatform` compatibility alias on any Brigadier dispatcher.
      */
     fun <S> registerClientCommands(
         dispatcher: CommandDispatcher<S>,
         literal: (String) -> LiteralArgumentBuilder<S>,
-        actions: StrataCommandActions,
+        actions: RaijinCommandActions,
         argument: ((String, ArgumentType<String>) -> RequiredArgumentBuilder<S, String>)? = null,
     ) {
         for (root in CLIENT_COMMAND_ROOTS) {

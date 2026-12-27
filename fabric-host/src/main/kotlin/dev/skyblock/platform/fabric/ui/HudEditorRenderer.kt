@@ -328,9 +328,9 @@ class HudEditorRenderer(
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, 0xF210141D.toInt())
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 7f, tokens.panelBorder, 1f)
 
-        // Strata isometric emblem on left
+        // Raijin emblem on left
         val emblemSize = (r.h - 10).coerceIn(12, 18).toFloat()
-        UiDrawPrimitives.drawStrataEmblem(canvas, (r.x + 6).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (r.x + 6).toFloat(), r.y + (r.h - emblemSize) / 2f, emblemSize)
 
         val divY = r.y + 6
         val divH = r.h - 12
@@ -377,7 +377,7 @@ class HudEditorRenderer(
         // Optional hint text
         bar.hintRect?.let { hr ->
             UiDrawPrimitives.drawVerticalDivider(canvas, hr.x - 4, divY, divH, 0xFF222838.toInt())
-            val hint = "Strata HUD · Scroll scale · R-Click"
+            val hint = "Raijin HUD · Scroll scale · R-Click"
             UiDrawPrimitives.drawTextTruncated(canvas, hint, (hr.x + 4).toFloat(), textY, hr.w - 6, 0xFF676F80.toInt(), scale)
         }
 

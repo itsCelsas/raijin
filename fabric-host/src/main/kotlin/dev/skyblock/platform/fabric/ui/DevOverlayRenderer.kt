@@ -38,15 +38,15 @@ class DevOverlayRenderer(
         UiDrawPrimitives.fillTopRoundedRect(canvas, cr.x.toFloat(), cr.y.toFloat(), cr.w.toFloat(), headerH.toFloat(), 7f, tokens.headerBackground)
         UiDrawPrimitives.drawHorizontalDivider(canvas, cr.x + 1, cr.y + headerH, cr.w - 2, 0xFF232630.toInt())
 
-        // Header: Strata emblem + verified dot + module id + reload ms
-        UiDrawPrimitives.drawStrataEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
+        // Header: Raijin emblem + verified dot + module id + reload ms
+        UiDrawPrimitives.drawRaijinEmblem(canvas, (cr.x + 8).toFloat(), cr.y + (headerH - 12) / 2f, 12f)
         val reloadLabel = "${snap.lastReloadMs}ms"
         val reloadW = canvas.measureText(reloadLabel, metaScale)
         val hdrTextY = cr.y + (headerH - canvas.lineHeight(textScale)) / 2f + 0.5f
         val hdrMetaY = cr.y + (headerH - canvas.lineHeight(metaScale)) / 2f + 0.5f
         UiDrawPrimitives.drawTextTruncated(
             canvas,
-            snap.activeDevModuleId ?: "strata-dev",
+            snap.activeDevModuleId ?: "raijin-dev",
             (cr.x + 24).toFloat(),
             hdrTextY,
             cr.w - 38 - reloadW,
@@ -159,7 +159,7 @@ class DevOverlayRenderer(
 
         val thTextY = tr.y + (termHdrH - canvas.lineHeight(textScale)) / 2f + 0.5f
         val thMetaY = tr.y + (termHdrH - canvas.lineHeight(metaScale)) / 2f + 0.5f
-        val diagTitle = "Strata Dev (${snap.diagnostics.size})"
+        val diagTitle = "Raijin Dev (${snap.diagnostics.size})"
         canvas.drawText(diagTitle, (tr.x + 11).toFloat(), thTextY, 0xFFEDF0F5.toInt(), textScale)
         val titleW = canvas.measureText(diagTitle, textScale)
         if (tr.w > titleW + 110) {

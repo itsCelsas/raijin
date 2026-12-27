@@ -129,7 +129,7 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         runtime = PlatformRuntime(
             dataRoot = dataRoot,
-            localChatSink = { versionAdapter.displayLocalChat(StrataBrand.formatChatMessage(it)) },
+            localChatSink = { versionAdapter.displayLocalChat(RaijinBrand.formatChatMessage(it)) },
             outgoingChatSink = { versionAdapter.sendOutgoingChatOrCommand(it) },
             clipboardReader = { versionAdapter.readClipboard() },
             clipboardWriter = { versionAdapter.writeClipboard(it) },
@@ -314,13 +314,13 @@ object SkyblockPlatformMod : ClientModInitializer {
             worldCtx.flushTo(context.submitNodeCollector(), cameraState)
         }
 
-        // Client commands: /strata [gui|hud|modules|dev|reload|status|profile|save|help] (with /sbplatform alias)
+        // Client commands: /raijin [gui|hud|modules|dev|reload|status|profile|save|help] (with /sbplatform alias)
         ClientCommandRegistrationCallback.EVENT.register { dispatcher, _ ->
-            StrataBrand.registerClientCommands(
+            RaijinBrand.registerClientCommands(
                 dispatcher = dispatcher,
                 literal = { name -> ClientCommands.literal(name) },
                 argument = { name, type -> ClientCommands.argument(name, type) },
-                actions = StrataCommandActions(
+                actions = RaijinCommandActions(
                     openClickGui = { openClickGui() },
                     openHudEditor = { openHudEditor() },
                     openModules = {
@@ -332,18 +332,18 @@ object SkyblockPlatformMod : ClientModInitializer {
                         devOverlayController.visible = !devOverlayController.visible
                         clickGuiController.devOverlayVisible = devOverlayController.visible
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Dev HUD monitor ${if (devOverlayController.visible) "enabled" else "hidden"}."
+                            "${RaijinBrand.CHAT_PREFIX} Dev HUD monitor ${if (devOverlayController.visible) "enabled" else "hidden"}."
                         )
                     },
                     reloadActiveDevModule = {
                         val ok = devOverlayController.reloadActiveDevModule()
                         val msg = devOverlayController.lastConsoleStatus
                             ?: if (ok) "Reloaded active dev module." else "No reloadable dev module found."
-                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} $msg")
+                        versionAdapter.displayLocalChat("${RaijinBrand.CHAT_PREFIX} $msg")
                     },
                     showHelp = {
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Commands: /strata [gui | hud | modules | dev | status | profile <name> | reload [moduleId] | save | help]"
+                            "${RaijinBrand.CHAT_PREFIX} Commands: /raijin [gui | hud | modules | dev | status | profile <name> | reload [moduleId] | save | help]"
                         )
                     },
                     showStatus = {
@@ -361,25 +361,25 @@ object SkyblockPlatformMod : ClientModInitializer {
                         }
                         val port = hotReloadServer?.port?.toString() ?: "off"
                         versionAdapter.displayLocalChat(
-                            "${StrataBrand.CHAT_PREFIX} Profile '${runtime.activeProfileName}' · ${mods.size} modules · $enabledFeatures/$totalFeatures features on · $crashed crashed · hot-reload :$port"
+                            "${RaijinBrand.CHAT_PREFIX} Profile '${runtime.activeProfileName}' · ${mods.size} modules · $enabledFeatures/$totalFeatures features on · $crashed crashed · hot-reload :$port"
                         )
                     },
                     saveConfig = {
                         val ok = runtime.saveConfig()
                         versionAdapter.displayLocalChat(
-                            if (ok) "${StrataBrand.CHAT_PREFIX} Saved strata-config.json." else "${StrataBrand.CHAT_PREFIX} Failed to save config."
+                            if (ok) "${RaijinBrand.CHAT_PREFIX} Saved raijin-config.json." else "${RaijinBrand.CHAT_PREFIX} Failed to save config."
                         )
                     },
                     switchProfile = { name ->
                         runtime.switchProfile(name)
                         runtime.saveConfig()
-                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} Switched active profile to '${runtime.activeProfileName}'.")
+                        versionAdapter.displayLocalChat("${RaijinBrand.CHAT_PREFIX} Switched active profile to '${runtime.activeProfileName}'.")
                     },
                     reloadModuleById = { moduleId ->
                         val ok = devOverlayController.reloadModule(moduleId)
                         val msg = devOverlayController.lastConsoleStatus
                             ?: if (ok) "Reloaded $moduleId." else "Could not reload $moduleId."
-                        versionAdapter.displayLocalChat("${StrataBrand.CHAT_PREFIX} $msg")
+                        versionAdapter.displayLocalChat("${RaijinBrand.CHAT_PREFIX} $msg")
                     },
                     profileSuggestions = { runtime.availableProfiles() },
                     moduleIdSuggestions = { runtime.loadedModules().filter { it.archivePath != null }.map { it.manifest.id } },

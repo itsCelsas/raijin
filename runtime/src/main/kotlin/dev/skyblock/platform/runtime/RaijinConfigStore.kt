@@ -14,7 +14,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
-data class PersistedStrataState(
+data class PersistedRaijinState(
     val activeProfileName: String,
     val uiTint: GeneralUiTintConfig,
     val profiles: LinkedHashMap<String, ConfigProfile>,
@@ -22,17 +22,17 @@ data class PersistedStrataState(
 )
 
 /**
- * Atomic, typed JSON persistence for Strata profiles, feature configs, HUD anchors,
+ * Atomic, typed JSON persistence for Raijin profiles, feature configs, HUD anchors,
  * ClickGUI theme tint, and UI layout preferences.
  */
-object StrataConfigStore {
-    const val FILE_NAME: String = "strata-config.json"
+object RaijinConfigStore {
+    const val FILE_NAME: String = "raijin-config.json"
     private const val SCHEMA_VERSION: Int = 1
     private val gson = GsonBuilder().setPrettyPrinting().create()
 
     fun configFile(dataRoot: Path): Path = dataRoot.resolve(FILE_NAME)
 
-    fun save(dataRoot: Path, state: PersistedStrataState) {
+    fun save(dataRoot: Path, state: PersistedRaijinState) {
         Files.createDirectories(dataRoot)
         val root = JsonObject().apply {
             addProperty("schemaVersion", SCHEMA_VERSION)
@@ -68,7 +68,7 @@ object StrataConfigStore {
     fun load(
         dataRoot: Path,
         onCorruptBackup: (Path, Throwable) -> Unit = { _, _ -> },
-    ): PersistedStrataState? {
+    ): PersistedRaijinState? {
         val file = configFile(dataRoot)
         if (!Files.isRegularFile(file)) return null
 
@@ -108,7 +108,7 @@ object StrataConfigStore {
                 profiles[activeProfile] = ConfigProfile(activeProfile)
             }
 
-            PersistedStrataState(
+            PersistedRaijinState(
                 activeProfileName = activeProfile,
                 uiTint = uiTint,
                 profiles = profiles,
