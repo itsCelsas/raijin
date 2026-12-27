@@ -23,7 +23,10 @@ import dev.skyblock.platform.sdk.ConfigProfile
 import dev.skyblock.platform.sdk.ConfigSchema
 import dev.skyblock.platform.sdk.ConfigValues
 import dev.skyblock.platform.sdk.DoubleRangeValue
+import dev.skyblock.platform.sdk.EntityCustomNameUpdateEvent
 import dev.skyblock.platform.sdk.EntityDeathEvent
+import dev.skyblock.platform.sdk.EntityEquipmentUpdateEvent
+import dev.skyblock.platform.sdk.EntityLeaveWorldEvent
 import dev.skyblock.platform.sdk.EntityMoveEvent
 import dev.skyblock.platform.sdk.EntitySnapshot
 import dev.skyblock.platform.sdk.FeatureContext
@@ -129,6 +132,8 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     var liveHotbarMapDataLookup: ((Int) -> MapDataSnapshot?)? = null
     @Volatile
     var liveEntitiesInBoxLookup: ((Vec3d, Vec3d) -> List<EntitySnapshot>)? = null
+    @Volatile
+    var liveLineOfSightLookup: ((Vec3d, Vec3d) -> Boolean)? = null
 
     private val locationListeners = CopyOnWriteArrayList<(HypixelLocation) -> Unit>()
     private val partyListeners = CopyOnWriteArrayList<(PartyInfo) -> Unit>()
@@ -140,6 +145,9 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     private val entityDeathListeners = CopyOnWriteArrayList<(EntityDeathEvent) -> Unit>()
     private val playerTeleportListeners = CopyOnWriteArrayList<(PlayerTeleportEvent) -> Unit>()
     private val entityMoveListeners = CopyOnWriteArrayList<(EntityMoveEvent) -> Unit>()
+    private val entityCustomNameListeners = CopyOnWriteArrayList<(EntityCustomNameUpdateEvent) -> Unit>()
+    private val entityEquipmentListeners = CopyOnWriteArrayList<(EntityEquipmentUpdateEvent) -> Unit>()
+    private val entityLeaveWorldListeners = CopyOnWriteArrayList<(EntityLeaveWorldEvent) -> Unit>()
 
     fun updateSnapshot(newSnapshot: SkyblockStateSnapshot) {
         val previous = currentSnapshot
@@ -184,6 +192,18 @@ class HostSkyblockDataHub : SkyblockDataProvider {
         entityMoveListeners.forEach { it(event) }
     }
 
+    fun emitEntityCustomNameUpdate(event: EntityCustomNameUpdateEvent) {
+        entityCustomNameListeners.forEach { it(event) }
+    }
+
+    fun emitEntityEquipmentUpdate(event: EntityEquipmentUpdateEvent) {
+        entityEquipmentListeners.forEach { it(event) }
+    }
+
+    fun emitEntityLeaveWorld(event: EntityLeaveWorldEvent) {
+        entityLeaveWorldListeners.forEach { it(event) }
+    }
+
     fun hasBlockChangeListeners(): Boolean = blockChangeListeners.isNotEmpty()
 
     fun hasChatListeners(): Boolean = chatListeners.isNotEmpty()
@@ -195,6 +215,12 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     fun hasPlayerTeleportListeners(): Boolean = playerTeleportListeners.isNotEmpty()
 
     fun hasEntityMoveListeners(): Boolean = entityMoveListeners.isNotEmpty()
+
+    fun hasEntityCustomNameListeners(): Boolean = entityCustomNameListeners.isNotEmpty()
+
+    fun hasEntityEquipmentListeners(): Boolean = entityEquipmentListeners.isNotEmpty()
+
+    fun hasEntityLeaveWorldListeners(): Boolean = entityLeaveWorldListeners.isNotEmpty()
 
     override fun snapshot(): SkyblockStateSnapshot = currentSnapshot
 
@@ -233,6 +259,9 @@ class HostSkyblockDataHub : SkyblockDataProvider {
     override fun entitiesInBox(min: Vec3d, max: Vec3d): List<EntitySnapshot> =
         liveEntitiesInBoxLookup?.invoke(min, max) ?: super.entitiesInBox(min, max)
 
+    override fun hasLineOfSight(from: Vec3d, to: Vec3d): Boolean =
+        liveLineOfSightLookup?.invoke(from, to) ?: true
+
     override fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle =
         SimpleHandle("location-listener") { locationListeners.remove(listener) }.also { locationListeners.add(listener) }
 
@@ -262,6 +291,15 @@ class HostSkyblockDataHub : SkyblockDataProvider {
 
     override fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle =
         SimpleHandle("entity-move-listener") { entityMoveListeners.remove(listener) }.also { entityMoveListeners.add(listener) }
+
+    override fun subscribeEntityCustomNameUpdate(listener: (EntityCustomNameUpdateEvent) -> Unit): ResourceHandle =
+        SimpleHandle("entity-name-listener") { entityCustomNameListeners.remove(listener) }.also { entityCustomNameListeners.add(listener) }
+
+    override fun subscribeEntityEquipmentUpdate(listener: (EntityEquipmentUpdateEvent) -> Unit): ResourceHandle =
+        SimpleHandle("entity-equipment-listener") { entityEquipmentListeners.remove(listener) }.also { entityEquipmentListeners.add(listener) }
+
+    override fun subscribeEntityLeaveWorld(listener: (EntityLeaveWorldEvent) -> Unit): ResourceHandle =
+        SimpleHandle("entity-leave-listener") { entityLeaveWorldListeners.remove(listener) }.also { entityLeaveWorldListeners.add(listener) }
 
     private class SimpleHandle(override val kind: String, private val onDispose: () -> Unit) : ResourceHandle {
         override val resourceId: String = "$kind-${System.nanoTime()}"
@@ -1580,6 +1618,54 @@ class PlatformRuntime(
 
     fun registeredHudWidgets(): List<RegisteredHudWidget> = activeHudWidgets.toList()
 
+    fun hasHudWidgets(): Boolean = activeHudWidgets.isNotEmpty()
+
+    fun dispatchHudWidgetClick(
+        screenX: Double,
+        screenY: Double,
+        button: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): Boolean {
+        if (activeHudWidgets.isEmpty()) return false
+        val snapshot = activeHudWidgets.toList()
+        for (i in snapshot.lastIndex downTo 0) {
+            val entry = snapshot[i]
+            val rawAnchor = activeProfile.hudAnchors[entry.widget.anchorKey] ?: HudAnchor(
+                anchorKey = entry.widget.anchorKey,
+                x = entry.widget.defaultX,
+                y = entry.widget.defaultY,
+                scale = 1.0,
+                visible = true,
+                sharedCanonical = entry.widget.sharedCanonical,
+            )
+            if (!rawAnchor.visible) continue
+            val anchor = if (viewportWidth > 0 && viewportHeight > 0) {
+                rawAnchor.clamped(
+                    viewportWidth = viewportWidth,
+                    viewportHeight = viewportHeight,
+                    widgetWidth = entry.widget.baseWidth.toDouble(),
+                    widgetHeight = entry.widget.baseHeight.toDouble(),
+                )
+            } else {
+                rawAnchor.copy(scale = rawAnchor.scale.coerceIn(0.5, 3.0))
+            }
+            val scaledW = entry.widget.baseWidth * anchor.scale
+            val scaledH = entry.widget.baseHeight * anchor.scale
+            if (scaledW <= 0.0 || scaledH <= 0.0) continue
+            if (screenX < anchor.x || screenX > anchor.x + scaledW || screenY < anchor.y || screenY > anchor.y + scaledH) {
+                continue
+            }
+            val localX = (screenX - anchor.x) / anchor.scale
+            val localY = (screenY - anchor.y) / anchor.scale
+            val handled = boundary.execute(entry.key, "hud-click") {
+                entry.widget.onClick(localX, localY, button)
+            } == true
+            if (handled) return true
+        }
+        return false
+    }
+
     fun hudAnchor(anchorKey: String): HudAnchor? = activeProfile.hudAnchors[anchorKey]
 
     fun updateHudAnchor(anchor: HudAnchor) {
@@ -1746,6 +1832,18 @@ class PlatformRuntime(
 
     fun emitEntityMove(event: EntityMoveEvent) {
         skyblockDataHub.emitEntityMove(event)
+    }
+
+    fun emitEntityCustomNameUpdate(event: EntityCustomNameUpdateEvent) {
+        skyblockDataHub.emitEntityCustomNameUpdate(event)
+    }
+
+    fun emitEntityEquipmentUpdate(event: EntityEquipmentUpdateEvent) {
+        skyblockDataHub.emitEntityEquipmentUpdate(event)
+    }
+
+    fun emitEntityLeaveWorld(event: EntityLeaveWorldEvent) {
+        skyblockDataHub.emitEntityLeaveWorld(event)
     }
 
     fun hasBlockChangeListeners(): Boolean =
@@ -2147,6 +2245,21 @@ class PlatformRuntime(
             val raw = delegate.subscribeEntityMove { ev -> safeRun("module-data:entity-move") { listener(ev) } }
             return tracker.track("module-data:$moduleId:entity-move") { raw.dispose() }
         }
+
+        override fun subscribeEntityCustomNameUpdate(listener: (EntityCustomNameUpdateEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityCustomNameUpdate { ev -> safeRun("module-data:entity-name") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:entity-name") { raw.dispose() }
+        }
+
+        override fun subscribeEntityEquipmentUpdate(listener: (EntityEquipmentUpdateEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityEquipmentUpdate { ev -> safeRun("module-data:entity-equipment") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:entity-equipment") { raw.dispose() }
+        }
+
+        override fun subscribeEntityLeaveWorld(listener: (EntityLeaveWorldEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityLeaveWorld { ev -> safeRun("module-data:entity-leave") { listener(ev) } }
+            return tracker.track("module-data:$moduleId:entity-leave") { raw.dispose() }
+        }
     }
 
     /**
@@ -2229,6 +2342,27 @@ class PlatformRuntime(
                 boundary.execute(key, "data:entity-move") { listener(ev) }
             }
             return tracker.track("data-sub:entity-move") { raw.dispose() }
+        }
+
+        override fun subscribeEntityCustomNameUpdate(listener: (EntityCustomNameUpdateEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityCustomNameUpdate { ev ->
+                boundary.execute(key, "data:entity-name") { listener(ev) }
+            }
+            return tracker.track("data-sub:entity-name") { raw.dispose() }
+        }
+
+        override fun subscribeEntityEquipmentUpdate(listener: (EntityEquipmentUpdateEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityEquipmentUpdate { ev ->
+                boundary.execute(key, "data:entity-equipment") { listener(ev) }
+            }
+            return tracker.track("data-sub:entity-equipment") { raw.dispose() }
+        }
+
+        override fun subscribeEntityLeaveWorld(listener: (EntityLeaveWorldEvent) -> Unit): ResourceHandle {
+            val raw = delegate.subscribeEntityLeaveWorld { ev ->
+                boundary.execute(key, "data:entity-leave") { listener(ev) }
+            }
+            return tracker.track("data-sub:entity-leave") { raw.dispose() }
         }
     }
 

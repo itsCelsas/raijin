@@ -700,7 +700,7 @@ class HostHookDispatcher(
             when (res) {
                 ChatInterceptResult.Cancel -> return ChatInterceptResult.Cancel
                 is ChatInterceptResult.Rewrite -> {
-                    current = current.copy(text = res.replacementText)
+                    current = current.copy(text = res.replacementText, formattedText = res.replacementText)
                     rewritten = true
                 }
                 ChatInterceptResult.Pass -> Unit

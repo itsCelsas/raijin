@@ -78,9 +78,10 @@ data class SkyblockItem(
     val mapId: Int? = null,
 )
 
-data class ScoreboardSnapshot(
+data class ScoreboardSnapshot @JvmOverloads constructor(
     val title: String = "",
     val lines: List<String> = emptyList(),
+    val formattedLines: List<String> = lines,
 )
 
 data class TablistSnapshot(
@@ -164,6 +165,40 @@ data class PlayerTeleportEvent(val position: Vec3d, val yaw: Float, val pitch: F
 
 data class EntityMoveEvent(val entityId: Int, val position: Vec3d, val delta: Vec3d)
 
+data class EntityCustomNameUpdateEvent @JvmOverloads constructor(
+    val entityId: Int,
+    val entityType: String,
+    val position: Vec3d,
+    val customName: String?,
+    val formattedCustomName: String? = customName,
+)
+
+data class EntityEquipmentUpdateEvent(
+    val entityId: Int,
+    val entityType: String,
+    val position: Vec3d,
+    val slot: String,
+    val item: SkyblockItem?,
+)
+
+data class EntityLeaveWorldEvent(
+    val entityId: Int,
+    val entityType: String,
+    val position: Vec3d,
+)
+
+data class SkyblockPetSnapshot(
+    val name: String,
+    val level: Int = 1,
+    val rarity: SkyblockRarity = SkyblockRarity.UNKNOWN,
+    val xpProgress: Double? = null,
+)
+
+data class SkyblockMayorSnapshot(
+    val name: String,
+    val perks: List<String> = emptyList(),
+)
+
 data class EntitySnapshot(
     val entityId: Int,
     val uuid: String,
@@ -192,6 +227,11 @@ data class EntitySnapshot(
     val witherInvulnerableTicks: Int = 0,
     val gameProfileName: String? = null,
     val bbHeight: Float = 1.8f,
+    val formattedCustomName: String? = customName,
+    val droppedItem: SkyblockItem? = null,
+    val carriedBlockId: String? = null,
+    val hurtTime: Int = 0,
+    val isGlowing: Boolean = false,
 )
 
 data class PlayerSnapshot(
@@ -215,6 +255,10 @@ data class PlayerSnapshot(
     val actionBarText: String = "",
     val isInWater: Boolean = false,
     val serverAddress: String = "",
+    val equipment: List<SkyblockItem?> = emptyList(),
+    val activePet: SkyblockPetSnapshot? = null,
+    val combatWisdom: Double? = null,
+    val activeMayor: SkyblockMayorSnapshot? = null,
 )
 
 data class WorldSnapshot(
@@ -260,6 +304,22 @@ interface SkyblockDataProvider {
         snapshot().world.nearbyEntities.filter {
             it.position.x in min.x..max.x && it.position.y in min.y..max.y && it.position.z in min.z..max.z
         }
+    fun hasLineOfSight(from: Vec3d, to: Vec3d): Boolean = true
+    fun canPlayerSee(target: Vec3d, maxDistance: Double = 64.0): Boolean {
+        val snap = snapshot()
+        val eye = snap.player.eyePosition.let {
+            if (it.x == 0.0 && it.y == 0.0 && it.z == 0.0) {
+                Vec3d(snap.world.playerPosition.x, snap.world.playerPosition.y + 1.62, snap.world.playerPosition.z)
+            } else {
+                it
+            }
+        }
+        val dx = target.x - eye.x
+        val dy = target.y - eye.y
+        val dz = target.z - eye.z
+        if (dx * dx + dy * dy + dz * dz > maxDistance * maxDistance) return false
+        return hasLineOfSight(eye, target)
+    }
     fun subscribeLocation(listener: (HypixelLocation) -> Unit): ResourceHandle
     fun subscribeParty(listener: (PartyInfo) -> Unit): ResourceHandle
     fun subscribeChat(listener: (ChatMessage) -> Unit): ResourceHandle
@@ -270,6 +330,9 @@ interface SkyblockDataProvider {
     fun subscribeEntityDeath(listener: (EntityDeathEvent) -> Unit): ResourceHandle = NoOpHandle("entity-death-listener")
     fun subscribePlayerTeleport(listener: (PlayerTeleportEvent) -> Unit): ResourceHandle = NoOpHandle("player-teleport-listener")
     fun subscribeEntityMove(listener: (EntityMoveEvent) -> Unit): ResourceHandle = NoOpHandle("entity-move-listener")
+    fun subscribeEntityCustomNameUpdate(listener: (EntityCustomNameUpdateEvent) -> Unit): ResourceHandle = NoOpHandle("entity-name-listener")
+    fun subscribeEntityEquipmentUpdate(listener: (EntityEquipmentUpdateEvent) -> Unit): ResourceHandle = NoOpHandle("entity-equipment-listener")
+    fun subscribeEntityLeaveWorld(listener: (EntityLeaveWorldEvent) -> Unit): ResourceHandle = NoOpHandle("entity-leave-listener")
 }
 
 private class NoOpHandle(override val kind: String) : ResourceHandle {

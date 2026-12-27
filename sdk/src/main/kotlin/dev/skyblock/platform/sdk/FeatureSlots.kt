@@ -214,6 +214,13 @@ object CanonicalSlots {
         category = FeatureCategory.SLAYERS,
         description = "Shows current slayer boss phase and hitshield.",
     )
+    val SLAYER_PROFIT_TRACKER = CanonicalSlotDefinition(
+        id = "slayer.profit_tracker",
+        displayName = "Slayer Profit Tracker",
+        category = FeatureCategory.SLAYERS,
+        description = "Tracks slayer drops, mob kill coins, quest spawn costs, and hourly profit.",
+        sharedHudAnchors = listOf("slayer.profit_tracker.main"),
+    )
 
     val AUCTION_PRICE_TOOLTIP = CanonicalSlotDefinition(
         id = "auction.price_tooltip",
@@ -305,6 +312,7 @@ object CanonicalSlots {
         SLAYER_VAMPIRE_STEAK,
         SLAYER_RNG_METER,
         SLAYER_PHASE_INDICATOR,
+        SLAYER_PROFIT_TRACKER,
         AUCTION_PRICE_TOOLTIP,
         HUD_STATS_BAR,
         ECONOMY_BAZAAR_ORDERS,

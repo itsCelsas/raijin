@@ -1,12 +1,16 @@
 package dev.skyblock.platform.fabric.mixin;
 
+import com.mojang.datafixers.util.Pair;
 import dev.skyblock.platform.fabric.ReentrancyGate;
 import dev.skyblock.platform.fabric.SkyblockPlatformMod;
 import dev.skyblock.platform.fabric.adapter.FabricSkyblockStateParser;
 import dev.skyblock.platform.sdk.ChatInterceptResult;
 import dev.skyblock.platform.sdk.CommandSuggestionEntry;
 import dev.skyblock.platform.sdk.ContainerClickDecision;
+import dev.skyblock.platform.sdk.EntityCustomNameUpdateEvent;
 import dev.skyblock.platform.sdk.EntityDeathEvent;
+import dev.skyblock.platform.sdk.EntityEquipmentUpdateEvent;
+import dev.skyblock.platform.sdk.EntityLeaveWorldEvent;
 import dev.skyblock.platform.sdk.EntityMoveEvent;
 import dev.skyblock.platform.sdk.MapDataSnapshot;
 import dev.skyblock.platform.sdk.ParticleEvent;
@@ -27,7 +31,9 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
@@ -35,6 +41,8 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEvent;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -285,6 +293,79 @@ public abstract class ClientPacketListenerMixin {
             } finally {
                 gate.exit();
             }
+        }
+    }
+
+    @Inject(method = "handleSetEntityData", at = @At("TAIL"))
+    private void skyblockPlatform$onEntityCustomNameUpdate(ClientboundSetEntityDataPacket packet, CallbackInfo ci) {
+        if (packet == null || this.level == null || !SkyblockPlatformMod.INSTANCE.hasEntityCustomNameListeners()) return;
+        if (!Minecraft.getInstance().isSameThread()) return;
+        int customNameDataId = EntityAccessor.skyblockPlatform$getDataCustomName().id();
+        boolean hasCustomName = false;
+        for (SynchedEntityData.DataValue<?> v : packet.packedItems()) {
+            if (v.id() == customNameDataId) {
+                hasCustomName = true;
+                break;
+            }
+        }
+        if (!hasCustomName) return;
+        Entity entity = this.level.getEntity(packet.id());
+        if (entity == null) return;
+        Component customNameComp = entity.getCustomName();
+        String plain = customNameComp != null ? customNameComp.getString() : null;
+        String formatted = customNameComp != null
+            ? FabricSkyblockStateParser.INSTANCE.toLegacyFormattedString(customNameComp)
+            : null;
+        String entityType = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        SkyblockPlatformMod.INSTANCE.emitEntityCustomNameUpdate(
+            new EntityCustomNameUpdateEvent(
+                entity.getId(),
+                entityType,
+                new Vec3d(entity.getX(), entity.getY(), entity.getZ()),
+                plain,
+                formatted
+            )
+        );
+    }
+
+    @Inject(method = "handleSetEquipment", at = @At("TAIL"))
+    private void skyblockPlatform$onSetEquipment(ClientboundSetEquipmentPacket packet, CallbackInfo ci) {
+        if (packet == null || this.level == null || !SkyblockPlatformMod.INSTANCE.hasEntityEquipmentListeners()) return;
+        if (!Minecraft.getInstance().isSameThread()) return;
+        Entity entity = this.level.getEntity(packet.getEntity());
+        if (entity == null) return;
+        String entityType = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+        Vec3d pos = new Vec3d(entity.getX(), entity.getY(), entity.getZ());
+        for (Pair<EquipmentSlot, ItemStack> pair : packet.getSlots()) {
+            EquipmentSlot slot = pair.getFirst();
+            ItemStack stack = pair.getSecond();
+            SkyblockPlatformMod.INSTANCE.emitEntityEquipmentUpdate(
+                new EntityEquipmentUpdateEvent(
+                    entity.getId(),
+                    entityType,
+                    pos,
+                    slot.getName(),
+                    FabricSkyblockStateParser.INSTANCE.parseItemOrNull(stack)
+                )
+            );
+        }
+    }
+
+    @Inject(method = "handleRemoveEntities", at = @At("HEAD"))
+    private void skyblockPlatform$onRemoveEntities(ClientboundRemoveEntitiesPacket packet, CallbackInfo ci) {
+        if (packet == null || this.level == null || !SkyblockPlatformMod.INSTANCE.hasEntityLeaveWorldListeners()) return;
+        if (!Minecraft.getInstance().isSameThread()) return;
+        for (int entityId : packet.entityIds()) {
+            Entity entity = this.level.getEntity(entityId);
+            if (entity == null) continue;
+            String entityType = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+            SkyblockPlatformMod.INSTANCE.emitEntityLeaveWorld(
+                new EntityLeaveWorldEvent(
+                    entityId,
+                    entityType,
+                    new Vec3d(entity.getX(), entity.getY(), entity.getZ())
+                )
+            );
         }
     }
 }

@@ -119,6 +119,7 @@ enum class PlayerInteractKind {
     RIGHT_CLICK_BLOCK,
     RIGHT_CLICK_AIR,
     RIGHT_CLICK_ENTITY,
+    ATTACK_ENTITY,
 }
 
 data class PlayerInteractEvent(
@@ -280,9 +281,10 @@ enum class TitleKind {
     ACTION_BAR,
 }
 
-data class TitleEvent(
+data class TitleEvent @JvmOverloads constructor(
     val kind: TitleKind,
     val text: String,
+    val formattedText: String = text,
 )
 
 fun interface TitleActionBarHook {

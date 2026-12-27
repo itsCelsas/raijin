@@ -150,7 +150,8 @@ public abstract class HudMixin {
         if (title == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
         ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getTitleGate();
         if (gate.isActive()) return;
-        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.TITLE, title.getString()));
+        String formatted = FabricSkyblockStateParser.INSTANCE.toLegacyFormattedString(title);
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.TITLE, title.getString(), formatted));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
@@ -169,7 +170,8 @@ public abstract class HudMixin {
         if (subtitle == null || !SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
         ReentrancyGate gate = SkyblockPlatformMod.INSTANCE.getMixinBridge().getTitleGate();
         if (gate.isActive()) return;
-        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.SUBTITLE, subtitle.getString()));
+        String formatted = FabricSkyblockStateParser.INSTANCE.toLegacyFormattedString(subtitle);
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.SUBTITLE, subtitle.getString(), formatted));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
@@ -191,7 +193,8 @@ public abstract class HudMixin {
         String text = message.getString();
         FabricSkyblockStateParser.INSTANCE.updateActionBar(text);
         if (!SkyblockPlatformMod.INSTANCE.hasTitleHooks()) return;
-        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.ACTION_BAR, text));
+        String formatted = FabricSkyblockStateParser.INSTANCE.toLegacyFormattedString(message);
+        ChatInterceptResult res = SkyblockPlatformMod.INSTANCE.dispatchTitle(new TitleEvent(TitleKind.ACTION_BAR, text, formatted));
         if (res instanceof ChatInterceptResult.Cancel) {
             ci.cancel();
         } else if (res instanceof ChatInterceptResult.Rewrite rewrite) {
