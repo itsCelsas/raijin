@@ -84,6 +84,7 @@ class HostMixinBridge(
     val particleGate = ReentrancyGate()
     val playerInteractGate = ReentrancyGate()
     val entityDataGate = ReentrancyGate()
+    val hudClickGate = ReentrancyGate()
 
     private data class VisualEnvCacheSlot(
         val generation: Long,
@@ -222,6 +223,27 @@ class HostMixinBridge(
     fun hasEntityDeathListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityDeathListeners() == true
     fun hasPlayerTeleportListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasPlayerTeleportListeners() == true
     fun hasEntityMoveListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityMoveListeners() == true
+    fun hasEntityCustomNameListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityCustomNameListeners() == true
+    fun hasEntityEquipmentListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityEquipmentListeners() == true
+    fun hasEntityLeaveWorldListeners(): Boolean = runtimeProvider()?.skyblockDataHub?.hasEntityLeaveWorldListeners() == true
+    fun hasHudWidgets(): Boolean = runtimeProvider()?.hasHudWidgets() == true
+
+    fun dispatchHudWidgetClick(
+        screenX: Double,
+        screenY: Double,
+        button: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): Boolean {
+        val rt = runtimeProvider() ?: return false
+        if (!rt.hasHudWidgets()) return false
+        if (!hudClickGate.tryEnter()) return false
+        return try {
+            rt.dispatchHudWidgetClick(screenX, screenY, button, viewportWidth, viewportHeight)
+        } finally {
+            hudClickGate.exit()
+        }
+    }
 
     fun evaluateEntityRender(snapshotSupplier: () -> EntitySnapshot): EntityRenderOverride? {
         val rt = runtimeProvider() ?: return null

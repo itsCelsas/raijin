@@ -18,6 +18,8 @@ import dev.skyblock.platform.sdk.PartyRole
 import dev.skyblock.platform.sdk.PlayerSnapshot
 import dev.skyblock.platform.sdk.ScoreboardSnapshot
 import dev.skyblock.platform.sdk.SkyblockItem
+import dev.skyblock.platform.sdk.SkyblockMayorSnapshot
+import dev.skyblock.platform.sdk.SkyblockPetSnapshot
 import dev.skyblock.platform.sdk.SkyblockRarity
 import dev.skyblock.platform.sdk.SkyblockStateSnapshot
 import dev.skyblock.platform.sdk.TablistSnapshot
@@ -52,12 +54,14 @@ import net.minecraft.world.entity.monster.zombie.Zombie
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.block.entity.SkullBlockEntity
 import net.minecraft.world.level.saveddata.maps.MapId
 import net.minecraft.world.level.saveddata.maps.MapItemSavedData
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
+import net.minecraft.world.phys.Vec3
 import net.minecraft.world.scores.DisplaySlot
 import net.minecraft.world.scores.PlayerTeam
 import java.util.Optional
@@ -72,7 +76,22 @@ object FabricSkyblockStateParser {
     private val latestLocation = AtomicReference(HypixelLocation())
     private val latestParty = AtomicReference(PartyInfo())
     private val latestActionBar = AtomicReference("")
+    private val cachedEquipment = AtomicReference<List<SkyblockItem?>>(emptyList())
+    private val cachedActivePet = AtomicReference<SkyblockPetSnapshot?>(null)
+    private val cachedCombatWisdom = AtomicReference<Double?>(null)
+    private val cachedActiveMayor = AtomicReference<SkyblockMayorSnapshot?>(null)
+    private val lastServerAddress = AtomicReference("")
+
+    const val MAX_NEARBY_ENTITIES: Int = 512
+    private val EQUIPMENT_SLOT_INDICES: List<Int> = listOf(10, 19, 28, 37)
     private val floorRegex = Regex("The Catacombs \\(([EMF]\\d?|E)\\)")
+    private val petLineRegex = Regex("""\[Lvl\s+(\d+)]\s*(.+)""")
+    private val petXpPercentRegex = Regex("""(\d+(?:\.\d+)?)%""")
+    private val combatWisdomRegex = Regex("""Combat Wisdom:\s*[☯+]?(\d+(?:,\d+)*(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+    private val mayorLineRegex = Regex("""^(\s*)Mayor:\s*(.+?)\s*$""")
+    private val autopetChatRegex = Regex("""Autopet equipped your \[Lvl\s+(\d+)]\s*(.+?)(?:!|\s+VIEW RULE)""")
+    private val summonPetChatRegex = Regex("""You summoned your (.+?)!""")
+    private val despawnPetChatRegex = Regex("""You despawned your (.+?)!""")
     private val colorToCode: Map<Int, Char> = mapOf(
         0x000000 to '0',
         0x0000AA to '1',
@@ -94,6 +113,209 @@ object FabricSkyblockStateParser {
 
     fun updateActionBar(text: String) {
         latestActionBar.set(text)
+    }
+
+    fun clearSessionCaches() {
+        cachedEquipment.set(emptyList())
+        cachedActivePet.set(null)
+        cachedCombatWisdom.set(null)
+        cachedActiveMayor.set(null)
+        lastServerAddress.set("")
+    }
+
+    fun <T> selectNearestEntities(
+        entities: Iterable<T>,
+        originX: Double,
+        originY: Double,
+        originZ: Double,
+        limit: Int = MAX_NEARBY_ENTITIES,
+        posX: (T) -> Double,
+        posY: (T) -> Double,
+        posZ: (T) -> Double,
+    ): List<T> {
+        val all = if (entities is List<T>) entities else entities.toList()
+        if (all.size <= limit) return all
+        return all.sortedBy { e ->
+            val dx = posX(e) - originX
+            val dy = posY(e) - originY
+            val dz = posZ(e) - originZ
+            dx * dx + dy * dy + dz * dz
+        }.take(limit)
+    }
+
+    fun rarityFromFormatCode(code: Char): SkyblockRarity = when (code.lowercaseChar()) {
+        'f' -> SkyblockRarity.COMMON
+        'a' -> SkyblockRarity.UNCOMMON
+        '9' -> SkyblockRarity.RARE
+        '5' -> SkyblockRarity.EPIC
+        '6' -> SkyblockRarity.LEGENDARY
+        'd' -> SkyblockRarity.MYTHIC
+        'b' -> SkyblockRarity.DIVINE
+        'c' -> SkyblockRarity.SPECIAL
+        else -> SkyblockRarity.UNKNOWN
+    }
+
+    fun parseEquipmentFromContainer(container: ContainerSnapshot): List<SkyblockItem?>? {
+        if (!container.title.equals("Your Equipment and Stats", ignoreCase = true)) return null
+        val byIndex = HashMap<Int, SkyblockItem?>(container.slots.size)
+        for (slot in container.slots) {
+            byIndex[slot.index] = slot.item
+        }
+        return EQUIPMENT_SLOT_INDICES.map { idx ->
+            val item = byIndex[idx]
+            when {
+                item == null -> null
+                item.skyblockId == null && item.minecraftId.endsWith("_stained_glass_pane") -> null
+                item.displayName.startsWith("Empty ", ignoreCase = true) -> null
+                else -> item
+            }
+        }
+    }
+
+    fun parseActivePetFromTablist(formattedEntries: List<String>): SkyblockPetSnapshot? {
+        for (i in formattedEntries.indices) {
+            val formatted = formattedEntries[i]
+            val plain = stripFormatting(formatted).trim()
+            val match = petLineRegex.find(plain) ?: continue
+            val level = match.groupValues[1].toIntOrNull() ?: 1
+            val rawName = match.groupValues[2].trim()
+            if (rawName.isEmpty()) continue
+            val rarity = extractPetRarityFromFormatted(formatted)
+            var xpProgress: Double? = null
+            if (i + 1 < formattedEntries.size) {
+                val nextPlain = stripFormatting(formattedEntries[i + 1]).trim()
+                if (nextPlain.contains("MAX LEVEL", ignoreCase = true)) {
+                    xpProgress = 1.0
+                } else {
+                    val pct = petXpPercentRegex.find(nextPlain)?.groupValues?.get(1)?.toDoubleOrNull()
+                    if (pct != null) {
+                        xpProgress = (pct / 100.0).coerceIn(0.0, 1.0)
+                    }
+                }
+            }
+            return SkyblockPetSnapshot(name = rawName, level = level, rarity = rarity, xpProgress = xpProgress)
+        }
+        return null
+    }
+
+    fun parseActivePetFromContainer(container: ContainerSnapshot): SkyblockPetSnapshot? {
+        if (!container.title.startsWith("Pets", ignoreCase = true)) return null
+        for (slot in container.slots) {
+            val item = slot.item ?: continue
+            if (item.loreLines.none { it.contains("Click to despawn!", ignoreCase = true) }) continue
+            val match = petLineRegex.find(stripFormatting(item.displayName).trim()) ?: continue
+            val level = match.groupValues[1].toIntOrNull() ?: 1
+            val name = match.groupValues[2].trim()
+            val rarity = extractPetRarityFromFormatted(item.formattedName).takeIf { it != SkyblockRarity.UNKNOWN }
+                ?: item.rarity
+            return SkyblockPetSnapshot(name = name, level = level, rarity = rarity)
+        }
+        return null
+    }
+
+    fun observePetChatComponent(component: Component) {
+        val rawPlain = component.string
+        if (!rawPlain.contains("Autopet equipped") &&
+            !rawPlain.contains("You summoned your") &&
+            !rawPlain.contains("You despawned your")
+        ) {
+            return
+        }
+        val formatted = toLegacyFormattedString(component)
+        val plain = stripFormatting(rawPlain).trim()
+        autopetChatRegex.find(plain)?.let { m ->
+            val level = m.groupValues[1].toIntOrNull() ?: 1
+            val name = m.groupValues[2].trim()
+            val rarity = extractPetRarityFromFormatted(formatted)
+            cachedActivePet.set(SkyblockPetSnapshot(name = name, level = level, rarity = rarity))
+            return
+        }
+        if (despawnPetChatRegex.containsMatchIn(plain)) {
+            cachedActivePet.set(null)
+            return
+        }
+        summonPetChatRegex.find(plain)?.let { m ->
+            val name = m.groupValues[1].trim()
+            val prev = cachedActivePet.get()
+            val level = if (prev != null && prev.name.equals(name, ignoreCase = true)) prev.level else 1
+            val rarity = extractColorBeforeSubstring(formatted, name)
+            cachedActivePet.set(SkyblockPetSnapshot(name = name, level = level, rarity = rarity))
+        }
+    }
+
+    private fun extractPetRarityFromFormatted(formatted: String): SkyblockRarity {
+        val bracketEnd = formatted.indexOf(']')
+        if (bracketEnd < 0) return SkyblockRarity.UNKNOWN
+        var i = bracketEnd + 1
+        while (i + 1 < formatted.length) {
+            if (formatted[i] == '§') {
+                val r = rarityFromFormatCode(formatted[i + 1])
+                if (r != SkyblockRarity.UNKNOWN) return r
+                i += 2
+                continue
+            }
+            if (!formatted[i].isWhitespace()) break
+            i++
+        }
+        return SkyblockRarity.UNKNOWN
+    }
+
+    private fun extractColorBeforeSubstring(formatted: String, target: String): SkyblockRarity {
+        val idx = formatted.indexOf(target)
+        if (idx < 2) return SkyblockRarity.UNKNOWN
+        var i = idx - 2
+        while (i >= 0) {
+            if (formatted[i] == '§' && i + 1 < formatted.length) {
+                val r = rarityFromFormatCode(formatted[i + 1])
+                if (r != SkyblockRarity.UNKNOWN) return r
+            }
+            i--
+        }
+        return SkyblockRarity.UNKNOWN
+    }
+
+    fun parseCombatWisdomFromLines(lines: List<String>): Double? {
+        for (line in lines) {
+            val match = combatWisdomRegex.find(line) ?: continue
+            val value = match.groupValues[1].replace(",", "").toDoubleOrNull()
+            if (value != null) return value
+        }
+        return null
+    }
+
+    fun parseCombatWisdomFromContainer(container: ContainerSnapshot): Double? {
+        if (!container.title.equals("Your Equipment and Stats", ignoreCase = true) &&
+            !container.title.equals("Your SkyBlock Profile", ignoreCase = true)
+        ) {
+            return null
+        }
+        for (slot in container.slots) {
+            val item = slot.item ?: continue
+            parseCombatWisdomFromLines(item.loreLines)?.let { return it }
+        }
+        return null
+    }
+
+    fun parseActiveMayorFromTablist(untrimmedPlainLines: List<String>): SkyblockMayorSnapshot? {
+        for (i in untrimmedPlainLines.indices) {
+            val match = mayorLineRegex.find(untrimmedPlainLines[i]) ?: continue
+            val mayorIndent = match.groupValues[1].length
+            val name = match.groupValues[2].trim()
+            if (name.isEmpty()) continue
+            val perks = mutableListOf<String>()
+            var j = i + 1
+            while (j < untrimmedPlainLines.size && perks.size < 5) {
+                val rawLine = untrimmedPlainLines[j]
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.contains(':')) break
+                val lineIndent = rawLine.length - rawLine.trimStart().length
+                if (lineIndent <= mayorIndent) break
+                perks.add(trimmed)
+                j++
+            }
+            return SkyblockMayorSnapshot(name = name, perks = perks)
+        }
+        return null
     }
 
     fun registerHypixelModApiHandlers() {
@@ -138,11 +360,40 @@ object FabricSkyblockStateParser {
     fun extractSnapshot(mc: Minecraft): SkyblockStateSnapshot {
         val level = mc.level
         val player = mc.player
+        val currentServerIp = mc.currentServer?.ip ?: ""
+        if (level == null || player == null) {
+            clearSessionCaches()
+        } else if (currentServerIp.isNotEmpty() && lastServerAddress.getAndSet(currentServerIp).let { it.isNotEmpty() && it != currentServerIp }) {
+            cachedEquipment.set(emptyList())
+            cachedActivePet.set(null)
+            cachedCombatWisdom.set(null)
+            cachedActiveMayor.set(null)
+        }
+
         val scoreboard = extractScoreboard(mc)
-        val tablist = extractTablist(mc)
+        val tablistExtracted = extractTablistWithRaw(mc)
+        val tablist = tablistExtracted.snapshot
         val openContainer = (mc.gui.screen() as? AbstractContainerScreen<*>)?.let { screen ->
             parseContainer(screen.title.string, screen.menu)
         }
+        if (openContainer != null) {
+            parseEquipmentFromContainer(openContainer)?.let { cachedEquipment.set(it) }
+            parseActivePetFromContainer(openContainer)?.let { cachedActivePet.set(it) }
+            parseCombatWisdomFromContainer(openContainer)?.let { cachedCombatWisdom.set(it) }
+        }
+        val tabPet = parseActivePetFromTablist(tablistExtracted.formattedLines)
+        if (tabPet != null) {
+            cachedActivePet.set(tabPet)
+        }
+        val tabWisdom = parseCombatWisdomFromLines(tablistExtracted.untrimmedPlainLines)
+        if (tabWisdom != null) {
+            cachedCombatWisdom.set(tabWisdom)
+        }
+        val tabMayor = parseActiveMayorFromTablist(tablistExtracted.untrimmedPlainLines)
+        if (tabMayor != null) {
+            cachedActiveMayor.set(tabMayor)
+        }
+
         val inventory = if (player != null) {
             (0 until player.inventory.containerSize).map { idx ->
                 ContainerSlot(idx, parseItemOrNull(player.inventory.getItem(idx)))
@@ -152,7 +403,17 @@ object FabricSkyblockStateParser {
         }
 
         val world = if (level != null && player != null) {
-            val entities = level.entitiesForRendering().take(512).map { parseEntity(it) }
+            val nearest = selectNearestEntities(
+                entities = level.entitiesForRendering(),
+                originX = player.x,
+                originY = player.y,
+                originZ = player.z,
+                limit = MAX_NEARBY_ENTITIES,
+                posX = { it.x },
+                posY = { it.y },
+                posZ = { it.z },
+            )
+            val entities = nearest.map { parseEntity(it) }
             WorldSnapshot(
                 playerPosition = Vec3d(player.x, player.y, player.z),
                 playerYaw = player.yRot,
@@ -195,7 +456,11 @@ object FabricSkyblockStateParser {
                 pingMs = ping,
                 actionBarText = latestActionBar.get(),
                 isInWater = player.isInWater,
-                serverAddress = mc.currentServer?.ip ?: "",
+                serverAddress = currentServerIp,
+                equipment = cachedEquipment.get(),
+                activePet = tabPet ?: cachedActivePet.get(),
+                combatWisdom = tabWisdom ?: cachedCombatWisdom.get(),
+                activeMayor = tabMayor ?: cachedActiveMayor.get(),
             )
         } else {
             PlayerSnapshot()
@@ -426,6 +691,21 @@ object FabricSkyblockStateParser {
         return BlockPos3i(bp.x, bp.y, bp.z)
     }
 
+    fun hasLineOfSight(mc: Minecraft, from: Vec3d, to: Vec3d): Boolean {
+        val level = mc.level ?: return true
+        val player = mc.player ?: return true
+        val clip = level.clip(
+            ClipContext(
+                Vec3(from.x, from.y, from.z),
+                Vec3(to.x, to.y, to.z),
+                ClipContext.Block.VISUAL,
+                ClipContext.Fluid.NONE,
+                player,
+            )
+        )
+        return clip.type == HitResult.Type.MISS
+    }
+
     fun parseDungeonFloor(scoreboardLines: List<String>): Triple<String, Int, Boolean>? {
         for (raw in scoreboardLines) {
             val clean = stripFormatting(raw)
@@ -638,16 +918,36 @@ object FabricSkyblockStateParser {
         return ScoreboardSnapshot(title = title, lines = plainLines, formattedLines = formattedLines)
     }
 
-    private fun extractTablist(mc: Minecraft): TablistSnapshot {
-        val conn = mc.connection ?: return TablistSnapshot()
-        val entries = conn.onlinePlayers.mapNotNull { info ->
-            val raw = info.tabListDisplayName?.string ?: info.profile.name
-            stripFormatting(raw).trim().takeIf { it.isNotEmpty() }
+    private data class ExtractedTablist(
+        val snapshot: TablistSnapshot,
+        val formattedLines: List<String>,
+        val untrimmedPlainLines: List<String>,
+    )
+
+    private fun extractTablistWithRaw(mc: Minecraft): ExtractedTablist {
+        val conn = mc.connection ?: return ExtractedTablist(TablistSnapshot(), emptyList(), emptyList())
+        val entries = mutableListOf<String>()
+        val formattedLines = mutableListOf<String>()
+        val untrimmedPlainLines = mutableListOf<String>()
+        for (info in conn.onlinePlayers) {
+            val comp = info.tabListDisplayName
+            val rawString = comp?.string ?: info.profile.name
+            val plainUntrimmed = stripFormatting(rawString)
+            val trimmed = plainUntrimmed.trim()
+            if (trimmed.isNotEmpty()) {
+                entries.add(trimmed)
+                untrimmedPlainLines.add(plainUntrimmed)
+                formattedLines.add(if (comp != null) toLegacyFormattedString(comp) else rawString)
+            }
         }
         val tabOverlay = mc.gui.hud.tabList as? PlayerTabOverlayAccessor
         val header = tabOverlay?.`skyblockPlatform$getHeader`()?.let { stripFormatting(it.string) } ?: ""
         val footer = tabOverlay?.`skyblockPlatform$getFooter`()?.let { stripFormatting(it.string) } ?: ""
-        return TablistSnapshot(header = header, footer = footer, entries = entries)
+        return ExtractedTablist(
+            snapshot = TablistSnapshot(header = header, footer = footer, entries = entries),
+            formattedLines = formattedLines,
+            untrimmedPlainLines = untrimmedPlainLines,
+        )
     }
 
     private fun extractBossBars(mc: Minecraft): List<BossBarSnapshot> {

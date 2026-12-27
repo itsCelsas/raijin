@@ -95,6 +95,13 @@ interface HudWidget {
     val sharedCanonical: Boolean get() = false
 
     fun render(ctx: HudRenderContext2D, previewMode: Boolean)
+
+    /**
+     * Optional click handler invoked when the user clicks inside this widget while an eligible
+     * GUI screen (such as inventory or chat, never ClickGUI or HUD Editor) is open.
+     * Coordinates are in unscaled widget-local pixels. Return true if handled.
+     */
+    fun onClick(localX: Double, localY: Double, button: Int): Boolean = false
 }
 
 enum class ShaderKind {

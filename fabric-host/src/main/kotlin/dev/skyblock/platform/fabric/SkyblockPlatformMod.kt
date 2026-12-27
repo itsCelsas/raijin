@@ -29,7 +29,10 @@ import dev.skyblock.platform.sdk.ContainerScreenRenderResult
 import dev.skyblock.platform.sdk.ContainerSlot
 import dev.skyblock.platform.sdk.ContainerSlotOverlay
 import dev.skyblock.platform.sdk.ContainerSnapshot
+import dev.skyblock.platform.sdk.EntityCustomNameUpdateEvent
 import dev.skyblock.platform.sdk.EntityDeathEvent
+import dev.skyblock.platform.sdk.EntityEquipmentUpdateEvent
+import dev.skyblock.platform.sdk.EntityLeaveWorldEvent
 import dev.skyblock.platform.sdk.EntityMoveEvent
 import dev.skyblock.platform.sdk.EntityRenderOverride
 import dev.skyblock.platform.sdk.EntitySnapshot
@@ -185,6 +188,9 @@ object SkyblockPlatformMod : ClientModInitializer {
         runtime.skyblockDataHub.liveEntitiesInBoxLookup = { min, max ->
             FabricSkyblockStateParser.entitiesInBox(Minecraft.getInstance(), min, max)
         }
+        runtime.skyblockDataHub.liveLineOfSightLookup = { from, to ->
+            FabricSkyblockStateParser.hasLineOfSight(Minecraft.getInstance(), from, to)
+        }
 
         clickGuiController = ClickGuiController(runtime, registry)
         modulesController = ModulesOverlayController(runtime, registry)
@@ -284,6 +290,9 @@ object SkyblockPlatformMod : ClientModInitializer {
         ClientReceiveMessageEvents.ALLOW_GAME.register { message, overlay ->
             lastChatComponent = null
             lastChatResult = null
+            if (!overlay) {
+                FabricSkyblockStateParser.observePetChatComponent(message)
+            }
             if (!runtime.hasIncomingChatListeners()) return@register true
             val raw = FabricSkyblockStateParser.toLegacyFormattedString(message)
             val plain = FabricSkyblockStateParser.stripFormatting(message.string)
@@ -655,6 +664,18 @@ object SkyblockPlatformMod : ClientModInitializer {
     fun hasEntityDeathListeners(): Boolean = mixinBridge.hasEntityDeathListeners()
     fun hasPlayerTeleportListeners(): Boolean = mixinBridge.hasPlayerTeleportListeners()
     fun hasEntityMoveListeners(): Boolean = mixinBridge.hasEntityMoveListeners()
+    fun hasEntityCustomNameListeners(): Boolean = mixinBridge.hasEntityCustomNameListeners()
+    fun hasEntityEquipmentListeners(): Boolean = mixinBridge.hasEntityEquipmentListeners()
+    fun hasEntityLeaveWorldListeners(): Boolean = mixinBridge.hasEntityLeaveWorldListeners()
+    fun hasHudWidgets(): Boolean = mixinBridge.hasHudWidgets()
+
+    fun dispatchHudWidgetClick(
+        screenX: Double,
+        screenY: Double,
+        button: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): Boolean = mixinBridge.dispatchHudWidgetClick(screenX, screenY, button, viewportWidth, viewportHeight)
 
     fun dispatchVanillaHud(element: VanillaHudElement): VanillaHudOverride =
         mixinBridge.dispatchVanillaHud(element)
@@ -762,5 +783,17 @@ object SkyblockPlatformMod : ClientModInitializer {
 
     fun emitEntityMove(event: EntityMoveEvent) {
         if (::runtime.isInitialized) runtime.emitEntityMove(event)
+    }
+
+    fun emitEntityCustomNameUpdate(event: EntityCustomNameUpdateEvent) {
+        if (::runtime.isInitialized) runtime.emitEntityCustomNameUpdate(event)
+    }
+
+    fun emitEntityEquipmentUpdate(event: EntityEquipmentUpdateEvent) {
+        if (::runtime.isInitialized) runtime.emitEntityEquipmentUpdate(event)
+    }
+
+    fun emitEntityLeaveWorld(event: EntityLeaveWorldEvent) {
+        if (::runtime.isInitialized) runtime.emitEntityLeaveWorld(event)
     }
 }
