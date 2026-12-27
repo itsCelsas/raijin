@@ -461,6 +461,7 @@ object FabricSkyblockStateParser {
                 activePet = tabPet ?: cachedActivePet.get(),
                 combatWisdom = tabWisdom ?: cachedCombatWisdom.get(),
                 activeMayor = tabMayor ?: cachedActiveMayor.get(),
+                walkingSpeed = player.abilities.walkingSpeed,
             )
         } else {
             PlayerSnapshot()

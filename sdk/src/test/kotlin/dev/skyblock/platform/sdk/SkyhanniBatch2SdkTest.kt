@@ -125,5 +125,11 @@ class SkyhanniBatch2SdkTest {
         assertEquals(pet, enriched.activePet)
         assertEquals(142.5, enriched.combatWisdom)
         assertEquals(mayor, enriched.activeMayor)
+        assertEquals(0.1f, defaultPlayer.walkingSpeed)
+        assertEquals(0.1f, enriched.walkingSpeed)
+
+        val fastPlayer = PlayerSnapshot(username = "Speedy", walkingSpeed = 0.4f)
+        assertEquals(0.4f, fastPlayer.walkingSpeed)
+        assertEquals(400, (fastPlayer.walkingSpeed * 1000).toInt())
     }
 }

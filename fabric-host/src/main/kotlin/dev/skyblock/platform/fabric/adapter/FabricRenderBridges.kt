@@ -15,8 +15,10 @@ import dev.skyblock.platform.sdk.UiThemeTokens
 import dev.skyblock.platform.sdk.Vec3d
 import dev.skyblock.platform.sdk.Vertex3D
 import dev.skyblock.platform.sdk.WorldRenderContext3D
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphicsExtractor
+import net.minecraft.client.gui.components.PlayerFaceExtractor
 import net.minecraft.client.renderer.SubmitNodeCollector
 import net.minecraft.client.renderer.gizmos.DrawableGizmoPrimitives
 import net.minecraft.client.renderer.state.level.CameraRenderState
@@ -27,6 +29,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaternionf
 import org.joml.Vector3f
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -530,9 +533,86 @@ class FabricHudRenderContext2D(
         }
     }
 
+    override fun drawPlayerHead(playerNameOrUuid: String, x: Int, y: Int, size: Int) {
+        if (size <= 0) return
+        val texturePath = resolveOnlinePlayerSkinTexture(playerNameOrUuid)
+        if (texturePath != null) {
+            widgetDrewAnything = true
+            PlayerFaceExtractor.extractRenderState(
+                graphics,
+                texturePath,
+                x,
+                y,
+                size,
+                true,
+                false,
+                -1,
+            )
+            return
+        }
+        val radius = (size / 6).coerceIn(1, 3)
+        fillRoundedRect(x, y, size, size, radius, 0xFF3A4358.toInt())
+    }
+
     companion object {
         @Volatile
         var useRaijinHudFont: Boolean = true
+
+        private val FORMAT_CODE_REGEX = Regex("§.")
+
+        internal fun parseUuidOrNull(raw: String): UUID? {
+            val trimmed = raw.trim()
+            if (trimmed.length == 36) {
+                return runCatching { UUID.fromString(trimmed) }.getOrNull()
+            }
+            if (trimmed.length == 32 && trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                val dashed = buildString(36) {
+                    append(trimmed, 0, 8).append('-')
+                    append(trimmed, 8, 12).append('-')
+                    append(trimmed, 12, 16).append('-')
+                    append(trimmed, 16, 20).append('-')
+                    append(trimmed, 20, 32)
+                }
+                return runCatching { UUID.fromString(dashed) }.getOrNull()
+            }
+            return null
+        }
+
+        internal fun <T> findMatchingOnlinePlayer(
+            playerNameOrUuid: String,
+            entries: Collection<T>,
+            nameOf: (T) -> String?,
+            uuidOf: (T) -> UUID?,
+        ): T? {
+            val cleaned = if ('§' in playerNameOrUuid) {
+                FORMAT_CODE_REGEX.replace(playerNameOrUuid, "").trim()
+            } else {
+                playerNameOrUuid.trim()
+            }
+            if (cleaned.isEmpty()) return null
+            val targetUuid = parseUuidOrNull(cleaned)
+            if (targetUuid != null) {
+                for (entry in entries) {
+                    if (uuidOf(entry) == targetUuid) return entry
+                }
+            }
+            for (entry in entries) {
+                if (nameOf(entry).equals(cleaned, ignoreCase = true)) return entry
+            }
+            return null
+        }
+
+        private fun resolveOnlinePlayerSkinTexture(playerNameOrUuid: String): Identifier? {
+            val mc = runCatching { Minecraft.getInstance() }.getOrNull() ?: return null
+            val onlinePlayers = mc.connection?.onlinePlayers ?: return null
+            val entry = findMatchingOnlinePlayer(
+                playerNameOrUuid = playerNameOrUuid,
+                entries = onlinePlayers,
+                nameOf = { it.profile.name() },
+                uuidOf = { it.profile.id() },
+            ) ?: return null
+            return runCatching<Identifier?> { entry.skin.body().texturePath() }.getOrNull()
+        }
 
         private fun mcFormatColorRgb(code: Char): Int = when (code) {
             '0' -> 0x1E293B

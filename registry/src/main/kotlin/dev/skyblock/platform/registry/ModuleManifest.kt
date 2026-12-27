@@ -69,9 +69,11 @@ object ModuleTomlParser {
         var currentTable: MutableMap<String, Any>? = null
 
         val lines = tomlText.lines()
-        for ((index, rawLine) in lines.withIndex()) {
+        var index = 0
+        while (index < lines.size) {
             val lineNo = index + 1
-            val line = stripComment(rawLine).trim()
+            val line = stripComment(lines[index]).trim()
+            index++
             if (line.isEmpty()) continue
 
             if (line.startsWith("[[") && line.endsWith("]]")) {
@@ -98,7 +100,24 @@ object ModuleTomlParser {
             val target = currentTable ?: throw ManifestParseException("Line $lineNo: Key outside section")
             val rawKey = line.substring(0, eqIdx).trim()
             val key = unquoteKey(rawKey)
-            val rawValue = line.substring(eqIdx + 1).trim()
+            var rawValue = line.substring(eqIdx + 1).trim()
+            if (rawValue.startsWith("[")) {
+                var depth = bracketDepth(rawValue)
+                if (depth > 0) {
+                    val combined = StringBuilder(rawValue)
+                    while (depth > 0) {
+                        if (index >= lines.size) {
+                            throw ManifestParseException("Line $lineNo: Unterminated TOML array for key '$key'")
+                        }
+                        val contLine = stripComment(lines[index]).trim()
+                        index++
+                        if (contLine.isEmpty()) continue
+                        combined.append(' ').append(contLine)
+                        depth += bracketDepth(contLine)
+                    }
+                    rawValue = combined.toString()
+                }
+            }
             target[key] = parseValue(rawValue, lineNo)
         }
 
@@ -242,9 +261,52 @@ object ModuleTomlParser {
             rawKey
         }
 
+    private fun bracketDepth(text: String): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in text) {
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (ch == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (ch == '[') depth++
+                else if (ch == ']') depth--
+            }
+        }
+        return depth
+    }
+
+    private fun isQuotedString(raw: String): Boolean {
+        if (raw.length < 2 || raw.first() != '"' || raw.last() != '"') return false
+        var escaped = false
+        for (i in 1 until raw.length - 1) {
+            val ch = raw[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\') {
+                escaped = true
+                continue
+            }
+            if (ch == '"') return false
+        }
+        return !escaped
+    }
+
     private fun parseValue(raw: String, lineNo: Int): Any {
         return when {
-            raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2 -> unescapeString(raw.substring(1, raw.length - 1))
+            isQuotedString(raw) -> unescapeString(raw.substring(1, raw.length - 1))
             raw == "true" -> true
             raw == "false" -> false
             raw.startsWith("[") && raw.endsWith("]") -> parseArray(raw.substring(1, raw.length - 1), lineNo)
@@ -260,6 +322,7 @@ object ModuleTomlParser {
         val current = StringBuilder()
         var inString = false
         var escaped = false
+        var nestedBrackets = 0
         for (ch in trimmed) {
             if (escaped) {
                 current.append(ch)
@@ -276,7 +339,11 @@ object ModuleTomlParser {
                 current.append(ch)
                 continue
             }
-            if (ch == ',' && !inString) {
+            if (!inString) {
+                if (ch == '[') nestedBrackets++
+                else if (ch == ']') nestedBrackets--
+            }
+            if (ch == ',' && !inString && nestedBrackets == 0) {
                 val token = current.toString().trim()
                 if (token.isNotEmpty()) items.add(parseValue(token, lineNo))
                 current.setLength(0)

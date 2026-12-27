@@ -218,4 +218,116 @@ class RegistryAndProvenanceTest {
             DependencyResolver.resolveLoadOrder(listOf(acme, oldCore))
         }
     }
+
+    @Test
+    fun `parses multi-line and single-line arrays with blank lines, comments, and trailing commas`() {
+        val multilineToml = """
+            [module]
+            id = "noamm-addons"
+            name = "NoammAddons"
+            version = "2.0.0"
+            sdk_version = "^1.0"
+            repository = "https://github.com/example/noamm-addons"
+            license = "MIT"
+            entrypoint = "dev.noamm.NoammAddonsModule"
+            supported_mc_versions = [
+              "26.3",
+
+              "26.4", # trailing comma and inline comment
+            ]
+
+            [exports]
+            packages = [
+
+            ]
+
+            [permissions]
+            http_domains = ["api.hypixel.net", "moulberry.codes",]
+            chat = [
+              # full-line comment inside array
+              "chat.send.party",
+              "chat.send.safe_commands",
+            ]
+
+            [[features]]
+            id = "noamm.player_hud"
+            canonical = false
+            name = "Player HUD"
+            description = "HUD widgets for speed and stats."
+            category = "ECONOMY_HUD"
+            hud_anchors = [
+              "noamm.hud.speed",
+              "noamm.hud.hp [bar]",
+
+              "noamm.hud.mana",
+            ]
+            required_permissions = ["chat.send.party"]
+
+            [[features]]
+            id = "noamm.inline_start"
+            canonical = false
+            name = "Inline Start"
+            description = "Array starting on assignment line."
+            category = "GENERAL"
+            hud_anchors = ["anchor.one",
+              "anchor.two", "anchor.three"
+            ] # closing comment
+        """.trimIndent()
+
+        val manifest = ModuleTomlParser.parse(multilineToml)
+
+        assertEquals(listOf("26.3", "26.4"), manifest.supportedMcVersions)
+        assertEquals(emptyList<String>(), manifest.exportedPackages)
+        assertEquals(listOf("api.hypixel.net", "moulberry.codes"), manifest.permissions.httpDomains)
+        assertEquals(setOf("chat.send.party", "chat.send.safe_commands"), manifest.permissions.chat)
+
+        assertEquals(2, manifest.features.size)
+        assertEquals(
+            listOf("noamm.hud.speed", "noamm.hud.hp [bar]", "noamm.hud.mana"),
+            manifest.features[0].hudAnchors,
+        )
+        assertEquals(setOf("chat.send.party"), manifest.features[0].requiredPermissions)
+        assertEquals(
+            listOf("anchor.one", "anchor.two", "anchor.three"),
+            manifest.features[1].hudAnchors,
+        )
+    }
+
+    @Test
+    fun `rejects unterminated multi-line array and missing comma between elements`() {
+        val unterminated = """
+            [module]
+            id = "broken-mod"
+            name = "Broken"
+            version = "1.0.0"
+            sdk_version = "^1.0"
+            repository = "https://github.com/example/broken"
+            license = "MIT"
+            supported_mc_versions = [
+              "26.3",
+              "26.4"
+        """.trimIndent()
+
+        assertThrows(ManifestParseException::class.java) {
+            ModuleTomlParser.parse(unterminated)
+        }
+
+        val missingComma = """
+            [module]
+            id = "broken-mod"
+            name = "Broken"
+            version = "1.0.0"
+            sdk_version = "^1.0"
+            repository = "https://github.com/example/broken"
+            license = "MIT"
+            supported_mc_versions = [
+              "26.3"
+              "26.4"
+            ]
+        """.trimIndent()
+
+        assertThrows(ManifestParseException::class.java) {
+            ModuleTomlParser.parse(missingComma)
+        }
+    }
 }

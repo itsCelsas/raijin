@@ -259,6 +259,7 @@ data class PlayerSnapshot(
     val activePet: SkyblockPetSnapshot? = null,
     val combatWisdom: Double? = null,
     val activeMayor: SkyblockMayorSnapshot? = null,
+    val walkingSpeed: Float = 0.1f,
 )
 
 data class WorldSnapshot(
