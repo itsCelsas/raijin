@@ -359,6 +359,28 @@ class HudEditorRenderer(
             4f, 0.72f, icon = UiIcon.ALIGN_V,
         )
 
+        // Per-HUD Font Override row (Global / Inter / Pack Font)
+        val fontR = layout.fontRowRect
+        val fontHov = fontR.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (fontHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, fontR.x.toFloat(), fontR.y.toFloat(), fontR.w.toFloat(), fontR.h.toFloat(), 4.5f, pal.cardHoverBg)
+        }
+        val (fontVal, fontCustom) = controller.widgetFontBadge(menu.anchorKey)
+        val fontValW = canvas.measureFontText(fontVal, 0.74f, UiFontFamily.MONO)
+        canvas.drawFontText("Font", (r.x + 10).toFloat(), fontR.y + (fontR.h - canvas.lineHeight(0.78f)) / 2f, if (fontHov) pal.textPrimary else pal.textSecondary, 0.78f, shadow = false, family = UiFontFamily.MEDIUM)
+        UiDrawPrimitives.drawMonoText(canvas, fontVal, (r.right - 10 - fontValW).toFloat(), fontR.y + (fontR.h - canvas.lineHeight(0.74f)) / 2f, if (fontCustom) pal.accent else pal.textMuted, 0.74f)
+
+        // Per-HUD Surface Override row (Global / Card / Border / None)
+        val surfR = layout.surfaceRowRect
+        val surfHov = surfR.contains(mouseX.toDouble(), mouseY.toDouble())
+        if (surfHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, surfR.x.toFloat(), surfR.y.toFloat(), surfR.w.toFloat(), surfR.h.toFloat(), 4.5f, pal.cardHoverBg)
+        }
+        val (surfVal, surfCustom) = controller.widgetSurfaceBadge(menu.anchorKey, menu.displayName)
+        val surfValW = canvas.measureFontText(surfVal, 0.74f, UiFontFamily.MONO)
+        canvas.drawFontText("Background", (r.x + 10).toFloat(), surfR.y + (surfR.h - canvas.lineHeight(0.78f)) / 2f, if (surfHov) pal.textPrimary else pal.textSecondary, 0.78f, shadow = false, family = UiFontFamily.MEDIUM)
+        UiDrawPrimitives.drawMonoText(canvas, surfVal, (r.right - 10 - surfValW).toFloat(), surfR.y + (surfR.h - canvas.lineHeight(0.74f)) / 2f, if (surfCustom) pal.accent else pal.textMuted, 0.74f)
+
         // Provider row (ONLY rendered when >1 provider exists!)
         layout.providerRowRect?.let { pr ->
             val provHov = pr.contains(mouseX.toDouble(), mouseY.toDouble()) || menu.providerPickerOpen

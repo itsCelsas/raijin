@@ -185,6 +185,12 @@ class HudEditorScreen(
                             controller.selectedAnchorKey = menu.anchorKey
                             controller.alignSelectedCenterVertical(width, height)
                         }
+                        layout.fontRowRect.contains(mx, my) -> {
+                            controller.cycleWidgetFontMode(menu.anchorKey)
+                        }
+                        layout.surfaceRowRect.contains(mx, my) -> {
+                            controller.cycleWidgetSurfaceMode(menu.anchorKey)
+                        }
                         layout.providerRowRect?.contains(mx, my) == true -> {
                             menu.providerPickerOpen = !menu.providerPickerOpen
                         }

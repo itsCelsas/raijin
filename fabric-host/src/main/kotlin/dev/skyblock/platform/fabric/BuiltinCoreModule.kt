@@ -4,6 +4,7 @@ import dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D
 import dev.skyblock.platform.fabric.ui.UiDrawPrimitives
 import dev.skyblock.platform.fabric.ui.UiFontFamily
 import dev.skyblock.platform.fabric.ui.UiIcon
+import dev.skyblock.platform.runtime.ResolvedHudSurfaceMode
 import dev.skyblock.platform.sdk.ConfigSchema
 import dev.skyblock.platform.sdk.DropdownField
 import dev.skyblock.platform.sdk.FeatureCategory
@@ -187,8 +188,12 @@ class BuiltinCoreModule : SkyblockModule {
                     val w = 12 + segments.size * segW + (segments.size - 1) * segGap
 
                     val fabricCtx = ctx as? FabricHudRenderContext2D
-                    val noBg = surfaceStyle == "No Background"
-                    if (!noBg) {
+                    val forcedNoBg = fabricCtx != null && fabricCtx.effectiveSurfaceMode != ResolvedHudSurfaceMode.CARD
+                    val noBg = forcedNoBg || surfaceStyle == "No Background"
+                    val interCtx = if (fabricCtx != null && fabricCtx.effectiveUseRaijinHudFont) fabricCtx else null
+                    if (forcedNoBg) {
+                        fabricCtx.noteWidgetCardBounds(0, 0, w, baseHeight, 7)
+                    } else if (!noBg) {
                         if (fabricCtx != null) {
                             if (surfaceStyle == "Minimal") {
                                 fabricCtx.drawMinimalHudCard(0, 0, w, baseHeight, 6)
@@ -205,18 +210,22 @@ class BuiltinCoreModule : SkyblockModule {
                         if (idx > 0 && !noBg) {
                             ctx.fillRect(sx - 2, 6, 1, baseHeight - 12, 0x1EFFFFFF)
                         }
-                        if (fabricCtx != null) {
-                            val valW = fabricCtx.measureMonoText(seg.valueText, 0.80f)
-                            val unitW = fabricCtx.uiCanvas.measureFontText(seg.unitText, 0.68f, UiFontFamily.SEMIBOLD)
+                        if (interCtx != null) {
+                            val valW = interCtx.measureMonoText(seg.valueText, 0.80f)
+                            val unitW = interCtx.uiCanvas.measureFontText(seg.unitText, 0.68f, UiFontFamily.SEMIBOLD)
                             val gapW = 3
                             val totalW = valW + gapW + unitW
                             val tx = sx + ((segW - totalW) / 2).coerceAtLeast(1)
-                            fabricCtx.uiCanvas.drawFontText(seg.valueText, tx.toFloat(), 6f, 0xFFF8FAFC.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MONO)
-                            fabricCtx.uiCanvas.drawFontText(seg.unitText, (tx + valW + gapW).toFloat(), 7f, seg.accentColor, scale = 0.68f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
+                            interCtx.uiCanvas.drawFontText(seg.valueText, tx.toFloat(), 6f, 0xFFF8FAFC.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MONO)
+                            interCtx.uiCanvas.drawFontText(seg.unitText, (tx + valW + gapW).toFloat(), 7f, seg.accentColor, scale = 0.68f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
                         } else {
-                            val combined = "${seg.valueText} ${seg.unitText}"
-                            val tx = sx + ((segW - ctx.textWidth(combined)) / 2).coerceAtLeast(0)
-                            ctx.drawText(combined, tx, 6, seg.accentColor, shadow = noBg)
+                            val valW = ctx.textWidth(seg.valueText)
+                            val unitW = ctx.textWidth(seg.unitText)
+                            val gapW = 3
+                            val totalW = valW + gapW + unitW
+                            val tx = sx + ((segW - totalW) / 2).coerceAtLeast(0)
+                            ctx.drawText(seg.valueText, tx, 6, 0xFFF8FAFC.toInt(), shadow = noBg)
+                            ctx.drawText(seg.unitText, tx + valW + gapW, 6, seg.accentColor, shadow = noBg)
                         }
                         val trackX = sx + 5
                         val trackY = baseHeight - 6
@@ -294,13 +303,17 @@ class BuiltinCoreModule : SkyblockModule {
                     val sb = context.skyblockData.snapshot().scoreboard
                     if (!previewMode && sb.lines.isEmpty()) return
                     val surfaceStyle = context.config.getString("style", "Glass")
-                    val noBg = surfaceStyle == "No Background"
                     val title = sb.title.ifBlank { "SKYBLOCK" }
                     val lines = if (sb.lines.isNotEmpty()) sb.lines.take(7) else PREVIEW_SCOREBOARD_LINES
                     val cardH = (32 + lines.size * 16 + 8).coerceAtLeast(56)
                     val fabricCtx = ctx as? FabricHudRenderContext2D
+                    val forcedNoBg = fabricCtx != null && fabricCtx.effectiveSurfaceMode != ResolvedHudSurfaceMode.CARD
+                    val noBg = forcedNoBg || surfaceStyle == "No Background"
+                    val interCtx = if (fabricCtx != null && fabricCtx.effectiveUseRaijinHudFont) fabricCtx else null
                     val accent = ctx.theme.hudAccentOrNeutral
-                    if (!noBg) {
+                    if (forcedNoBg) {
+                        fabricCtx.noteWidgetCardBounds(0, 0, baseWidth, cardH, 8)
+                    } else if (!noBg) {
                         if (fabricCtx != null) {
                             if (surfaceStyle == "Minimal") {
                                 fabricCtx.drawMinimalHudCard(0, 0, baseWidth, cardH, 7)
@@ -314,7 +327,11 @@ class BuiltinCoreModule : SkyblockModule {
                     if (fabricCtx != null) {
                         UiDrawPrimitives.drawAccentBar(fabricCtx.uiCanvas, 9f, 8.5f, 2f, 11f, accent)
                         fabricCtx.drawHudIcon(UiIcon.CAT_HUD, 15f, 9f, 10f, accent)
-                        fabricCtx.uiCanvas.drawFontText(title, 29f, 9.5f, 0xFFF8FAFC.toInt(), scale = 0.88f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
+                        if (interCtx != null) {
+                            interCtx.uiCanvas.drawFontText(title, 29f, 9.5f, 0xFFF8FAFC.toInt(), scale = 0.88f, shadow = noBg, family = UiFontFamily.SEMIBOLD)
+                        } else {
+                            ctx.drawText(title, 29, 10, 0xFFF8FAFC.toInt(), shadow = noBg)
+                        }
                         if (!noBg) {
                             ctx.fillRect(10, 25, baseWidth - 20, 1, 0x1EFFFFFF)
                         }
@@ -330,10 +347,10 @@ class BuiltinCoreModule : SkyblockModule {
                                 val cleanKey = colonSplit[0].trim()
                                 val valStr = colonSplit[1].trim()
                                 val valColor = if (valStr == "100%" || valStr.matches(FULL_RATIO_REGEX)) 0xFF4ADE80.toInt() else 0xFFF8FAFC.toInt()
-                                if (fabricCtx != null) {
-                                    fabricCtx.uiCanvas.drawFontText(cleanKey, 10f, y.toFloat(), 0xFF94A3B8.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
-                                    val vw = fabricCtx.measureMonoText(valStr, 0.78f)
-                                    fabricCtx.uiCanvas.drawFontText(valStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), valColor, scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
+                                if (interCtx != null) {
+                                    interCtx.uiCanvas.drawFontText(cleanKey, 10f, y.toFloat(), 0xFF94A3B8.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                    val vw = interCtx.measureMonoText(valStr, 0.78f)
+                                    interCtx.uiCanvas.drawFontText(valStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), valColor, scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
                                 } else {
                                     ctx.drawText(cleanKey, 10, y, 0xFF94A3B8.toInt(), shadow = noBg)
                                     ctx.drawText(valStr, (baseWidth - 10 - ctx.textWidth(valStr)).coerceAtLeast(70), y, valColor, shadow = noBg)
@@ -341,17 +358,17 @@ class BuiltinCoreModule : SkyblockModule {
                             } else if (spaceSplit != null) {
                                 val leftStr = spaceSplit.groupValues[1].trim()
                                 val rightStr = spaceSplit.groupValues[2].trim()
-                                if (fabricCtx != null) {
-                                    fabricCtx.uiCanvas.drawFontText(leftStr, 10f, y.toFloat(), 0xFFE2E8F0.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
-                                    val vw = fabricCtx.measureMonoText(rightStr, 0.78f)
-                                    fabricCtx.uiCanvas.drawFontText(rightStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), 0xFFF8FAFC.toInt(), scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
+                                if (interCtx != null) {
+                                    interCtx.uiCanvas.drawFontText(leftStr, 10f, y.toFloat(), 0xFFE2E8F0.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                    val vw = interCtx.measureMonoText(rightStr, 0.78f)
+                                    interCtx.uiCanvas.drawFontText(rightStr, (baseWidth - 10 - vw).coerceAtLeast(70).toFloat(), y.toFloat(), 0xFFF8FAFC.toInt(), scale = 0.78f, shadow = noBg, family = UiFontFamily.MONO)
                                 } else {
                                     ctx.drawText(leftStr, 10, y, 0xFFE2E8F0.toInt(), shadow = noBg)
                                     ctx.drawText(rightStr, (baseWidth - 10 - ctx.textWidth(rightStr)).coerceAtLeast(70), y, 0xFFF8FAFC.toInt(), shadow = noBg)
                                 }
                             } else {
-                                if (fabricCtx != null) {
-                                    fabricCtx.uiCanvas.drawFontText(line, 10f, y.toFloat(), 0xFFCBD5E1.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
+                                if (interCtx != null) {
+                                    interCtx.uiCanvas.drawFontText(line, 10f, y.toFloat(), 0xFFCBD5E1.toInt(), scale = 0.80f, shadow = noBg, family = UiFontFamily.MEDIUM)
                                 } else {
                                     ctx.drawText(line, 10, y, 0xFFCBD5E1.toInt(), shadow = noBg)
                                 }

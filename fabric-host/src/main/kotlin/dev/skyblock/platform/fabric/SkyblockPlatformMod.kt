@@ -228,7 +228,7 @@ object SkyblockPlatformMod : ClientModInitializer {
 
         // Sync persisted HUD font & reduced-motion preferences on startup
         dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont =
-            (runtime.getUiPreference("hud.useRaijinFont") != "false")
+            runtime.globalUseRaijinHudFont
         dev.skyblock.platform.fabric.ui.UiMotionEngine.reducedMotion =
             (runtime.getUiPreference("ui.reducedMotion") == "true")
 

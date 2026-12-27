@@ -265,10 +265,27 @@ class ClickGuiController(
     var newProfileError: String? = null
     var devOverlayVisible: Boolean = runtime.getUiPreference("dev.hudOverlayVisible")?.toBooleanStrictOrNull() ?: false
     var reducedMotion: Boolean = (runtime.getUiPreference("ui.reducedMotion") == "true").also { UiMotionEngine.reducedMotion = it }
-    var useRaijinHudFont: Boolean = (runtime.getUiPreference("hud.useRaijinFont") != "false").also {
-        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = it
-    }
+    var useRaijinHudFont: Boolean
+        get() = runtime.globalUseRaijinHudFont
+        set(value) {
+            runtime.globalUseRaijinHudFont = value
+            dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = value
+        }
+    var invisibleHudBackgrounds: Boolean
+        get() = runtime.globalInvisibleHudBackgrounds
+        set(value) {
+            runtime.globalInvisibleHudBackgrounds = value
+        }
+    var mapBorderOnInvisible: Boolean
+        get() = runtime.globalMapBorderOnInvisible
+        set(value) {
+            runtime.globalMapBorderOnInvisible = value
+        }
     var activeThemePresetId: String = runtime.getUiPreference("theme.preset") ?: ThemeMaterialPreset.OBSIDIAN_GLASS.id
+
+    init {
+        dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = runtime.globalUseRaijinHudFont
+    }
     val recentColors: MutableList<Int> = loadRecentColors()
 
     private val configUndoStack = ArrayDeque<ConfigUndoSnapshot>()
@@ -374,9 +391,21 @@ class ClickGuiController(
 
     fun toggleRaijinHudFont() {
         useRaijinHudFont = !useRaijinHudFont
+        runtime.globalUseRaijinHudFont = useRaijinHudFont
         dev.skyblock.platform.fabric.adapter.FabricHudRenderContext2D.useRaijinHudFont = useRaijinHudFont
-        runtime.setUiPreference("hud.useRaijinFont", useRaijinHudFont.toString())
-        showToast(if (useRaijinHudFont) "HUD Font: Raijin Inter" else "HUD Font: Vanilla Bitmap")
+        showToast(if (useRaijinHudFont) "HUD Font: Raijin Inter" else "HUD Font: Texture Pack")
+    }
+
+    fun toggleInvisibleHudBackgrounds() {
+        invisibleHudBackgrounds = !invisibleHudBackgrounds
+        runtime.globalInvisibleHudBackgrounds = invisibleHudBackgrounds
+        showToast(if (invisibleHudBackgrounds) "HUD Backgrounds: Invisible" else "HUD Backgrounds: Glass Cards")
+    }
+
+    fun toggleMapBorderOnInvisible() {
+        mapBorderOnInvisible = !mapBorderOnInvisible
+        runtime.globalMapBorderOnInvisible = mapBorderOnInvisible
+        showToast(if (mapBorderOnInvisible) "Map HUD Border: Enabled" else "Map HUD Border: Hidden")
     }
 
     fun applyThemePreset(preset: ThemeMaterialPreset) {
@@ -746,6 +775,33 @@ class ClickGuiController(
             },
             CommandPaletteEntry("act:motion", if (reducedMotion) "Enable Smooth Motion" else "Enable Reduced Motion", "Toggle spring UI transitions", "Action", UiIcon.SPARKLES) {
                 closeCommandPalette(); toggleReducedMotion()
+            },
+            CommandPaletteEntry(
+                "act:hud_font",
+                if (useRaijinHudFont) "Use Texture Pack HUD Font" else "Use Raijin Inter HUD Font",
+                "Switch global HUD typography between Inter and resource pack font",
+                "HUD",
+                UiIcon.CAT_HUD,
+            ) {
+                closeCommandPalette(); toggleRaijinHudFont()
+            },
+            CommandPaletteEntry(
+                "act:hud_bg",
+                if (invisibleHudBackgrounds) "Show HUD Card Backgrounds" else "Hide HUD Card Backgrounds (Invisible)",
+                "Toggle invisible HUD backgrounds across all widgets",
+                "HUD",
+                UiIcon.LAYOUT,
+            ) {
+                closeCommandPalette(); toggleInvisibleHudBackgrounds()
+            },
+            CommandPaletteEntry(
+                "act:hud_map_border",
+                if (mapBorderOnInvisible) "Hide Map Border on Invisible HUDs" else "Keep Map Border on Invisible HUDs",
+                "Outline map HUD widgets when backgrounds are invisible",
+                "HUD",
+                UiIcon.LAYOUT,
+            ) {
+                closeCommandPalette(); toggleMapBorderOnInvisible()
             },
         )
         for (a in actions) {

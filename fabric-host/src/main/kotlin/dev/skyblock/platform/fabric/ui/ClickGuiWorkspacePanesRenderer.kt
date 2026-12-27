@@ -594,8 +594,9 @@ internal object ClickGuiWorkspacePanesRenderer {
         val scaleCardH = 28 + scaleWrap.totalHeight + 12
 
         val slidersCardH = 82
-        val togglesCardH = 94
-        val totalH = presetCardH + 8 + accentCardH + 8 + slidersCardH + 8 + scaleCardH + 8 + togglesCardH + 8
+        val hudCardH = 112
+        val togglesCardH = 68
+        val totalH = presetCardH + 8 + accentCardH + 8 + slidersCardH + 8 + scaleCardH + 8 + hudCardH + 8 + togglesCardH + 8
 
         controller.themeMaxScroll = (totalH - bodyH).coerceAtLeast(0)
         controller.themeScrollOffset = controller.themeScrollOffset.coerceIn(0, controller.themeMaxScroll)
@@ -704,12 +705,33 @@ internal object ClickGuiWorkspacePanesRenderer {
             }
             y += scaleCardH + 8
 
-            // F. Typography, Motion & HUD Tinting Toggles
+            // F. HUD Typography & Background Controls
+            val hCard = UiRect(innerX, y, contentW, hudCardH)
+            if (hCard.bottom > bodyTop && hCard.y < bodyBottom) {
+                UiDrawPrimitives.drawGlassSurface(canvas, hCard.x.toFloat(), hCard.y.toFloat(), hCard.w.toFloat(), hCard.h.toFloat(), 8f, pal.cardBg, pal.borderSubtle)
+                canvas.drawFontText("HUD Styling", (hCard.x + 12).toFloat(), (hCard.y + 9).toFloat(), pal.textPrimary, 0.88f, shadow = false, family = UiFontFamily.SEMIBOLD)
+                val hudItems = listOf(
+                    Triple("Raijin Inter HUD Font", controller.useRaijinHudFont, { controller.toggleRaijinHudFont() }),
+                    Triple("Invisible HUD Backgrounds", controller.invisibleHudBackgrounds, { controller.toggleInvisibleHudBackgrounds() }),
+                    Triple("Keep Map HUD Border", controller.mapBorderOnInvisible, { controller.toggleMapBorderOnInvisible() }),
+                )
+                for ((idx, item) in hudItems.withIndex()) {
+                    val row = UiRect(hCard.x + 12, hCard.y + 26 + idx * 26, contentW - 24, 24)
+                    val hit = UiRect(row.x, row.y.coerceAtLeast(bodyTop), row.w, (row.bottom.coerceAtMost(bodyBottom) - row.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+                    val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.COLUMNS)
+                    val lClip = UiTextUtils.truncate(item.first, row.w - 40) { canvas.measureFontText(it, 0.82f, UiFontFamily.MEDIUM) }
+                    canvas.drawFontText(lClip, row.x.toFloat(), row.y + 6f, if (hov) pal.textPrimary else pal.textSecondary, 0.82f, shadow = false, family = UiFontFamily.MEDIUM)
+                    UiDrawPrimitives.drawToggleSwitch(canvas, (row.right - 28).toFloat(), (row.y + 5).toFloat(), 28f, 14f, item.second, pal.accent, hov, animKey = "theme:hud:$idx")
+                    if (hit.h > 0) ctx.addClick(hit, UiClickLayer.COLUMNS, onLeft = item.third)
+                }
+            }
+            y += hudCardH + 8
+
+            // G. Motion & HUD Tinting Toggles
             val tCard = UiRect(innerX, y, contentW, togglesCardH)
             if (tCard.bottom > bodyTop && tCard.y < bodyBottom) {
                 UiDrawPrimitives.drawGlassSurface(canvas, tCard.x.toFloat(), tCard.y.toFloat(), tCard.w.toFloat(), tCard.h.toFloat(), 8f, pal.cardBg, pal.borderSubtle)
                 val items = listOf(
-                    Triple("Raijin Inter HUD Font", controller.useRaijinHudFont, { controller.toggleRaijinHudFont() }),
                     Triple("Reduced Motion", controller.reducedMotion, { controller.toggleReducedMotion() }),
                     Triple("Tint Module HUD Surfaces", controller.runtime.currentConfig().tintModuleHuds, { controller.toggleTintModuleHuds() }),
                 )
