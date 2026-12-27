@@ -1,7 +1,10 @@
 package dev.skyblock.platform.fabric.ui
 
+import dev.skyblock.platform.runtime.HudFontMode
+import dev.skyblock.platform.runtime.HudSurfaceMode
 import dev.skyblock.platform.runtime.PlatformRuntime
 import dev.skyblock.platform.runtime.RegisteredHudWidget
+import dev.skyblock.platform.runtime.ResolvedHudSurfaceMode
 import dev.skyblock.platform.sdk.HudAnchor
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -79,6 +82,8 @@ data class HudContextMenuLayout(
     val scaleSliderRect: UiRect,
     val centerHRowRect: UiRect,
     val centerVRowRect: UiRect,
+    val fontRowRect: UiRect,
+    val surfaceRowRect: UiRect,
     val providerRowRect: UiRect?,
     val settingsRowRect: UiRect,
     val resetRowRect: UiRect,
@@ -123,6 +128,8 @@ class HudEditorController(
     private data class HudUndoEntry(
         val anchor: HudAnchor,
         val relAnchor: String?,
+        val fontMode: HudFontMode,
+        val surfaceMode: HudSurfaceMode,
     )
 
     private val undoStack = ArrayDeque<List<HudUndoEntry>>()
@@ -212,7 +219,12 @@ class HudEditorController(
     fun hiddenCount(): Int = hiddenWidgets().size
 
     private fun captureUndoEntry(anchor: HudAnchor): HudUndoEntry =
-        HudUndoEntry(anchor, runtime.getUiPreference(relPrefKey(anchor.anchorKey)))
+        HudUndoEntry(
+            anchor = anchor,
+            relAnchor = runtime.getUiPreference(relPrefKey(anchor.anchorKey)),
+            fontMode = runtime.hudFontMode(anchor.anchorKey),
+            surfaceMode = runtime.hudSurfaceMode(anchor.anchorKey),
+        )
 
     private fun restoreRelativeAnchor(anchorKey: String, encoded: String?) {
         if (encoded == null) {
@@ -225,7 +237,13 @@ class HudEditorController(
     private fun pushUndoSnapshot(before: HudUndoEntry, coalesceKind: String? = null, nowMs: Long = System.currentTimeMillis()) {
         val current = runtime.hudAnchor(before.anchor.anchorKey)
         val currentRel = runtime.getUiPreference(relPrefKey(before.anchor.anchorKey))
-        if (current == before.anchor && currentRel == before.relAnchor) return
+        val currentFont = runtime.hudFontMode(before.anchor.anchorKey)
+        val currentSurface = runtime.hudSurfaceMode(before.anchor.anchorKey)
+        if (current == before.anchor &&
+            currentRel == before.relAnchor &&
+            currentFont == before.fontMode &&
+            currentSurface == before.surfaceMode
+        ) return
         ensureUndoProfileMatches()
         if (coalesceKind != null &&
             lastCoalesceKind == coalesceKind &&
@@ -266,6 +284,8 @@ class HudEditorController(
         for (prev in batch) {
             runtime.updateHudAnchor(prev.anchor)
             restoreRelativeAnchor(prev.anchor.anchorKey, prev.relAnchor)
+            runtime.setHudFontMode(prev.anchor.anchorKey, prev.fontMode)
+            runtime.setHudSurfaceMode(prev.anchor.anchorKey, prev.surfaceMode)
         }
         selectedAnchorKey = batch.firstOrNull { it.anchor.visible }?.anchor?.anchorKey
         return true
@@ -282,6 +302,8 @@ class HudEditorController(
         for (next in batch) {
             runtime.updateHudAnchor(next.anchor)
             restoreRelativeAnchor(next.anchor.anchorKey, next.relAnchor)
+            runtime.setHudFontMode(next.anchor.anchorKey, next.fontMode)
+            runtime.setHudSurfaceMode(next.anchor.anchorKey, next.surfaceMode)
         }
         selectedAnchorKey = batch.firstOrNull { it.anchor.visible }?.anchor?.anchorKey
         return true
@@ -596,7 +618,7 @@ class HudEditorController(
         val bar = computeBottomBarLayout(viewportWidth, viewportHeight)
         val hasMultiProviders = providerOptionsForContextMenu(menu).size > 1
         val mw = 198.coerceAtMost((viewportWidth - 16).coerceAtLeast(156))
-        val mh = if (hasMultiProviders) 172 else 148
+        val mh = if (hasMultiProviders) 216 else 192
         val minY = if (bar.atTop) bar.barRect.bottom + 6 else 8
         val maxY = (if (bar.atTop) viewportHeight - mh - 8 else bar.barRect.y - mh - 6).coerceAtLeast(minY)
         val mx = menu.menuX.coerceIn(8, (viewportWidth - mw - 8).coerceAtLeast(8))
@@ -608,11 +630,13 @@ class HudEditorController(
         val centerHRowRect = UiRect(mx + 8, my + 61, alignBtnW, 20)
         val centerVRowRect = UiRect(centerHRowRect.right + 4, my + 61, mw - 16 - alignBtnW - 4, 20)
 
-        var rowY = my + 87
+        var rowY = my + 86
+        val fontRowRect = UiRect(mx + 4, rowY, mw - 8, 20); rowY += 22
+        val surfaceRowRect = UiRect(mx + 4, rowY, mw - 8, 20); rowY += 23
         val providerRowRect = if (hasMultiProviders) {
             UiRect(mx + 4, rowY, mw - 8, 22).also { rowY += 24 }
         } else null
-        val settingsRowRect = UiRect(mx + 4, rowY, mw - 8, 22); rowY += 26
+        val settingsRowRect = UiRect(mx + 4, rowY, mw - 8, 22); rowY += 25
         val resetRowRect = UiRect(mx + 4, rowY, mw - 62, 24)
         val hideRowRect = UiRect(mx + mw - 56, rowY, 52, 24)
 
@@ -633,12 +657,60 @@ class HudEditorController(
             scaleSliderRect = scaleSliderRect,
             centerHRowRect = centerHRowRect,
             centerVRowRect = centerVRowRect,
+            fontRowRect = fontRowRect,
+            surfaceRowRect = surfaceRowRect,
             providerRowRect = providerRowRect,
             settingsRowRect = settingsRowRect,
             resetRowRect = resetRowRect,
             hideRowRect = hideRowRect,
             providerSubmenuRect = subRect,
         )
+    }
+
+    fun cycleWidgetFontMode(anchorKey: String): HudFontMode {
+        clearCoalesce()
+        val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey }
+        val anchor = reg?.let { anchorFor(it) } ?: runtime.hudAnchor(anchorKey)
+        val before = anchor?.let { captureUndoEntry(it) }
+        val next = runtime.hudFontMode(anchorKey).next()
+        runtime.setHudFontMode(anchorKey, next)
+        if (before != null) {
+            if (runtime.hudAnchor(anchorKey) == null) runtime.updateHudAnchor(before.anchor)
+            pushUndoSnapshot(before)
+        }
+        return next
+    }
+
+    fun cycleWidgetSurfaceMode(anchorKey: String): HudSurfaceMode {
+        clearCoalesce()
+        val reg = widgets().firstOrNull { it.widget.anchorKey == anchorKey }
+        val anchor = reg?.let { anchorFor(it) } ?: runtime.hudAnchor(anchorKey)
+        val before = anchor?.let { captureUndoEntry(it) }
+        val next = runtime.hudSurfaceMode(anchorKey).next()
+        runtime.setHudSurfaceMode(anchorKey, next)
+        if (before != null) {
+            if (runtime.hudAnchor(anchorKey) == null) runtime.updateHudAnchor(before.anchor)
+            pushUndoSnapshot(before)
+        }
+        return next
+    }
+
+    fun widgetFontBadge(anchorKey: String): Pair<String, Boolean> {
+        val mode = runtime.hudFontMode(anchorKey)
+        if (mode != HudFontMode.GLOBAL) return mode.label to true
+        val resolved = if (runtime.resolveHudUseInterFont(anchorKey)) "Inter" else "Pack"
+        return "Global ($resolved)" to false
+    }
+
+    fun widgetSurfaceBadge(anchorKey: String, displayName: String): Pair<String, Boolean> {
+        val mode = runtime.hudSurfaceMode(anchorKey)
+        if (mode != HudSurfaceMode.GLOBAL) return mode.label to true
+        val resolved = when (runtime.resolveHudSurfaceMode(anchorKey, displayName)) {
+            ResolvedHudSurfaceMode.CARD -> "Card"
+            ResolvedHudSurfaceMode.BORDER -> "Border"
+            ResolvedHudSurfaceMode.INVISIBLE -> "None"
+        }
+        return "Global ($resolved)" to false
     }
 
     fun providerOptionsForContextMenu(menu: HudContextMenuState): List<HudProviderChoice> {

@@ -189,6 +189,7 @@ object RaijinConfigStore {
     fun serializeProfileJson(
         profile: ConfigProfile,
         hudRelAnchors: Map<String, String> = emptyMap(),
+        hudStyles: Map<String, String> = emptyMap(),
     ): String {
         val obj = serializeProfile(profile)
         if (hudRelAnchors.isNotEmpty()) {
@@ -196,13 +197,23 @@ object RaijinConfigStore {
                 for ((k, v) in hudRelAnchors) addProperty(k, v)
             })
         }
+        if (hudStyles.isNotEmpty()) {
+            obj.add("hudStyles", JsonObject().apply {
+                for ((k, v) in hudStyles) addProperty(k, v)
+            })
+        }
         return gson.toJson(obj)
     }
 
     fun deserializeProfileJson(name: String, json: String): ConfigProfile =
-        deserializeProfileWithRelAnchors(name, json).first
+        deserializeProfileWithMetadata(name, json).first
 
     fun deserializeProfileWithRelAnchors(name: String, json: String): Pair<ConfigProfile, Map<String, String>> {
+        val (profile, relAnchors, _) = deserializeProfileWithMetadata(name, json)
+        return profile to relAnchors
+    }
+
+    fun deserializeProfileWithMetadata(name: String, json: String): Triple<ConfigProfile, Map<String, String>, Map<String, String>> {
         val parsed = JsonParser.parseString(json)
         if (!parsed.isJsonObject) throw JsonParseException("Profile payload must be a JSON object")
         val obj = parsed.asJsonObject
@@ -211,7 +222,11 @@ object RaijinConfigStore {
         obj.getAsJsonObject("hudRelAnchors")?.entrySet()?.forEach { (k, el) ->
             if (!el.isJsonNull) relAnchors[k] = el.asString
         }
-        return profile to relAnchors
+        val hudStyles = linkedMapOf<String, String>()
+        obj.getAsJsonObject("hudStyles")?.entrySet()?.forEach { (k, el) ->
+            if (!el.isJsonNull) hudStyles[k] = el.asString
+        }
+        return Triple(profile, relAnchors, hudStyles)
     }
 
     private fun serializeProfile(profile: ConfigProfile): JsonObject = JsonObject().apply {

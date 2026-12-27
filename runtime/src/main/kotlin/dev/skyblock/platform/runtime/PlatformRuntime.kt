@@ -461,6 +461,18 @@ class PlatformRuntime(
             } else {
                 RaijinConfigStore.newThreadSafeProfile(clean)
             }
+            if (copyFromCurrent) {
+                synchronized(uiPreferences) {
+                    val srcStylePrefix = "$HUD_STYLE_PREFIX$activeProfileName."
+                    val dstStylePrefix = "$HUD_STYLE_PREFIX$clean."
+                    val copiedStyles = uiPreferences.entries
+                        .filter { it.key.startsWith(srcStylePrefix) }
+                        .map { it.key.removePrefix(srcStylePrefix) to it.value }
+                    for ((styleKey, encoded) in copiedStyles) {
+                        uiPreferences["$dstStylePrefix$styleKey"] = encoded
+                    }
+                }
+            }
         }
         markConfigDirty()
         return true
@@ -481,6 +493,8 @@ class PlatformRuntime(
             uiPreferences.remove("$PROFILE_AUTO_AREAS_PREFIX$actualKey")
             val relPrefix = "$HUD_REL_ANCHOR_PREFIX$actualKey."
             uiPreferences.keys.removeIf { it.startsWith(relPrefix) }
+            val stylePrefix = "$HUD_STYLE_PREFIX$actualKey."
+            uiPreferences.keys.removeIf { it.startsWith(stylePrefix) }
         }
         if (activeProfileName == actualKey) {
             switchProfile(remaining)
@@ -517,6 +531,15 @@ class PlatformRuntime(
                 for ((anchorKey, encoded) in migrated) {
                     uiPreferences["$newRelPrefix$anchorKey"] = encoded
                 }
+                val oldStylePrefix = "$HUD_STYLE_PREFIX$actualOld."
+                val newStylePrefix = "$HUD_STYLE_PREFIX$cleanNew."
+                val migratedStyles = uiPreferences.entries
+                    .filter { it.key.startsWith(oldStylePrefix) }
+                    .map { it.key.removePrefix(oldStylePrefix) to it.value }
+                uiPreferences.keys.removeIf { it.startsWith(oldStylePrefix) }
+                for ((styleKey, encoded) in migratedStyles) {
+                    uiPreferences["$newStylePrefix$styleKey"] = encoded
+                }
             }
         }
         markConfigDirty()
@@ -542,6 +565,14 @@ class PlatformRuntime(
                 for ((anchorKey, encoded) in copied) {
                     uiPreferences["$dstRelPrefix$anchorKey"] = encoded
                 }
+                val srcStylePrefix = "$HUD_STYLE_PREFIX$actualSrc."
+                val dstStylePrefix = "$HUD_STYLE_PREFIX$cleanTarget."
+                val copiedStyles = uiPreferences.entries
+                    .filter { it.key.startsWith(srcStylePrefix) }
+                    .map { it.key.removePrefix(srcStylePrefix) to it.value }
+                for ((styleKey, encoded) in copiedStyles) {
+                    uiPreferences["$dstStylePrefix$styleKey"] = encoded
+                }
             }
         }
         markConfigDirty()
@@ -564,18 +595,23 @@ class PlatformRuntime(
     }
 
     fun exportProfileShareCode(profileName: String = activeProfileName): String? {
-        val pair = synchronized(profiles) {
+        val triple = synchronized(profiles) {
             val actual = profiles.keys.firstOrNull { it.equals(profileName, ignoreCase = true) } ?: return@synchronized null
             val snap = profiles[actual]?.let { RaijinConfigStore.snapshotProfile(it) } ?: return@synchronized null
             val relPrefix = "$HUD_REL_ANCHOR_PREFIX$actual."
-            val rels = synchronized(uiPreferences) {
-                uiPreferences.entries
+            val stylePrefix = "$HUD_STYLE_PREFIX$actual."
+            val (rels, styles) = synchronized(uiPreferences) {
+                val r = uiPreferences.entries
                     .filter { it.key.startsWith(relPrefix) }
                     .associate { it.key.removePrefix(relPrefix) to it.value }
+                val s = uiPreferences.entries
+                    .filter { it.key.startsWith(stylePrefix) }
+                    .associate { it.key.removePrefix(stylePrefix) to it.value }
+                r to s
             }
-            snap to rels
+            Triple(snap, rels, styles)
         } ?: return null
-        val json = RaijinConfigStore.serializeProfileJson(pair.first, pair.second)
+        val json = RaijinConfigStore.serializeProfileJson(triple.first, triple.second, triple.third)
         val baos = java.io.ByteArrayOutputStream()
         java.util.zip.GZIPOutputStream(baos).use { gz ->
             gz.write(json.toByteArray(StandardCharsets.UTF_8))
@@ -627,7 +663,7 @@ class PlatformRuntime(
                 }
                 out.toByteArray()
             }
-            val (decoded, relAnchors) = RaijinConfigStore.deserializeProfileWithRelAnchors(
+            val (decoded, relAnchors, hudStyles) = RaijinConfigStore.deserializeProfileWithMetadata(
                 cleanName,
                 String(jsonBytes, StandardCharsets.UTF_8),
             )
@@ -640,6 +676,11 @@ class PlatformRuntime(
                     uiPreferences.keys.removeIf { it.startsWith(relPrefix) }
                     for ((anchorKey, relValue) in relAnchors) {
                         uiPreferences["$relPrefix$anchorKey"] = relValue
+                    }
+                    val stylePrefix = "$HUD_STYLE_PREFIX$finalName."
+                    uiPreferences.keys.removeIf { it.startsWith(stylePrefix) }
+                    for ((styleKey, styleValue) in hudStyles) {
+                        uiPreferences["$stylePrefix$styleKey"] = styleValue
                     }
                 }
             }
@@ -1689,6 +1730,75 @@ class PlatformRuntime(
 
     fun relativeHudAnchorPrefKey(anchorKey: String): String = "hud.rel.$activeProfileName.$anchorKey"
 
+    // --- Native HUD Font & Surface Style Options ---
+
+    var globalUseRaijinHudFont: Boolean
+        get() = getUiPreference(PREF_HUD_USE_RAIJIN_FONT) != "false"
+        set(value) {
+            setUiPreference(PREF_HUD_USE_RAIJIN_FONT, value.toString())
+        }
+
+    var globalInvisibleHudBackgrounds: Boolean
+        get() = getUiPreference(PREF_HUD_INVISIBLE_BACKGROUNDS) == "true"
+        set(value) {
+            setUiPreference(PREF_HUD_INVISIBLE_BACKGROUNDS, value.toString())
+        }
+
+    var globalMapBorderOnInvisible: Boolean
+        get() = getUiPreference(PREF_HUD_MAP_BORDER_ON_INVISIBLE) != "false"
+        set(value) {
+            setUiPreference(PREF_HUD_MAP_BORDER_ON_INVISIBLE, value.toString())
+        }
+
+    fun hudFontPrefKey(anchorKey: String): String = "$HUD_STYLE_PREFIX$activeProfileName.$anchorKey.font"
+
+    fun hudSurfacePrefKey(anchorKey: String): String = "$HUD_STYLE_PREFIX$activeProfileName.$anchorKey.surface"
+
+    fun hudFontMode(anchorKey: String): HudFontMode =
+        HudFontMode.fromPref(getUiPreference(hudFontPrefKey(anchorKey)))
+
+    fun setHudFontMode(anchorKey: String, mode: HudFontMode) {
+        val key = hudFontPrefKey(anchorKey)
+        if (mode == HudFontMode.GLOBAL) {
+            removeUiPreference(key)
+        } else {
+            setUiPreference(key, mode.prefValue)
+        }
+    }
+
+    fun hudSurfaceMode(anchorKey: String): HudSurfaceMode =
+        HudSurfaceMode.fromPref(getUiPreference(hudSurfacePrefKey(anchorKey)))
+
+    fun setHudSurfaceMode(anchorKey: String, mode: HudSurfaceMode) {
+        val key = hudSurfacePrefKey(anchorKey)
+        if (mode == HudSurfaceMode.GLOBAL) {
+            removeUiPreference(key)
+        } else {
+            setUiPreference(key, mode.prefValue)
+        }
+    }
+
+    fun resolveHudUseInterFont(anchorKey: String): Boolean = when (hudFontMode(anchorKey)) {
+        HudFontMode.INTER -> true
+        HudFontMode.PACK -> false
+        HudFontMode.GLOBAL -> globalUseRaijinHudFont
+    }
+
+    fun resolveHudSurfaceMode(anchorKey: String, displayName: String): ResolvedHudSurfaceMode = when (hudSurfaceMode(anchorKey)) {
+        HudSurfaceMode.CARD -> ResolvedHudSurfaceMode.CARD
+        HudSurfaceMode.BORDER -> ResolvedHudSurfaceMode.BORDER
+        HudSurfaceMode.INVISIBLE -> ResolvedHudSurfaceMode.INVISIBLE
+        HudSurfaceMode.GLOBAL -> {
+            if (!globalInvisibleHudBackgrounds) {
+                ResolvedHudSurfaceMode.CARD
+            } else if (globalMapBorderOnInvisible && HudStyleResolver.isMapHudWidget(anchorKey, displayName)) {
+                ResolvedHudSurfaceMode.BORDER
+            } else {
+                ResolvedHudSurfaceMode.INVISIBLE
+            }
+        }
+    }
+
     /**
      * Canonical HUD anchor resolution shared by both live [renderHudWidgets] and [HudEditorController],
      * guaranteeing pixel-for-pixel bounds parity across all GUI scales (1, 2, 3, 4) and 9-point relative anchors.
@@ -1771,6 +1881,7 @@ class PlatformRuntime(
         !configReadOnlyFutureSchema && configMutationSeq.get() > lastWrittenMutationSeq
 
     fun renderHudWidgets(ctx: HudRenderContext2D, previewMode: Boolean = false) {
+        val styledCtx = ctx as? HudStyledRenderContext
         for (entry in activeHudWidgets) {
             val anchor = activeProfile.hudAnchors.getOrPut(entry.widget.anchorKey) {
                 HudAnchor(
@@ -1784,12 +1895,26 @@ class PlatformRuntime(
             }
             if (!anchor.visible) continue
             val effective = resolveEffectiveHudAnchor(entry, ctx.viewportWidth, ctx.viewportHeight)
+            val useInter = resolveHudUseInterFont(entry.widget.anchorKey)
+            val surfaceMode = resolveHudSurfaceMode(entry.widget.anchorKey, entry.widget.displayName)
             boundary.execute(entry.key, "hud-render") {
                 ctx.pushMatrix()
                 ctx.translate(effective.x.toFloat(), effective.y.toFloat())
                 ctx.scale(effective.scale.toFloat(), effective.scale.toFloat())
-                entry.widget.render(ctx, previewMode)
-                ctx.popMatrix()
+                styledCtx?.beginHudWidgetStyle(
+                    anchorKey = entry.widget.anchorKey,
+                    displayName = entry.widget.displayName,
+                    baseWidth = entry.widget.baseWidth,
+                    baseHeight = entry.widget.baseHeight,
+                    useInterFont = useInter,
+                    surfaceMode = surfaceMode,
+                )
+                try {
+                    entry.widget.render(ctx, previewMode)
+                } finally {
+                    styledCtx?.endHudWidgetStyle()
+                    ctx.popMatrix()
+                }
             }
         }
     }
@@ -2562,6 +2687,10 @@ class PlatformRuntime(
         const val MAX_SHARE_JSON_BYTES: Int = 512 * 1024
         const val PROFILE_AUTO_AREAS_PREFIX: String = "profile.autoAreas."
         const val HUD_REL_ANCHOR_PREFIX: String = "hud.rel."
+        const val HUD_STYLE_PREFIX: String = "hud.style."
+        const val PREF_HUD_USE_RAIJIN_FONT: String = "hud.useRaijinFont"
+        const val PREF_HUD_INVISIBLE_BACKGROUNDS: String = "hud.invisibleBackgrounds"
+        const val PREF_HUD_MAP_BORDER_ON_INVISIBLE: String = "hud.mapBorderOnInvisible"
         const val LEGACY_KB_MIGRATED_PREFIX: String = "migrated.legacyKb."
         const val FAVORITES_PREF_KEY: String = "clickgui.favorites"
         val RESERVED_PROFILE_NAMES: Set<String> = setOf("list", "use", "create", "delete", "rename", "duplicate", "export", "import")

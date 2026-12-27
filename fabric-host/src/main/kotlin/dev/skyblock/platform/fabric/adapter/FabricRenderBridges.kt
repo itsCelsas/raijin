@@ -4,6 +4,8 @@ import dev.skyblock.platform.fabric.ui.GuiGraphicsUiCanvas
 import dev.skyblock.platform.fabric.ui.UiDrawPrimitives
 import dev.skyblock.platform.fabric.ui.UiFontFamily
 import dev.skyblock.platform.fabric.ui.UiIcon
+import dev.skyblock.platform.runtime.HudStyledRenderContext
+import dev.skyblock.platform.runtime.ResolvedHudSurfaceMode
 import dev.skyblock.platform.sdk.BlockPos3i
 import dev.skyblock.platform.sdk.GpuResourceHandle
 import dev.skyblock.platform.sdk.HudRenderContext2D
@@ -34,17 +36,180 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
+ * Pure policy deciding which HUD draw calls represent widget card backgrounds or card borders
+ * so Raijin's native Invisible / Border-Only HUD surface modes work seamlessly across all
+ * built-in and sandboxed third-party modules without suppressing map tiles or progress bars.
+ */
+object HudSurfaceDrawPolicy {
+    fun isNeutralDarkCardColor(argb: Int): Boolean {
+        val alpha = (argb ushr 24) and 0xFF
+        if (alpha == 0) return false
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        return maxC <= 64 && (maxC - minC) <= 36
+    }
+
+    fun isWidgetBackgroundFill(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        argb: Int,
+        theme: UiThemeTokens,
+        widgetBaseWidth: Int,
+        widgetBaseHeight: Int,
+    ): Boolean {
+        if (argb == theme.hudSurfaceTint ||
+            argb == theme.panelBackground ||
+            argb == theme.headerBackground ||
+            argb == theme.expandedBodyBackground
+        ) {
+            return true
+        }
+        if (widgetBaseWidth > 0 && widgetBaseHeight > 0 &&
+            x <= 2 && y <= 2 &&
+            width >= (widgetBaseWidth * 0.85).toInt() &&
+            height >= (widgetBaseHeight * 0.85).toInt() &&
+            isNeutralDarkCardColor(argb)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun isWidgetBorderOutline(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        argb: Int,
+        theme: UiThemeTokens,
+        widgetBaseWidth: Int,
+        widgetBaseHeight: Int,
+    ): Boolean {
+        if (argb == theme.panelBorder) return true
+        if (widgetBaseWidth > 0 && widgetBaseHeight > 0 &&
+            x <= 2 && y <= 2 &&
+            width >= (widgetBaseWidth * 0.85).toInt() &&
+            height >= (widgetBaseHeight * 0.85).toInt()
+        ) {
+            return true
+        }
+        return false
+    }
+}
+
+/**
  * 2D HUD render bridge translating SDK draw calls onto Minecraft 26.3's [GuiGraphicsExtractor].
  */
 class FabricHudRenderContext2D(
     private var graphics: GuiGraphicsExtractor,
     private var font: Font,
     override var theme: UiThemeTokens,
-) : HudRenderContext2D {
+) : HudRenderContext2D, HudStyledRenderContext {
 
     private var reusableCanvas: GuiGraphicsUiCanvas? = null
     private var cachedGuiScale: Int = GuiGraphicsUiCanvas.resolveGuiScale()
     private val formatScratch: StringBuilder = StringBuilder(64)
+
+    private var inWidgetScope: Boolean = false
+    private var scopedUseRaijinFont: Boolean = true
+    private var scopedSurfaceMode: ResolvedHudSurfaceMode = ResolvedHudSurfaceMode.CARD
+    private var scopedBaseWidth: Int = 0
+    private var scopedBaseHeight: Int = 0
+    private var widgetDrewAnything: Boolean = false
+    private var widgetDrewOuterBorder: Boolean = false
+    private var hasSuppressedCardRect: Boolean = false
+    private var suppressedCardX: Int = 0
+    private var suppressedCardY: Int = 0
+    private var suppressedCardW: Int = 0
+    private var suppressedCardH: Int = 0
+    private var suppressedCardRadius: Int = 6
+
+    internal val effectiveUseRaijinHudFont: Boolean
+        get() = if (inWidgetScope) scopedUseRaijinFont else useRaijinHudFont
+
+    internal val effectiveSurfaceMode: ResolvedHudSurfaceMode
+        get() = if (inWidgetScope) scopedSurfaceMode else ResolvedHudSurfaceMode.CARD
+
+    override fun beginHudWidgetStyle(
+        anchorKey: String,
+        displayName: String,
+        baseWidth: Int,
+        baseHeight: Int,
+        useInterFont: Boolean,
+        surfaceMode: ResolvedHudSurfaceMode,
+    ) {
+        inWidgetScope = true
+        scopedUseRaijinFont = useInterFont
+        scopedSurfaceMode = surfaceMode
+        scopedBaseWidth = baseWidth
+        scopedBaseHeight = baseHeight
+        widgetDrewAnything = false
+        widgetDrewOuterBorder = false
+        hasSuppressedCardRect = false
+        suppressedCardX = 0
+        suppressedCardY = 0
+        suppressedCardW = 0
+        suppressedCardH = 0
+        suppressedCardRadius = 6
+    }
+
+    override fun endHudWidgetStyle() {
+        if (inWidgetScope &&
+            scopedSurfaceMode == ResolvedHudSurfaceMode.BORDER &&
+            widgetDrewAnything &&
+            !widgetDrewOuterBorder
+        ) {
+            val bx = if (hasSuppressedCardRect) suppressedCardX else 0
+            val by = if (hasSuppressedCardRect) suppressedCardY else 0
+            val bw = if (hasSuppressedCardRect) suppressedCardW else scopedBaseWidth
+            val bh = if (hasSuppressedCardRect) suppressedCardH else scopedBaseHeight
+            val br = if (hasSuppressedCardRect) suppressedCardRadius.coerceAtLeast(4) else 6
+            if (bw > 0 && bh > 0) {
+                val borderColor = UiDrawPrimitives.multiplyAlpha(theme.hudAccentOrNeutral, 0.82)
+                UiDrawPrimitives.strokeRoundedRect(
+                    uiCanvas,
+                    bx.toFloat(),
+                    by.toFloat(),
+                    bw.toFloat(),
+                    bh.toFloat(),
+                    br.toFloat(),
+                    borderColor,
+                    1f,
+                )
+            }
+        }
+        inWidgetScope = false
+        scopedSurfaceMode = ResolvedHudSurfaceMode.CARD
+        scopedBaseWidth = 0
+        scopedBaseHeight = 0
+        widgetDrewAnything = false
+        widgetDrewOuterBorder = false
+        hasSuppressedCardRect = false
+    }
+
+    private fun recordSuppressedCardRect(x: Int, y: Int, width: Int, height: Int, radius: Int) {
+        val area = width.toLong() * height.toLong()
+        val prevArea = suppressedCardW.toLong() * suppressedCardH.toLong()
+        if (!hasSuppressedCardRect || area >= prevArea) {
+            hasSuppressedCardRect = true
+            suppressedCardX = x
+            suppressedCardY = y
+            suppressedCardW = width
+            suppressedCardH = height
+            suppressedCardRadius = radius.coerceAtLeast(0)
+        }
+    }
+
+    internal fun noteWidgetCardBounds(x: Int, y: Int, width: Int, height: Int, radius: Int) {
+        if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
+        recordSuppressedCardRect(x, y, width, height, radius)
+    }
 
     fun rebind(newGraphics: GuiGraphicsExtractor, newFont: Font, newTheme: UiThemeTokens): FabricHudRenderContext2D {
         graphics = newGraphics
@@ -63,29 +228,54 @@ class FabricHudRenderContext2D(
         }
 
     internal fun drawGlassHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, bgArgb: Int, borderArgb: Int) {
+        widgetDrewAnything = true
+        if (inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD) {
+            recordSuppressedCardRect(x, y, width, height, radius)
+            return
+        }
         val c = uiCanvas
         UiDrawPrimitives.drawSoftShadow(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), offsetY = 2f, spread = 4f, maxAlpha = 0x46)
         UiDrawPrimitives.drawGlassSurface(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), bgArgb, borderArgb, sheenAlpha = 0x0E, rimAlpha = 0x22)
     }
 
     internal fun drawMinimalHudCard(x: Int, y: Int, width: Int, height: Int, radius: Int, borderArgb: Int = 0x3894A3B8) {
+        widgetDrewAnything = true
+        if (inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD) {
+            recordSuppressedCardRect(x, y, width, height, radius)
+            return
+        }
         val c = uiCanvas
         UiDrawPrimitives.fillRoundedRect(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), 0x7A0A0F18)
         UiDrawPrimitives.strokeRoundedRect(c, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), borderArgb, 1f)
     }
 
     internal fun drawRoundedOutline(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
+        widgetDrewAnything = true
+        if (inWidgetScope && scopedSurfaceMode == ResolvedHudSurfaceMode.BORDER) {
+            widgetDrewOuterBorder = true
+        }
         UiDrawPrimitives.strokeRoundedRect(uiCanvas, x.toFloat(), y.toFloat(), width.toFloat(), height.toFloat(), radius.toFloat(), argb, 1f)
     }
 
     internal fun drawMonoText(text: String, x: Int, y: Int, argb: Int, scale: Float = 0.85f) {
-        uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale, shadow = false, family = UiFontFamily.MONO)
+        widgetDrewAnything = true
+        val shadow = inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD
+        if (effectiveUseRaijinHudFont) {
+            uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale, shadow = shadow, family = UiFontFamily.MONO)
+        } else {
+            graphics.text(font, text, x, y, argb, shadow)
+        }
     }
 
     internal fun measureMonoText(text: String, scale: Float = 0.85f): Int =
-        uiCanvas.measureFontText(text, scale, UiFontFamily.MONO)
+        if (effectiveUseRaijinHudFont) {
+            uiCanvas.measureFontText(text, scale, UiFontFamily.MONO)
+        } else {
+            font.width(text)
+        }
 
     internal fun drawHudIcon(icon: UiIcon, x: Float, y: Float, size: Float, argb: Int) {
+        widgetDrewAnything = true
         UiDrawPrimitives.drawIcon(uiCanvas, icon, x, y, size, argb)
     }
 
@@ -94,11 +284,25 @@ class FabricHudRenderContext2D(
 
     override fun fillRect(x: Int, y: Int, width: Int, height: Int, argb: Int) {
         if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
+        if (inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD &&
+            HudSurfaceDrawPolicy.isWidgetBackgroundFill(x, y, width, height, argb, theme, scopedBaseWidth, scopedBaseHeight)
+        ) {
+            recordSuppressedCardRect(x, y, width, height, 4)
+            return
+        }
         graphics.fill(x, y, x + width, y + height, argb)
     }
 
     override fun fillRoundedRect(x: Int, y: Int, width: Int, height: Int, radius: Int, argb: Int) {
         if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
+        if (inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD &&
+            HudSurfaceDrawPolicy.isWidgetBackgroundFill(x, y, width, height, argb, theme, scopedBaseWidth, scopedBaseHeight)
+        ) {
+            recordSuppressedCardRect(x, y, width, height, radius.coerceAtLeast(4))
+            return
+        }
         if (radius <= 0) {
             graphics.fill(x, y, x + width, y + height, argb)
             return
@@ -121,11 +325,13 @@ class FabricHudRenderContext2D(
 
     override fun fillGradientRect(x: Int, y: Int, width: Int, height: Int, topArgb: Int, bottomArgb: Int) {
         if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
         graphics.fillGradient(x, y, x + width, y + height, topArgb, bottomArgb)
     }
 
     override fun drawHorizontalGradientRect(x: Int, y: Int, width: Int, height: Int, leftArgb: Int, rightArgb: Int) {
         if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
         graphics.pose().pushMatrix()
         graphics.pose().translate(x.toFloat(), (y + height).toFloat())
         graphics.pose().rotate((-Math.PI / 2.0).toFloat())
@@ -135,6 +341,17 @@ class FabricHudRenderContext2D(
 
     override fun drawOutlineRect(x: Int, y: Int, width: Int, height: Int, argb: Int, thickness: Int) {
         if (width <= 0 || height <= 0) return
+        widgetDrewAnything = true
+        if (inWidgetScope &&
+            HudSurfaceDrawPolicy.isWidgetBorderOutline(x, y, width, height, argb, theme, scopedBaseWidth, scopedBaseHeight)
+        ) {
+            if (scopedSurfaceMode == ResolvedHudSurfaceMode.INVISIBLE) {
+                return
+            }
+            if (scopedSurfaceMode == ResolvedHudSurfaceMode.BORDER) {
+                widgetDrewOuterBorder = true
+            }
+        }
         val t = thickness.coerceAtLeast(1)
         graphics.fill(x, y, x + width, y + t, argb)
         graphics.fill(x, y + height - t, x + width, y + height, argb)
@@ -144,6 +361,7 @@ class FabricHudRenderContext2D(
 
     override fun drawCircle(centerX: Float, centerY: Float, radius: Float, argb: Int) {
         if (radius <= 0f) return
+        widgetDrewAnything = true
         UiDrawPrimitives.fillCircle(uiCanvas, centerX, centerY, radius, argb)
     }
 
@@ -152,6 +370,7 @@ class FabricHudRenderContext2D(
         val dy = y2 - y1
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
         if (dist <= 0.001f) return
+        widgetDrewAnything = true
         val angle = atan2(dy.toDouble(), dx.toDouble()).toFloat()
         graphics.pose().pushMatrix()
         graphics.pose().translate(x1, y1)
@@ -171,6 +390,7 @@ class FabricHudRenderContext2D(
         endAngleRad: Double,
         argb: Int,
     ) {
+        widgetDrewAnything = true
         val arcSpan = kotlin.math.abs(endAngleRad - startAngleRad)
         val steps = ((arcSpan * outerRadius / 3.0).toInt()).coerceIn(16, 48)
         val midR = (innerRadius + outerRadius) / 2f
@@ -191,19 +411,21 @@ class FabricHudRenderContext2D(
     }
 
     override fun drawText(text: String, x: Int, y: Int, argb: Int, shadow: Boolean) {
-        if (useRaijinHudFont) {
+        widgetDrewAnything = true
+        val effectiveShadow = shadow || (inWidgetScope && scopedSurfaceMode != ResolvedHudSurfaceMode.CARD)
+        if (effectiveUseRaijinHudFont) {
             if (!text.contains('§')) {
-                uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow, family = UiFontFamily.MEDIUM)
+                uiCanvas.drawFontText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = effectiveShadow, family = UiFontFamily.MEDIUM)
             } else {
-                drawFormattedRaijinText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = shadow)
+                drawFormattedRaijinText(text, x.toFloat(), y.toFloat(), argb, scale = 0.88f, shadow = effectiveShadow)
             }
         } else {
-            graphics.text(font, text, x, y, argb, shadow)
+            graphics.text(font, text, x, y, argb, effectiveShadow)
         }
     }
 
     override fun textWidth(text: String): Int =
-        if (useRaijinHudFont) {
+        if (effectiveUseRaijinHudFont) {
             if (!text.contains('§')) {
                 uiCanvas.measureFontText(text, scale = 0.88f, family = UiFontFamily.MEDIUM)
             } else {
@@ -303,6 +525,7 @@ class FabricHudRenderContext2D(
     override fun drawItemIcon(item: SkyblockItem, x: Int, y: Int) {
         val stack = resolveCachedItemStack(item.minecraftId, item.count)
         if (!stack.isEmpty) {
+            widgetDrewAnything = true
             graphics.item(stack, x, y)
         }
     }
@@ -376,6 +599,7 @@ class FabricHudRenderContext2D(
         v1: Float,
     ) {
         val id = Identifier.tryParse(textureId) ?: return
+        widgetDrewAnything = true
         graphics.blit(id, x, y, x + width, y + height, u0, u1, v0, v1)
     }
 
