@@ -52,11 +52,15 @@ class OdinModAdapter : OptionalModAdapter {
 
         val saveAllOdin: () -> Unit = {
             try {
-                val configs = handles.getConfigs()
-                for (cfg in configs) {
-                    try {
-                        handles.saveConfig(cfg)
-                    } catch (_: Throwable) {
+                if (handles.saveConfigurationsMethod != null) {
+                    handles.saveConfigurationsMethod.invoke(handles.moduleManagerInstance)
+                } else {
+                    val configs = handles.getConfigs()
+                    for (cfg in configs) {
+                        try {
+                            handles.saveConfig(cfg)
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -72,15 +76,26 @@ class OdinModAdapter : OptionalModAdapter {
             }
         }
 
-        val openOdinNativeGui: (() -> Unit)? = if (handles.odinModInstance != null && handles.getClickGuiMethod != null) {
-            {
-                try {
-                    val gui = handles.getClickGuiMethod.invoke(handles.odinModInstance)
-                    if (gui != null) openScreen(gui)
-                } catch (_: Throwable) {
+        val openOdinNativeGui: (() -> Unit)? = when {
+            handles.odinModInstance != null && handles.getClickGuiMethod != null -> {
+                {
+                    try {
+                        val gui = handles.getClickGuiMethod.invoke(handles.odinModInstance)
+                        if (gui != null) openScreen(gui)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
-        } else null
+            handles.clickGuiInstance != null -> {
+                {
+                    try {
+                        openScreen(handles.clickGuiInstance)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            else -> null
+        }
 
         val featureCache = LinkedHashMap<Any, UnifiedFeature>()
         var settingCount = 0
@@ -582,6 +597,7 @@ class OdinModAdapter : OptionalModAdapter {
         val getModulesMethod: Method,
         val getModulesByCategoryMethod: Method,
         val getConfigsMethod: Method,
+        val saveConfigurationsMethod: Method?,
         val moduleNameMethod: Method,
         val moduleDescMethod: Method,
         val moduleCategoryMethod: Method,
@@ -590,7 +606,7 @@ class OdinModAdapter : OptionalModAdapter {
         val moduleIsDevMethod: Method,
         val moduleToggleMethod: Method,
         val moduleSettingsMethod: Method,
-        val moduleConfigMethod: Method,
+        val moduleConfigMethod: Method?,
         val categoryNameMethod: Method,
         val configSaveMethod: Method,
         val settingNameMethod: Method,
@@ -613,7 +629,8 @@ class OdinModAdapter : OptionalModAdapter {
         val colorSettingClass: Class<*>,
         val colorAllowAlphaField: Field?,
         val odinColorClass: Class<*>,
-        val odinColorRgbaField: Field,
+        val odinColorGetRgbaMethod: Method?,
+        val odinColorRgbaField: Field?,
         val odinColorIntCtor: Constructor<*>,
         val stringSettingClass: Class<*>,
         val stringLengthMethod: Method,
@@ -626,7 +643,7 @@ class OdinModAdapter : OptionalModAdapter {
         val hudToggleableField: Field?,
         val hudElementEnabledMethod: Method,
         val hudElementSetEnabledMethod: Method,
-        val hudElementResetMethod: Method,
+        val hudElementResetMethod: Method?,
         val hudElementXMethod: Method?,
         val hudElementYMethod: Method?,
         val hudElementScaleMethod: Method?,
@@ -635,6 +652,7 @@ class OdinModAdapter : OptionalModAdapter {
         val hudManagerInstance: Any?,
         val odinModInstance: Any?,
         val getClickGuiMethod: Method?,
+        val clickGuiInstance: Any?,
         val getVersionMethod: Method?,
         val inputConstantsClass: Class<*>?,
         val inputConstantsUnknown: Any?,
@@ -664,7 +682,11 @@ class OdinModAdapter : OptionalModAdapter {
         fun moduleAlwaysActive(m: Any): Boolean = (moduleAlwaysActiveMethod.invoke(m) as? Boolean) ?: false
         fun moduleIsDev(m: Any): Boolean = (moduleIsDevMethod.invoke(m) as? Boolean) ?: false
         fun moduleToggle(m: Any) { moduleToggleMethod.invoke(m) }
-        fun moduleConfig(m: Any): Any? = moduleConfigMethod.invoke(m)
+        fun moduleConfig(m: Any): Any? = try {
+            moduleConfigMethod?.invoke(m)
+        } catch (_: Throwable) {
+            null
+        }
 
         @Suppress("UNCHECKED_CAST")
         fun moduleSettings(m: Any): Map<String, Any> =
@@ -697,7 +719,11 @@ class OdinModAdapter : OptionalModAdapter {
             (selectorOptionsMethod.invoke(s) as? List<Any>).orEmpty()
 
         fun colorToArgb(colorObj: Any): Int = try {
-            odinColorRgbaField.getInt(colorObj)
+            if (odinColorGetRgbaMethod != null) {
+                (odinColorGetRgbaMethod.invoke(colorObj) as? Int) ?: 0xFFFFFFFF.toInt()
+            } else {
+                odinColorRgbaField?.getInt(colorObj) ?: 0xFFFFFFFF.toInt()
+            }
         } catch (_: Throwable) {
             0xFFFFFFFF.toInt()
         }
@@ -728,7 +754,12 @@ class OdinModAdapter : OptionalModAdapter {
 
         fun hudElementEnabled(el: Any): Boolean = (hudElementEnabledMethod.invoke(el) as? Boolean) ?: false
         fun hudElementSetEnabled(el: Any, enabled: Boolean) { hudElementSetEnabledMethod.invoke(el, enabled) }
-        fun hudElementReset(el: Any) { hudElementResetMethod.invoke(el) }
+        fun hudElementReset(el: Any) {
+            try {
+                hudElementResetMethod?.invoke(el)
+            } catch (_: Throwable) {
+            }
+        }
         fun hudElementSummary(el: Any): String = try {
             val x = hudElementXMethod?.invoke(el)
             val y = hudElementYMethod?.invoke(el)
@@ -838,6 +869,8 @@ class OdinModAdapter : OptionalModAdapter {
 
                 val hudManagerClass = loadOpt("com.odtheking.odin.clickgui.HudManager")
                 val hudManagerInst = try { hudManagerClass?.getField("INSTANCE")?.get(null) } catch (_: Throwable) { null }
+                val clickGuiClass = loadOpt("com.odtheking.odin.clickgui.ClickGUI")
+                val clickGuiInst = try { clickGuiClass?.getField("INSTANCE")?.get(null) } catch (_: Throwable) { null }
                 val odinModClass = loadOpt("com.odtheking.odin.OdinMod")
                 val odinModInst = try { odinModClass?.getField("INSTANCE")?.get(null) } catch (_: Throwable) { null }
 
@@ -857,6 +890,7 @@ class OdinModAdapter : OptionalModAdapter {
                     getModulesMethod = mmClass.getMethod("getModules"),
                     getModulesByCategoryMethod = mmClass.getMethod("getModulesByCategory"),
                     getConfigsMethod = mmClass.getMethod("getConfigs"),
+                    saveConfigurationsMethod = methodOpt(mmClass, "saveConfigurations"),
                     moduleNameMethod = moduleClass.getMethod("getName"),
                     moduleDescMethod = moduleClass.getMethod("getDescription"),
                     moduleCategoryMethod = moduleClass.getMethod("getCategory"),
@@ -865,7 +899,7 @@ class OdinModAdapter : OptionalModAdapter {
                     moduleIsDevMethod = moduleClass.getMethod("isDevModule"),
                     moduleToggleMethod = moduleClass.getMethod("toggle"),
                     moduleSettingsMethod = moduleClass.getMethod("getSettings"),
-                    moduleConfigMethod = moduleClass.getMethod("getConfig"),
+                    moduleConfigMethod = methodOpt(moduleClass, "getConfig"),
                     categoryNameMethod = categoryClass.getMethod("getName"),
                     configSaveMethod = configClass.getMethod("save"),
                     settingNameMethod = settingClass.getMethod("getName"),
@@ -888,7 +922,8 @@ class OdinModAdapter : OptionalModAdapter {
                     colorSettingClass = colorSetClass,
                     colorAllowAlphaField = fieldOpt(colorSetClass, "allowAlpha"),
                     odinColorClass = odinColorClass,
-                    odinColorRgbaField = odinColorClass.getField("rgba"),
+                    odinColorGetRgbaMethod = methodOpt(odinColorClass, "getRgba"),
+                    odinColorRgbaField = fieldOpt(odinColorClass, "rgba"),
                     odinColorIntCtor = odinColorClass.getConstructor(Int::class.javaPrimitiveType),
                     stringSettingClass = strClass,
                     stringLengthMethod = strClass.getMethod("getLength"),
@@ -901,7 +936,7 @@ class OdinModAdapter : OptionalModAdapter {
                     hudToggleableField = fieldOpt(hudSetClass, "toggleable"),
                     hudElementEnabledMethod = hudElClass.getMethod("getEnabled"),
                     hudElementSetEnabledMethod = hudElClass.getMethod("setEnabled", Boolean::class.javaPrimitiveType),
-                    hudElementResetMethod = hudElClass.getMethod("reset"),
+                    hudElementResetMethod = methodOpt(hudElClass, "reset"),
                     hudElementXMethod = methodOpt(hudElClass, "getX"),
                     hudElementYMethod = methodOpt(hudElClass, "getY"),
                     hudElementScaleMethod = methodOpt(hudElClass, "getScale"),
@@ -910,6 +945,7 @@ class OdinModAdapter : OptionalModAdapter {
                     hudManagerInstance = hudManagerInst,
                     odinModInstance = odinModInst,
                     getClickGuiMethod = odinModClass?.let { methodOpt(it, "getClickGUI") },
+                    clickGuiInstance = clickGuiInst,
                     getVersionMethod = odinModClass?.let { methodOpt(it, "getVersion") },
                     inputConstantsClass = icClass,
                     inputConstantsUnknown = icUnknown,

@@ -433,24 +433,20 @@ internal object ClickGuiOverlaysRenderer {
                         UiDrawPrimitives.fillRoundedRect(canvas, rr.x.toFloat(), rr.y.toFloat(), rr.w.toFloat(), rr.h.toFloat(), 5.5f, if (hov) pal.rowHoverBg else pal.inputBg)
                         UiDrawPrimitives.strokeRoundedRect(canvas, rr.x.toFloat(), rr.y.toFloat(), rr.w.toFloat(), rr.h.toFloat(), 5.5f, if (hasConf) 0xAAF85149.toInt() else pal.borderSubtle)
 
-                        // Mod badge pill
+                        // Mod color accent bar on left (no badge icon clutter)
                         val modCol = 0xFF000000.toInt() or (entry.modAccentRgb and 0x00FFFFFF)
-                        val mCode = controller.api.getMod(entry.modId)?.badgeCode ?: entry.modName.take(2).uppercase()
-                        val mbR = UiRect(rr.x + 6, rr.y + 6, 22, 14)
-                        UiDrawPrimitives.fillRoundedRect(canvas, mbR.x.toFloat(), mbR.y.toFloat(), mbR.w.toFloat(), mbR.h.toFloat(), 3.5f, UiDrawPrimitives.multiplyAlpha(modCol, 0.24))
-                        val mbw = canvas.measureFontText(mCode, 0.64f, UiFontFamily.MONO)
-                        UiDrawPrimitives.drawMonoText(canvas, mCode, mbR.x + (mbR.w - mbw) / 2f, mbR.y + 3f, modCol, 0.64f)
+                        UiDrawPrimitives.drawAccentBar(canvas, (rr.x + 2).toFloat(), (rr.y + 4).toFloat(), 2.5f, (rr.h - 8).toFloat(), modCol)
 
                         // Keybind chip on right
                         val kbW = 68
                         val kbR = UiRect(rr.right - kbW - 6, rr.y + 4, kbW, 18)
                         UiDrawPrimitives.drawKeybindChip(canvas, kbR, entry.keyCode, pal, hov, capturing = false, conflict = hasConf, textScale = 0.70f, compact = true)
 
-                        val textX = mbR.right + 7
+                        val textX = rr.x + 10
                         val textMaxW = (kbR.x - textX - 8).coerceAtLeast(48)
                         val title = UiTextUtils.truncate(entry.featureName, textMaxW) { canvas.measureFontText(it, 0.78f, UiFontFamily.SEMIBOLD) }
                         canvas.drawFontText(title, textX.toFloat(), (rr.y + 3).toFloat(), pal.textPrimary, 0.78f, shadow = false, family = UiFontFamily.SEMIBOLD)
-                        val subTxt = if (hasConf) "Conflict: ${entry.conflictsWith.first()}" else entry.bindLabel
+                        val subTxt = if (hasConf) "Conflict: ${entry.conflictsWith.first()}" else "${entry.modName} · ${entry.bindLabel}"
                         val sub = UiTextUtils.truncate(subTxt, textMaxW) { canvas.measureFontText(it, 0.68f, UiFontFamily.REGULAR) }
                         canvas.drawFontText(sub, textX.toFloat(), (rr.y + 14).toFloat(), if (hasConf) 0xFFFCA5A5.toInt() else pal.textMuted, 0.68f, shadow = false, family = UiFontFamily.REGULAR)
 
@@ -740,9 +736,12 @@ internal object ClickGuiOverlaysRenderer {
                 if (selected || hov) {
                     UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 6f, if (selected) pal.accentSoft else pal.rowHoverBg)
                 }
-                if (selected) UiDrawPrimitives.drawAccentBar(canvas, (r.x + 1).toFloat(), (r.y + 5).toFloat(), 2.5f, (r.h - 10).toFloat(), pal.accent)
-
                 val modCol = entry.modAccentRgb?.let { 0xFF000000.toInt() or (it and 0x00FFFFFF) } ?: pal.accent
+                if (selected) {
+                    UiDrawPrimitives.drawAccentBar(canvas, (r.x + 1).toFloat(), (r.y + 5).toFloat(), 2.5f, (r.h - 10).toFloat(), modCol)
+                } else if (entry.modAccentRgb != null) {
+                    UiDrawPrimitives.drawAccentBar(canvas, (r.x + 1).toFloat(), (r.y + 6).toFloat(), 1.5f, (r.h - 12).toFloat(), UiDrawPrimitives.multiplyAlpha(modCol, 0.55))
+                }
                 UiDrawPrimitives.drawIcon(canvas, entry.icon, r.x + 9f, r.y + 8f, 11f, modCol)
 
                 var rightX = r.right - 6
@@ -751,14 +750,6 @@ internal object ClickGuiOverlaysRenderer {
                     val br = UiRect(rightX - bw, r.y + 7, bw, 14)
                     UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3.5f, 0x243FB950)
                     UiDrawPrimitives.drawMonoText(canvas, "ON", br.x + 5f, br.y + 3f, 0xFF3FB950.toInt(), 0.66f)
-                    rightX = br.x - 4
-                }
-                if (entry.modBadge != null) {
-                    val bw = (canvas.measureFontText(entry.modBadge, 0.64f, UiFontFamily.MONO) + 8).coerceAtLeast(22)
-                    val br = UiRect(rightX - bw, r.y + 7, bw, 14)
-                    UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3.5f, UiDrawPrimitives.multiplyAlpha(modCol, 0.22))
-                    val tw = canvas.measureFontText(entry.modBadge, 0.64f, UiFontFamily.MONO)
-                    UiDrawPrimitives.drawMonoText(canvas, entry.modBadge, br.x + (br.w - tw) / 2f, br.y + 3f, modCol, 0.64f)
                     rightX = br.x - 6
                 }
 

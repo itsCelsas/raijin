@@ -150,10 +150,7 @@ internal object ClickGuiPanelRenderer {
             panelAccent,
         )
 
-        // Category icon + Title + Count + Collapse chevron
-        val catIcon = ClickGuiLayoutMath.iconForCanonicalCategory(st.canonicalCategory)
-        UiDrawPrimitives.drawIcon(canvas, catIcon, headerRect.x + 7f, headerRect.y + (HEADER_H - 10f) / 2f + 0.5f, 10f, panelAccent)
-
+        // Clean Category Title + Collapse chevron (no category icons or x/x counters)
         val chevronRect = UiRect(headerRect.right - 18, headerRect.y + 3, 15, HEADER_H - 6)
         UiDrawPrimitives.drawIcon(
             canvas,
@@ -164,27 +161,15 @@ internal object ClickGuiPanelRenderer {
             if (headerHover) pal.textPrimary else pal.textMuted,
         )
 
-        val countStr = "${vm.enabledFeatureCount}/${vm.totalFeatureCount}"
-        val countW = canvas.measureFontText(countStr, 0.66f, UiFontFamily.MONO)
-        val countX = chevronRect.x - countW - 3
-        UiDrawPrimitives.drawMonoText(
-            canvas,
-            countStr,
-            countX.toFloat(),
-            headerRect.y + (HEADER_H - canvas.lineHeight(0.66f)) / 2f + 0.5f,
-            pal.textMuted,
-            0.66f,
-        )
-
-        val titleX = headerRect.x + 20
-        val titleMaxW = (countX - titleX - 4).coerceAtLeast(32)
-        val titleClip = UiTextUtils.truncate(st.title, titleMaxW) { canvas.measureFontText(it, 0.82f, UiFontFamily.SEMIBOLD) }
+        val titleX = headerRect.x + 9
+        val titleMaxW = (chevronRect.x - titleX - 4).coerceAtLeast(36)
+        val titleClip = UiTextUtils.truncate(st.title, titleMaxW) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
         canvas.drawFontText(
             titleClip,
             titleX.toFloat(),
-            headerRect.y + (HEADER_H - canvas.lineHeight(0.82f)) / 2f + 0.5f,
+            headerRect.y + (HEADER_H - canvas.lineHeight(0.84f)) / 2f + 0.5f,
             pal.textPrimary,
-            0.82f,
+            0.84f,
             shadow = false,
             family = UiFontFamily.SEMIBOLD,
         )
@@ -235,11 +220,13 @@ internal object ClickGuiPanelRenderer {
                         val modAccent = 0xFF000000.toInt() or (feat.modAccentRgb and 0x00FFFFFF)
                         val rowAccent = if (showModBadges) modAccent else panelAccent
 
-                        // Row fill
+                        // Row fill & mod-color visual identity (color-coded instead of mod badge icons)
+                        val enabledTintBg = UiDrawPrimitives.blendOver(pal.panelBg, rowAccent and 0x00FFFFFF, 0.24)
+                        val hoverTintBg = UiDrawPrimitives.blendOver(pal.panelBg, rowAccent and 0x00FFFFFF, if (enabled) 0.32 else 0.12)
                         val rowBg = when {
-                            enabled && rowHover -> UiDrawPrimitives.blendOver(pal.rowEnabledBg, 0xFFFFFF, 0.06)
-                            enabled -> pal.rowEnabledBg
-                            rowHover -> pal.rowHoverBg
+                            enabled && rowHover -> hoverTintBg
+                            enabled -> enabledTintBg
+                            rowHover -> hoverTintBg
                             else -> 0x00000000
                         }
                         if (((rowBg ushr 24) and 0xFF) > 0) {
@@ -254,9 +241,19 @@ internal object ClickGuiPanelRenderer {
                                 (rowRect.h - 6).toFloat(),
                                 rowAccent,
                             )
+                        } else if (showModBadges) {
+                            // Subtle color-coded mod strip when disabled in All Mods view
+                            UiDrawPrimitives.drawAccentBar(
+                                canvas,
+                                (rowRect.x + 2).toFloat(),
+                                (rowRect.y + 5).toFloat(),
+                                1.5f,
+                                (rowRect.h - 10).toFloat(),
+                                UiDrawPrimitives.multiplyAlpha(rowAccent, 0.42),
+                            )
                         }
 
-                        // Right-hand controls: expand chevron (if feature has settings) + bound keybind pill + subtle mod badge
+                        // Right-hand controls: expand chevron (if feature has settings) + bound keybind pill
                         var rightEdge = rowRect.right - 3
                         val hasSettings = feat.settings().isNotEmpty()
                         val chevRect = if (hasSettings) UiRect(rightEdge - 13, rowRect.y + 3, 13, rowRect.h - 6) else null
@@ -267,7 +264,7 @@ internal object ClickGuiPanelRenderer {
                                 chevRect.x + 2.5f,
                                 chevRect.y + (chevRect.h - 8f) / 2f,
                                 8f,
-                                if (expanded) pal.accent else if (rowHover) pal.textPrimary else pal.textMuted,
+                                if (expanded) rowAccent else if (rowHover) pal.textPrimary else pal.textMuted,
                             )
                             rightEdge = chevRect.x - 2
                         }
@@ -284,27 +281,7 @@ internal object ClickGuiPanelRenderer {
                             kr
                         } else null
 
-                        // Subtle 2-letter mod provenance pill when viewing All Mods together
-                        if (showModBadges) {
-                            val badge = feat.modName.filter { it.isLetterOrDigit() }.take(2).uppercase().ifEmpty { "MD" }
-                            val modBadge = controller.api.getMod(feat.modId)?.badgeCode ?: badge
-                            val bw = (canvas.measureFontText(modBadge, 0.60f, UiFontFamily.MONO) + 6).coerceIn(16, 24)
-                            val br = UiRect(rightEdge - bw, rowRect.y + 5, bw, rowRect.h - 10)
-                            UiDrawPrimitives.fillRoundedRect(
-                                canvas,
-                                br.x.toFloat(),
-                                br.y.toFloat(),
-                                br.w.toFloat(),
-                                br.h.toFloat(),
-                                3f,
-                                UiDrawPrimitives.multiplyAlpha(modAccent, 0.22),
-                            )
-                            val tw = canvas.measureFontText(modBadge, 0.60f, UiFontFamily.MONO)
-                            UiDrawPrimitives.drawMonoText(canvas, modBadge, br.x + (br.w - tw) / 2f, br.y + (br.h - canvas.lineHeight(0.60f)) / 2f, modAccent, 0.60f)
-                            rightEdge = br.x - 3
-                        }
-
-                        // Feature name
+                        // Feature name (tinted softly toward mod color when enabled in multi-mod view)
                         val nameX = rowRect.x + 8
                         val nameMaxW = (rightEdge - nameX - 2).coerceAtLeast(28)
                         val nameColor = when {

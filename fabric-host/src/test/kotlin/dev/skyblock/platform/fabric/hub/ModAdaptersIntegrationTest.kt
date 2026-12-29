@@ -134,6 +134,80 @@ class ModAdaptersIntegrationTest {
     }
 
     @Test
+    fun `Odin 0_4_1 adapter works without Module getConfig or HudElement reset and uses Color getRgba and saveConfigurations`(
+        @TempDir tempDir: Path,
+    ) {
+        val sources041 = odinStubSources().toMutableMap().apply {
+            this["com/odtheking/odin/utils/Color.java"] = """
+                package com.odtheking.odin.utils;
+                public final class Color {
+                    private int rgba;
+                    public Color(int rgba) { this.rgba = rgba; }
+                    public final int getRgba() { return rgba; }
+                }
+            """.trimIndent()
+            this["com/odtheking/odin/clickgui/settings/impl/HudElement.java"] = """
+                package com.odtheking.odin.clickgui.settings.impl;
+                public class HudElement {
+                    private boolean enabled = true;
+                    private float scale = 1.0f;
+                    private int x = 10, y = 20;
+                    public final boolean getEnabled() { return enabled; }
+                    public final void setEnabled(boolean e) { this.enabled = e; }
+                    public final int getX() { return x; }
+                    public final int getY() { return y; }
+                    public final float getScale() { return scale; }
+                }
+            """.trimIndent()
+            this["com/odtheking/odin/features/Module.java"] = """
+                package com.odtheking.odin.features;
+                import com.odtheking.odin.clickgui.settings.Setting;
+                import com.odtheking.odin.config.ModuleConfig;
+                import java.util.LinkedHashMap;
+                public abstract class Module {
+                    private final String name;
+                    private final String description;
+                    private final Category category;
+                    private boolean enabled;
+                    private final LinkedHashMap<String, Setting<?>> settings = new LinkedHashMap<>();
+                    public Module(String name, String description, Category category, ModuleConfig config) {
+                        this.name = name; this.description = description; this.category = category;
+                    }
+                    public final String getName() { return name; }
+                    public final String getDescription() { return description; }
+                    public final Category getCategory() { return category; }
+                    public final boolean getEnabled() { return enabled; }
+                    public final boolean getAlwaysActive() { return false; }
+                    public final boolean isDevModule() { return false; }
+                    public final void toggle() { enabled = !enabled; }
+                    public final LinkedHashMap<String, Setting<?>> getSettings() { return settings; }
+                }
+            """.trimIndent()
+            this["com/odtheking/odin/features/ModuleManager.java"] = this["com/odtheking/odin/features/ModuleManager.java"]!!
+                .replace(
+                    "public final HashSet<ModuleConfig> getConfigs() { return configs; }",
+                    "public final ArrayList<ModuleConfig> getConfigs() { return new ArrayList<>(configs); }\npublic final void saveConfigurations() { saveCount++; }",
+                )
+        }
+        val cl = compileJavaSources(tempDir, sources041)
+        val registry = ModAdapterRegistry(isModLoaded = { it == "odin" }, classLoader = cl)
+        val reports = registry.loadAdapters(listOf(OdinModAdapter()))
+        assertEquals(1, reports.size)
+        assertEquals(AdapterStatus.LOADED, reports.first().status, "Warnings: ${reports.first().warnings}, Error: ${reports.first().error}")
+
+        val odinMod = RaijinApi.getMod("odin")!!
+        val feat = RaijinApi.findFeature("odin", "dungeon_map")!!
+        val color = feat.settings().filterIsInstance<UnifiedSetting.Color>().first()
+        assertEquals(0xFF5B9CF6.toInt(), color.getArgb())
+        color.setArgb(0xCCAA33FF.toInt())
+        assertEquals(0xCCAA33FF.toInt(), color.getArgb())
+
+        odinMod.onSave()
+        val mmCls = Class.forName("com.odtheking.odin.features.ModuleManager", true, cl)
+        assertEquals(1, mmCls.getField("saveCount").getInt(null))
+    }
+
+    @Test
     fun `NoammAddons adapter syncs live two-way across all setting types, sections, mouse keybinds, HUD, and ConfigManager save`(
         @TempDir tempDir: Path,
     ) {
