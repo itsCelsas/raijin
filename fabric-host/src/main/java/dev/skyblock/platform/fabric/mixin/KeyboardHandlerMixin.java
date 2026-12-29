@@ -12,7 +12,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Event-driven zero-latency keyboard press hook for Raijin feature keybinds (no 20Hz tick polling delay or dropped taps).
+ * Lightweight keyboard press hook for Raijin public-API mods (`handlesOwnKeybinds == false`).
+ * Third-party mods like Odin and NoammAddons handle their own keybinds natively.
  */
 @Mixin(KeyboardHandler.class)
 public abstract class KeyboardHandlerMixin {
@@ -23,7 +24,7 @@ public abstract class KeyboardHandlerMixin {
 
     @Inject(method = "keyPress", at = @At("TAIL"))
     private void raijin$onKeyPress(long window, int action, KeyEvent event, CallbackInfo ci) {
-        if (action != 1) return; // 1 = PRESS (ignore RELEASE=0 and REPEAT=2)
+        if (action != 1) return;
         if (this.minecraft.gui.screen() != null || !this.minecraft.isWindowActive()) return;
         SkyblockPlatformMod.INSTANCE.dispatchEventKeybindPress(event.key());
     }

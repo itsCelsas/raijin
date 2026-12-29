@@ -10,13 +10,12 @@ plugins {
 val platformVersion = providers.gradleProperty("platform_version").get()
 
 allprojects {
-    group = "dev.skyblock.platform"
+    group = "dev.raijin"
     version = platformVersion
 
     repositories {
         mavenCentral()
         maven("https://maven.fabricmc.net/")
-        maven("https://repo.hypixel.net/repository/Hypixel/")
     }
 }
 
@@ -35,6 +34,7 @@ subprojects {
 
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
+        System.getProperty("renderUiPreviews")?.let { systemProperty("renderUiPreviews", it) }
         testLogging {
             events("passed", "skipped", "failed")
         }

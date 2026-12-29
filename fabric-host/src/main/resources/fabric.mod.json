@@ -3,7 +3,7 @@
   "id": "raijin",
   "version": "${version}",
   "name": "Raijin",
-  "description": "Your home for everything SkyBlock.",
+  "description": "Unified ClickGUI Hub for Fabric 26.3 combining Odin, NoammAddons, and public API mods.",
   "authors": [
     "Raijin Contributors"
   ],
@@ -22,10 +22,14 @@
     "raijin.mixins.json"
   ],
   "depends": {
-    "fabricloader": ">=0.20.0",
+    "fabricloader": ">=0.19.5",
     "minecraft": ">=26.3 <=26.4.99",
     "java": ">=25",
     "fabric-api": "*",
     "fabric-language-kotlin": "*"
+  },
+  "suggests": {
+    "odin": "*",
+    "noammaddons": "*"
   }
 }

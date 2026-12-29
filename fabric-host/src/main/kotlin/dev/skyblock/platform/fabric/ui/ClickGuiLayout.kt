@@ -1,13 +1,11 @@
 package dev.skyblock.platform.fabric.ui
 
-import dev.skyblock.platform.sdk.FeatureCategory
-import dev.skyblock.platform.sdk.UiThemeTokens
+import dev.raijin.api.CanonicalCategory
+import dev.raijin.api.UiThemeTokens
 import kotlin.math.roundToInt
 
 /**
- * Unified 4-tier glass surface palette derived from [UiThemeTokens] and [panelOpacity].
- * Ensures translucent presets (e.g. Midnight Frost 66% or 62% opacity) visibly reveal the
- * Vulkan-blurred 3D Minecraft world while preserving WCAG AA text legibility across all surfaces.
+ * Unified glass surface palette derived from [UiThemeTokens] and [panelOpacity].
  */
 data class RaijinPalette(
     val accent: Int,
@@ -15,13 +13,15 @@ data class RaijinPalette(
     val accentInk: Int,
     val accentSoft: Int,
     val accentBorder: Int,
-    val shellBg: Int,
-    val railBg: Int,
-    val cardBg: Int,
-    val cardHoverBg: Int,
-    val cardEnabledBg: Int,
+    val panelBg: Int,
+    val headerBg: Int,
+    val rowBg: Int,
+    val rowHoverBg: Int,
+    val rowEnabledBg: Int,
+    val dropdownBodyBg: Int,
     val inputBg: Int,
     val popoverBg: Int,
+    val dockBg: Int,
     val borderSubtle: Int,
     val borderStrong: Int,
     val textPrimary: Int,
@@ -33,73 +33,62 @@ data class RaijinPalette(
     val panelOpacity: Double,
     val tintIntensity: Double,
 ) {
+    // Compatibility aliases used by shared dialog primitives (KeybindCaptureDialog, etc.)
+    val cardHoverBg: Int get() = rowHoverBg
+    val cardBg: Int get() = rowBg
+    val cardEnabledBg: Int get() = rowEnabledBg
+
     companion object {
+        const val SCRIM_TOP_ARGB: Int = 0x3408080A
+        const val SCRIM_BOTTOM_ARGB: Int = 0x46060608
+
         fun from(tokens: UiThemeTokens, panelOpacityRaw: Double, tintIntensityRaw: Double): RaijinPalette {
             val opacity = panelOpacityRaw.coerceIn(0.45, 1.0)
             val tint = tintIntensityRaw.coerceIn(0.0, 1.0)
             val accent = (0xFF000000.toInt()) or (tokens.accentColor and 0x00FFFFFF)
             val (accentFill, accentInk) = ColorMath.accessibleAccentButton(accent)
 
-            // Scale surface alpha aggressively enough below 0.85 so frosted glass visibly shows the blurred world!
-            val isFrost = opacity < 0.80
-            val shellAlpha = if (isFrost) {
-                (opacity * 224.0).roundToInt().coerceIn(96, 210)
-            } else {
-                (opacity * 255.0).roundToInt().coerceIn(115, 252)
-            }
-            val railAlpha = if (isFrost) {
-                ((opacity + 0.04) * 228.0).roundToInt().coerceIn(108, 224)
-            } else {
-                ((opacity + 0.04).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(128, 255)
-            }
-            val cardAlpha = if (isFrost) {
-                ((opacity - 0.16).coerceAtLeast(0.36) * 220.0).roundToInt().coerceIn(74, 175)
-            } else {
-                ((opacity - 0.04).coerceAtLeast(0.42) * 255.0).roundToInt().coerceIn(108, 248)
-            }
-            val enabledAlpha = if (isFrost) {
-                ((opacity - 0.06).coerceAtLeast(0.46) * 226.0).roundToInt().coerceIn(96, 198)
-            } else {
-                ((opacity + 0.02).coerceAtMost(1.0) * 255.0).roundToInt().coerceIn(124, 252)
-            }
+            val panelAlpha = (opacity * 246.0).roundToInt().coerceIn(112, 246)
+            val headerAlpha = (panelAlpha + 8).coerceIn(124, 252)
+            val rowAlpha = panelAlpha
+            val enabledAlpha = (panelAlpha + 4).coerceIn(118, 250)
+            val dropAlpha = (panelAlpha + 6).coerceIn(118, 250)
 
-            val tintMix = tint * 0.24
-            val shellRgb = UiDrawPrimitives.blendOver(0xFF0E1320.toInt(), accent, tintMix * 0.65) and 0x00FFFFFF
-            val railRgb = UiDrawPrimitives.blendOver(0xFF0B0F1A.toInt(), accent, tintMix * 0.55) and 0x00FFFFFF
-            val cardRgb = UiDrawPrimitives.blendOver(0xFF151C2B.toInt(), accent, tintMix * 0.70) and 0x00FFFFFF
-            val cardHoverRgb = UiDrawPrimitives.blendOver(0xFF1B2438.toInt(), accent, tintMix * 0.85) and 0x00FFFFFF
-            val cardEnabledRgb = UiDrawPrimitives.blendOver(0xFF1A253C.toInt(), accent, 0.16 + tintMix * 0.45) and 0x00FFFFFF
-            val inputRgb = UiDrawPrimitives.blendOver(0xFF0C101B.toInt(), accent, tintMix * 0.40) and 0x00FFFFFF
-            val popoverRgb = UiDrawPrimitives.blendOver(0xFF141B2B.toInt(), accent, tintMix * 0.60) and 0x00FFFFFF
-
-            // Lighter backdrop scrim when panelOpacity is translucent so blurred world sky & geometry shine through!
-            val scrimScale = ((opacity - 0.40) / 0.60).coerceIn(0.15, 1.0)
-            val scrimTopA = if (isFrost) (0x0A + (0x14 * scrimScale).roundToInt()).coerceIn(0x0A, 0x22)
-            else (0x18 + (0x2A * scrimScale).roundToInt()).coerceIn(0x16, 0x48)
-            val scrimBotA = if (isFrost) (0x10 + (0x1C * scrimScale).roundToInt()).coerceIn(0x10, 0x2E)
-            else (0x24 + (0x38 * scrimScale).roundToInt()).coerceIn(0x22, 0x60)
+            // True neutral charcoal base (tint only applies if user explicitly raises surfaceTintIntensity)
+            val tintMix = tint * 0.16
+            val panelRgb = UiDrawPrimitives.blendOver(0xFF141417.toInt(), accent, tintMix) and 0x00FFFFFF
+            val headerRgb = UiDrawPrimitives.blendOver(0xFF1B1B1F.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowRgb = UiDrawPrimitives.blendOver(0xFF141417.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowHoverRgb = UiDrawPrimitives.blendOver(0xFF202026.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowEnabledRgb = UiDrawPrimitives.blendOver(0xFF1C1E26.toInt(), accent, 0.14 + tintMix) and 0x00FFFFFF
+            val dropRgb = UiDrawPrimitives.blendOver(0xFF101013.toInt(), accent, tintMix * 0.5) and 0x00FFFFFF
+            val inputRgb = UiDrawPrimitives.blendOver(0xFF0E0E11.toInt(), accent, tintMix * 0.4) and 0x00FFFFFF
+            val popoverRgb = UiDrawPrimitives.blendOver(0xFF16161A.toInt(), accent, tintMix) and 0x00FFFFFF
+            val dockRgb = UiDrawPrimitives.blendOver(0xFF151519.toInt(), accent, tintMix) and 0x00FFFFFF
 
             return RaijinPalette(
                 accent = accent,
                 accentFill = accentFill,
                 accentInk = accentInk,
                 accentSoft = UiDrawPrimitives.multiplyAlpha(accent, 0.20),
-                accentBorder = UiDrawPrimitives.multiplyAlpha(accent, 0.62),
-                shellBg = (shellAlpha shl 24) or shellRgb,
-                railBg = (railAlpha shl 24) or railRgb,
-                cardBg = (cardAlpha shl 24) or cardRgb,
-                cardHoverBg = (cardAlpha.coerceAtLeast(155) shl 24) or cardHoverRgb,
-                cardEnabledBg = (enabledAlpha shl 24) or cardEnabledRgb,
-                inputBg = ((shellAlpha + 12).coerceAtMost(248) shl 24) or inputRgb,
-                popoverBg = (0xFF shl 24) or popoverRgb, // Popovers stay crisp opaque for zero bleed-through
-                borderSubtle = 0xFF28334A.toInt(),
-                borderStrong = 0xFF3E4E6E.toInt(),
-                textPrimary = 0xFFF8FAFC.toInt(),
-                textSecondary = 0xFFB8C4DA.toInt(), // >= 8.5:1 on dark panels
-                textMuted = 0xFF8E9DB8.toInt(),     // >= 5.5:1 on dark panels
-                textDisabled = 0xFF75839E.toInt(),  // >= 4.0:1 on dark panels (meets >3.5:1 disabled bar)
-                scrimTop = (scrimTopA shl 24) or 0x060912,
-                scrimBottom = (scrimBotA shl 24) or 0x050811,
+                accentBorder = UiDrawPrimitives.multiplyAlpha(accent, 0.58),
+                panelBg = (panelAlpha shl 24) or panelRgb,
+                headerBg = (headerAlpha shl 24) or headerRgb,
+                rowBg = (rowAlpha shl 24) or rowRgb,
+                rowHoverBg = (rowAlpha.coerceAtLeast(180) shl 24) or rowHoverRgb,
+                rowEnabledBg = (enabledAlpha shl 24) or rowEnabledRgb,
+                dropdownBodyBg = (dropAlpha shl 24) or dropRgb,
+                inputBg = ((panelAlpha + 6).coerceAtMost(248) shl 24) or inputRgb,
+                popoverBg = (0xF8 shl 24) or popoverRgb,
+                dockBg = (headerAlpha.coerceAtLeast(225) shl 24) or dockRgb,
+                borderSubtle = 0xFF26262C.toInt(),
+                borderStrong = 0xFF383842.toInt(),
+                textPrimary = 0xFFECECEF.toInt(),
+                textSecondary = 0xFFA8A8B3.toInt(),
+                textMuted = 0xFF72727E.toInt(),
+                textDisabled = 0xFF52525C.toInt(),
+                scrimTop = SCRIM_TOP_ARGB,
+                scrimBottom = SCRIM_BOTTOM_ARGB,
                 panelOpacity = opacity,
                 tintIntensity = tint,
             )
@@ -108,8 +97,7 @@ data class RaijinPalette(
 }
 
 /**
- * Shared caret & select-all state for all editable single-line inputs (main search, inspector search,
- * keybinds search, modules search, Command Palette, and Color Picker hex input).
+ * Shared caret and select-all state for editable single-line text boxes.
  */
 class UiCaretState(
     var caretIndex: Int = 0,
@@ -184,10 +172,6 @@ class UiCaretState(
     }
 }
 
-/**
- * Shared responsive chip-wrapping layout helper used identically for BOTH measuring card heights
- * and placing chip rects so Theme Studio, Modules Browser, and Inspector headers NEVER drift or clip.
- */
 object ClickGuiLayoutMath {
     data class WrappedItem(val index: Int, val rect: UiRect)
     data class WrappedResult(val items: List<WrappedItem>, val totalHeight: Int, val rowCount: Int)
@@ -221,38 +205,17 @@ object ClickGuiLayoutMath {
         return WrappedResult(out, totalH, rows)
     }
 
-    fun computeShellRect(viewportWidth: Int, viewportHeight: Int): UiRect {
-        val compact = viewportWidth <= 560 || viewportHeight <= 340
-        val marginX = if (compact) 6 else 18
-        val marginY = if (compact) 6 else 16
-        val maxW = (viewportWidth - marginX * 2).coerceAtLeast(280)
-        val maxH = (viewportHeight - marginY * 2).coerceAtLeast(200)
-        val w = 912.coerceAtMost(maxW)
-        val h = 508.coerceAtMost(maxH)
-        val x = ((viewportWidth - w) / 2).coerceAtLeast(marginX)
-        val y = ((viewportHeight - h) / 2).coerceAtLeast(marginY)
-        return UiRect(x, y, w, h)
+    fun iconForCanonicalCategory(cat: CanonicalCategory): UiIcon = when (cat) {
+        CanonicalCategory.DUNGEONS -> UiIcon.CAT_DUNGEONS
+        CanonicalCategory.FLOOR7_BOSS -> UiIcon.CAT_COMBAT
+        CanonicalCategory.SKYBLOCK -> UiIcon.CAT_GARDEN
+        CanonicalCategory.RENDER_VISUAL -> UiIcon.CAT_HUD
+        CanonicalCategory.NETHER_KUUDRA -> UiIcon.CAT_SLAYERS
+        CanonicalCategory.GENERAL -> UiIcon.CAT_GENERAL
+        CanonicalCategory.MISC -> UiIcon.CAT_ALL
+        CanonicalCategory.DEV -> UiIcon.TERMINAL
     }
 
-    fun railWidthFor(shellW: Int): Int = when {
-        shellW < 420 -> 112
-        shellW < 640 -> 138
-        else -> 166
-    }
-
-    fun iconForCategory(category: FeatureCategory): UiIcon = when (category) {
-        FeatureCategory.DUNGEONS -> UiIcon.CAT_DUNGEONS
-        FeatureCategory.KUUDRA -> UiIcon.CAT_COMBAT
-        FeatureCategory.SLAYERS -> UiIcon.CAT_SLAYERS
-        FeatureCategory.ECONOMY_HUD -> UiIcon.CAT_HUD
-        FeatureCategory.FARMING -> UiIcon.CAT_GARDEN
-        FeatureCategory.MINING -> UiIcon.CAT_MINING
-        FeatureCategory.GENERAL -> UiIcon.CAT_GENERAL
-    }
-
-    /**
-     * Renders an inline text buffer with real caret positioning and visible `Ctrl+A` selection highlight.
-     */
     fun drawEditableText(
         canvas: UiCanvas,
         rect: UiRect,
@@ -262,10 +225,10 @@ object ClickGuiLayoutMath {
         focused: Boolean,
         placeholder: String,
         palette: RaijinPalette,
-        scale: Float = 0.80f,
+        scale: Float = 0.78f,
         family: UiFontFamily = UiFontFamily.MEDIUM,
-        padLeft: Int = 7,
-        padRight: Int = 7,
+        padLeft: Int = 6,
+        padRight: Int = 6,
     ) {
         val availW = (rect.w - padLeft - padRight).coerceAtLeast(16)
         val ty = rect.y + (rect.h - canvas.lineHeight(scale)) / 2f
@@ -282,7 +245,6 @@ object ClickGuiLayoutMath {
         }
         val clampedCaret = caretIndex.coerceIn(0, text.length)
         val fullW = canvas.measureFontText(text, scale, family)
-        // If text exceeds box width, show tail around caret cleanly
         val visibleText: String
         val visibleCaretIdx: Int
         if (fullW <= availW) {
@@ -322,58 +284,44 @@ object ClickGuiLayoutMath {
 }
 
 /**
- * Shared frame state passed from [ClickGuiRenderer] to focused pane renderers so every pane
- * contributes its hit regions, scroll zones, and hover tooltips cleanly with zero monolith coupling.
+ * Shared frame state passed from [ClickGuiRenderer] to panel, setting, dock, and overlay renderers.
  */
 internal class ClickGuiFrameContext(
     val controller: ClickGuiController,
-    val modulesController: ModulesOverlayController,
-    val modalController: SecurityModalController,
-    val devController: DevOverlayController?,
-    val runningMcVersion: String,
-    val onOpenHudEditor: () -> Unit,
-    val onInstallRelease: (dev.skyblock.platform.registry.RegistryRelease, String?) -> Unit,
     val onPlaySound: (String) -> Unit,
-    val onToggleDevOverlay: (Boolean) -> Unit,
     val onCopyText: (String) -> Unit,
     val clickRegions: MutableList<ClickGuiRenderer.ClickRegion>,
     val scrollZones: MutableList<ClickGuiRenderer.ScrollZone>,
     var searchFocusedProvider: () -> Boolean,
     var setSearchFocused: (Boolean) -> Unit,
 ) {
-    var canvas: UiCanvas? = null
     var viewportWidth: Int = 960
     var viewportHeight: Int = 540
     var mouseX: Int = 0
     var mouseY: Int = 0
-    var shellRect: UiRect = UiRect(0, 0, 960, 540)
-    var railRect: UiRect = UiRect(0, 0, 166, 540)
-    var contentRect: UiRect = UiRect(166, 0, 794, 540)
-    var profileBtnRect: UiRect = UiRect(0, 0, 140, 24)
-    var palette: RaijinPalette = RaijinPalette.from(controller.runtime.currentTokens(), 0.92, 0.20)
+    var dockRect: UiRect = UiRect(0, 500, 960, 34)
+    var hudBtnRect: UiRect = UiRect(0, 500, 44, 24)
+    var palette: RaijinPalette = RaijinPalette.from(controller.configStore.currentTokens(), 0.92, 0.22)
     var pendingTooltip: ClickGuiRenderer.PendingTooltip? = null
-    var activeLayer: UiClickLayer = UiClickLayer.COLUMNS
-
-    // Cached per-frame category row counts so sidebar & header don't recompute rowsForCategory multiple times!
-    val cachedCategoryRows = HashMap<FeatureCategory, List<CatalogFeatureRow>>(8)
-
-    fun rowsForCategoryCached(cat: FeatureCategory): List<CatalogFeatureRow> =
-        cachedCategoryRows.getOrPut(cat) { controller.rowsForCategory(cat) }
+    var activeLayer: UiClickLayer = UiClickLayer.PANELS
 
     fun addClick(
         rect: UiRect,
         layer: UiClickLayer,
         onLeft: () -> Unit,
         onRight: (() -> Unit)? = null,
+        onMiddle: (() -> Unit)? = null,
         keepsActiveTextEdit: Boolean = false,
         cancelsActiveTextEditOnRight: Boolean = false,
     ) {
+        if (rect.w <= 0 || rect.h <= 0) return
         clickRegions.add(
             ClickGuiRenderer.ClickRegion(
                 rect = rect,
                 layer = layer,
                 onLeft = onLeft,
                 onRight = onRight,
+                onMiddle = onMiddle,
                 keepsActiveTextEdit = keepsActiveTextEdit,
                 cancelsActiveTextEditOnRight = cancelsActiveTextEditOnRight,
             )
@@ -381,6 +329,7 @@ internal class ClickGuiFrameContext(
     }
 
     fun addScroll(rect: UiRect, layer: UiClickLayer, onScroll: (Double) -> Boolean) {
+        if (rect.w <= 0 || rect.h <= 0) return
         scrollZones.add(ClickGuiRenderer.ScrollZone(rect, layer, onScroll))
     }
 
