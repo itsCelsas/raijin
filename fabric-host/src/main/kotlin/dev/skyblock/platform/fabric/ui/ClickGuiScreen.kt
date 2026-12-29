@@ -41,6 +41,7 @@ class ClickGuiScreen(
 
     override fun init() {
         super.init()
+        UiMotionEngine.reducedMotion = controller.reducedMotion
         setTextInputActive(true)
     }
 
@@ -87,6 +88,7 @@ class ClickGuiScreen(
             val density = (guiScale * scale).roundToInt().coerceIn(1, 4)
             val canvas = reusableCanvas?.rebind(graphics, font, density)
                 ?: GuiGraphicsUiCanvas(graphics, font, density).also { reusableCanvas = it }
+            UiMotionEngine.reducedMotion = controller.reducedMotion
             UiMotionEngine.beginFrame()
             renderer.render(canvas, vw, vh, vmx.roundToInt(), vmy.roundToInt())
         } finally {

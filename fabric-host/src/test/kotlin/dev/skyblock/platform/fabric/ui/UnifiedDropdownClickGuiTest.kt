@@ -459,4 +459,289 @@ class UnifiedDropdownClickGuiTest {
         dispatcher.execute("rj mod odin", src)
         assertEquals("odin", lastMod)
     }
+
+    @Test
+    fun `category panels and selector or sound popovers expand to viewport height without arbitrary caps`(
+        @TempDir tempDir: Path,
+    ) {
+        val store = RaijinHubConfigStore(tempDir.resolve("hub.json"))
+        val manyOptions = (1..20).map { "Option $it" }
+        val overflowOptions = (1..45).map { "Option $it" }
+        val manySounds = (1..20).map { SoundOption("minecraft:sound.$it", "Sound $it") }
+        val overflowSounds = (1..45).map { SoundOption("minecraft:sound.$it", "Sound $it") }
+        var selectedIdx = 0
+        var soundId = manySounds.first().id
+
+        val mod = raijinMod("tallmod", "TallMod", "1.0.0", accentRgb = 0x5DA9E9, badgeCode = "TM") {
+            category("Huge", CanonicalCategory.DUNGEONS) {
+                for (i in 1..25) {
+                    feature("feat_$i", "Feature $i") {
+                        enabled({ i % 2 == 0 }, {})
+                    }
+                }
+            }
+        }
+        RaijinApi.registerMod(mod)
+
+        val controller = ClickGuiController(store)
+        controller.reducedMotion = true
+        val renderer = ClickGuiRenderer(controller)
+
+        // 1. Category panel with 25 features (475px) on 960x720 viewport (dockTop=682, available=636px)
+        // must expand without a scrollbar instead of capping at 360px.
+        val canvas720 = BufferedImageUiCanvas(960, 720, pixelDensity = 1)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas720, 960, 720, 0, 0)
+        val panel720 = controller.buildPanelViewModels(960, 720).first()
+        assertEquals(0, panel720.state.maxScroll, "25 features (475px) should fit inside 720p viewport without scrolling")
+        canvas720.dispose()
+
+        // Category panel with 25 features (475px) on 960x420 viewport (dockTop=382, available=336px)
+        // should scroll ONLY by the genuine overflow above the dock margin.
+        val canvas420 = BufferedImageUiCanvas(960, 420, pixelDensity = 1)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas420, 960, 420, 0, 0)
+        val dock420 = ClickGuiDockRenderer.computeDockRect(960, 420)
+        val panel420 = controller.buildPanelViewModels(960, 420).first()
+        val expectedMaxBody420 = (dock420.y - 10) - (panel420.state.y + ClickGuiPanelRenderer.HEADER_H)
+        assertEquals(25 * ClickGuiPanelRenderer.FEATURE_ROW_H - expectedMaxBody420, panel420.state.maxScroll)
+        canvas420.dispose()
+
+        // 2. Selector popover with 20 options (380px) on 960x540 (dockTop=502, available=488px)
+        // must NOT cap at 160px or force a scrollbar.
+        val selector20 = UnifiedSetting.Selector(
+            id = "sel20",
+            name = "Mode",
+            options = manyOptions,
+            defaultIndex = 0,
+            getIndex = { selectedIdx },
+            setIndex = { selectedIdx = it },
+        )
+        controller.selectorPopover = SelectorPopoverState("tallmod:feat_1", selector20, anchorX = 120, anchorY = 60, width = 120)
+        val canvas540 = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas540, 960, 540, 0, 0)
+        assertEquals(0, controller.selectorPopover!!.maxScroll, "20 selector options should fit without scrolling on 540p")
+        val dock540 = ClickGuiDockRenderer.computeDockRect(960, 540)
+        val selBox = renderer.clickRegions.first { it.layer == UiClickLayer.DROPDOWN_POPOVER }.rect
+        assertTrue(selBox.y >= 8, "Selector popover top must stay within top screen margin")
+        assertTrue(selBox.bottom <= dock540.y - 6, "Selector popover bottom must stay clear of dock")
+
+        // Selector popover with 45 options (855px) genuinely overflows 540p -> scrolls and spans available height.
+        val selector45 = UnifiedSetting.Selector(
+            id = "sel45",
+            name = "Mode",
+            options = overflowOptions,
+            defaultIndex = 0,
+            getIndex = { selectedIdx },
+            setIndex = { selectedIdx = it },
+        )
+        controller.selectorPopover = SelectorPopoverState("tallmod:feat_1", selector45, anchorX = 120, anchorY = 200, width = 120)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas540, 960, 540, 0, 0)
+        val overflowSelBox = renderer.clickRegions.first { it.layer == UiClickLayer.DROPDOWN_POPOVER }.rect
+        assertTrue(controller.selectorPopover!!.maxScroll > 0, "45 selector options should scroll when exceeding viewport")
+        assertEquals(8, overflowSelBox.y)
+        assertEquals(dock540.y - 6, overflowSelBox.bottom)
+
+        // Selector popover near bottom flips cleanly above the trigger chip without covering it or the dock.
+        val selector4 = UnifiedSetting.Selector(
+            id = "sel4",
+            name = "Mode",
+            options = listOf("A", "B", "C", "D"),
+            defaultIndex = 0,
+            getIndex = { selectedIdx },
+            setIndex = { selectedIdx = it },
+        )
+        controller.selectorPopover = SelectorPopoverState(
+            featureQualifiedId = "tallmod:feat_1",
+            setting = selector4,
+            anchorX = 120,
+            anchorY = 468,
+            width = 120,
+            anchorTopY = 450,
+        )
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas540, 960, 540, 0, 0)
+        val flippedSelBox = renderer.clickRegions.first { it.layer == UiClickLayer.DROPDOWN_POPOVER }.rect
+        assertEquals(0, controller.selectorPopover!!.maxScroll)
+        assertTrue(flippedSelBox.y >= 8, "Flipped selector must stay below top margin")
+        assertTrue(flippedSelBox.bottom <= 450, "Selector near bottom should flip above its trigger chip (bottom=${flippedSelBox.bottom})")
+        controller.selectorPopover = null
+
+        // 3. Sound popover with 20 sounds (380px + 34px chrome = 414px) fits on 540p without scrolling.
+        val sound20 = UnifiedSetting.Sound(
+            id = "snd20",
+            name = "Alert",
+            defaultSoundId = manySounds.first().id,
+            getSoundId = { soundId },
+            setSoundId = { soundId = it },
+            availableSounds = { manySounds },
+        )
+        controller.soundPopover = SoundPopoverState("tallmod:feat_1", sound20, anchorX = 120, anchorY = 60, width = 160)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas540, 960, 540, 0, 0)
+        assertEquals(0, controller.soundPopover!!.maxScroll, "20 sounds should fit on 540p without scrolling")
+
+        // Sound popover with 45 sounds genuinely overflows 540p and fills available viewport height cleanly above dock.
+        val sound45 = UnifiedSetting.Sound(
+            id = "snd45",
+            name = "Alert",
+            defaultSoundId = overflowSounds.first().id,
+            getSoundId = { soundId },
+            setSoundId = { soundId = it },
+            availableSounds = { overflowSounds },
+        )
+        controller.soundPopover = SoundPopoverState("tallmod:feat_1", sound45, anchorX = 120, anchorY = 180, width = 160)
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas540, 960, 540, 0, 0)
+        val soundBox = renderer.clickRegions.first { it.layer == UiClickLayer.SOUND_POPOVER }.rect
+        assertTrue(controller.soundPopover!!.maxScroll > 0)
+        assertEquals(8, soundBox.y)
+        assertEquals(dock540.y - 6, soundBox.bottom)
+
+        canvas540.dispose()
+        store.shutdown()
+    }
+
+    @Test
+    fun `instant animations snap all transitions immediately from both settings modal and builtin hub toggle and persist`(
+        @TempDir tempDir: Path,
+    ) {
+        val cfgPath = tempDir.resolve("hub-instant.json")
+        val store = RaijinHubConfigStore(cfgPath)
+        registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+        val renderer = ClickGuiRenderer(controller)
+        val canvas = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
+
+        // Start with animations enabled and put a panel + feature + toggle mid-flight.
+        controller.reducedMotion = false
+        val t0 = 1_000_000_000L
+        UiMotionEngine.beginFrame(t0)
+        renderer.render(canvas, 960, 540, 0, 0)
+
+        val panel = controller.buildPanelViewModels(960, 540).first { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }
+        val feat = RaijinApi.findFeature("odin", "dungeon_map")!!
+        controller.togglePanelCollapsed(panel.state) // open -> collapsing
+        controller.toggleFeatureExpanded(feat)       // collapsed -> expanding
+        UiMotionEngine.animate("toggle:test", 0f, rate = 22f, initial = 0f)
+
+        // Advance one 16ms frame: animations should be mid-flight (strictly between 0 and 1).
+        UiMotionEngine.beginFrame(t0 + 16_000_000L)
+        renderer.render(canvas, 960, 540, 0, 0)
+        val midToggle = UiMotionEngine.animate("toggle:test", 1f, rate = 22f)
+        assertTrue(midToggle > 0f && midToggle < 1f, "Expected smooth mid-flight transition when reducedMotion=false, got $midToggle")
+
+        // Now enable "Instant Animations" via the built-in Raijin Hub panel toggle!
+        val hubFeature = RaijinApi.findFeature("raijin", "clickgui_hub")!!
+        val instantToggle = hubFeature.settings().filterIsInstance<UnifiedSetting.Toggle>().first { it.id == "reduced_motion" }
+        instantToggle.set(true)
+
+        assertTrue(controller.reducedMotion)
+        assertTrue(UiMotionEngine.reducedMotion, "Toggling built-in Instant Animations must immediately sync UiMotionEngine")
+
+        // Next frame must snap EVERY transition immediately with zero residual smoothing.
+        UiMotionEngine.beginFrame(t0 + 32_000_000L)
+        renderer.render(canvas, 960, 540, 0, 0)
+        assertEquals(0f, UiMotionEngine.animate("panel:open:${panel.state.panelId}", 0f, rate = 20f))
+        assertEquals(1f, UiMotionEngine.animate("feat:open:${feat.qualifiedId}", 1f, rate = 22f))
+        assertEquals(1f, UiMotionEngine.animate("toggle:test", 1f, rate = 22f))
+        // Immediately reversing a toggle must also snap to 0f on the very same frame.
+        assertEquals(0f, UiMotionEngine.animate("toggle:test", 0f, rate = 22f))
+
+        // Enabling reducedMotion must also flush stale off-screen keys so toggling animations back on starts cleanly.
+        controller.reducedMotion = false
+        UiMotionEngine.beginFrame(t0 + 36_000_000L)
+        UiMotionEngine.animate("offscreen:panel", 0f, rate = 20f, initial = 0f)
+        UiMotionEngine.beginFrame(t0 + 52_000_000L)
+        val midOffscreen = UiMotionEngine.animate("offscreen:panel", 1f, rate = 20f)
+        assertTrue(midOffscreen > 0f && midOffscreen < 1f)
+        controller.reducedMotion = true
+        controller.reducedMotion = false
+        assertEquals(1f, UiMotionEngine.animate("offscreen:panel", 1f, rate = 20f, initial = 1f))
+        controller.reducedMotion = true
+
+        // Persist across session reload + fresh screen/renderer re-open.
+        assertTrue(store.save())
+        UiMotionEngine.clear()
+        UiMotionEngine.reducedMotion = false
+
+        val reloadedStore = RaijinHubConfigStore(cfgPath)
+        val reloadedCtrl = ClickGuiController(reloadedStore)
+        val reloadedRenderer = ClickGuiRenderer(reloadedCtrl)
+        assertTrue(reloadedCtrl.reducedMotion, "Instant animations preference must persist across sessions")
+        assertTrue(UiMotionEngine.reducedMotion, "Reloaded controller must restore UiMotionEngine.reducedMotion")
+
+        // Even if UiMotionEngine.reducedMotion drifted, rendering a fresh ClickGuiRenderer re-syncs and snaps immediately.
+        UiMotionEngine.reducedMotion = false
+        UiMotionEngine.beginFrame(t0 + 48_000_000L)
+        reloadedRenderer.render(canvas, 960, 540, 0, 0)
+        assertTrue(UiMotionEngine.reducedMotion)
+        assertEquals(1f, UiMotionEngine.animate("reopen:test", 1f, rate = 20f, initial = 0f))
+
+        canvas.dispose()
+        store.shutdown()
+        reloadedStore.shutdown()
+    }
+
+    @Test
+    fun `panel opacity slider only changes panel surface alpha and keeps background scrim constant`(
+        @TempDir tempDir: Path,
+    ) {
+        val store = RaijinHubConfigStore(tempDir.resolve("hub-opacity.json"))
+        val tokens = store.currentTokens()
+
+        val palLow = RaijinPalette.from(tokens, 0.50, 0.0)
+        val palMid = RaijinPalette.from(tokens, 0.75, 0.0)
+        val palHigh = RaijinPalette.from(tokens, 1.00, 0.0)
+
+        // Full-screen background scrim must stay completely constant regardless of panelOpacity.
+        assertEquals(palLow.scrimTop, palMid.scrimTop, "scrimTop must not vary with panelOpacity")
+        assertEquals(palMid.scrimTop, palHigh.scrimTop, "scrimTop must not vary with panelOpacity")
+        assertEquals(palLow.scrimBottom, palMid.scrimBottom, "scrimBottom must not vary with panelOpacity")
+        assertEquals(palMid.scrimBottom, palHigh.scrimBottom, "scrimBottom must not vary with panelOpacity")
+
+        // Panel/surface alpha MUST still respond to panelOpacity.
+        val lowPanelA = (palLow.panelBg ushr 24) and 0xFF
+        val midPanelA = (palMid.panelBg ushr 24) and 0xFF
+        val highPanelA = (palHigh.panelBg ushr 24) and 0xFF
+        assertTrue(lowPanelA < midPanelA && midPanelA < highPanelA, "panelBg alpha should scale with panelOpacity ($lowPanelA < $midPanelA < $highPanelA)")
+
+        val lowDropA = (palLow.dropdownBodyBg ushr 24) and 0xFF
+        val highDropA = (palHigh.dropdownBodyBg ushr 24) and 0xFF
+        assertTrue(lowDropA < highDropA, "dropdownBodyBg alpha should scale with panelOpacity")
+
+        // Also verify through ClickGuiRenderer.render that dragging the opacity slider leaves drawn scrim unchanged.
+        registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+        val renderer = ClickGuiRenderer(controller)
+        val recordedScrims = mutableListOf<Pair<Int, Int>>()
+
+        fun renderAndRecordScrim(): Pair<Int, Int> {
+            val delegate = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
+            var captured: Pair<Int, Int>? = null
+            val spy = object : UiCanvas by delegate {
+                override fun fillGradient(x: Int, y: Int, w: Int, h: Int, topArgb: Int, bottomArgb: Int) {
+                    if (x == 0 && y == 0 && w == 960 && h == 540 && captured == null) {
+                        captured = topArgb to bottomArgb
+                    }
+                    delegate.fillGradient(x, y, w, h, topArgb, bottomArgb)
+                }
+            }
+            UiMotionEngine.beginFrame()
+            renderer.render(spy, 960, 540, 0, 0)
+            delegate.dispose()
+            return captured!!
+        }
+
+        controller.beginThemeOpacitySliderDrag(0, 100, 0.0) // 50%
+        recordedScrims.add(renderAndRecordScrim())
+        controller.updateActiveDrag(100.0, 0.0, 960, 540)   // 100%
+        controller.endActiveDrag()
+        recordedScrims.add(renderAndRecordScrim())
+
+        assertEquals(recordedScrims[0], recordedScrims[1], "Dragging Panel Opacity slider must not darken/lighten screen scrim")
+        store.shutdown()
+    }
 }

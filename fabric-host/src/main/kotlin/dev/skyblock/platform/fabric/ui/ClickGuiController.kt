@@ -98,6 +98,7 @@ data class SelectorPopoverState(
     val width: Int,
     var scrollOffset: Int = 0,
     var maxScroll: Int = 0,
+    val anchorTopY: Int = anchorY,
 )
 
 data class ColorCodePopoverState(
@@ -117,6 +118,7 @@ data class SoundPopoverState(
     val searchCaret: UiCaretState = UiCaretState(),
     var scrollOffset: Int = 0,
     var maxScroll: Int = 0,
+    val anchorTopY: Int = anchorY,
 )
 
 data class HudPickerEntry(
@@ -242,6 +244,7 @@ class ClickGuiController(
         set(value) {
             configStore.reducedMotion = value
             UiMotionEngine.reducedMotion = value
+            configStore.saveAsync()
         }
 
     val autoScale: Boolean
@@ -492,14 +495,14 @@ class ClickGuiController(
         val marginX = 14
         val topY = 14
         val gapX = 10
-        val dockReserve = 58
+        val dockTop = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
         val panelW = panelWidthFor(viewportWidth)
         val availW = (viewportWidth - marginX * 2).coerceAtLeast(panelW)
         val colsPerRow = max(1, (availW + gapX) / (panelW + gapX))
 
         val autoPanels = panels.filter { !it.userPositioned }
         val rowCount = max(1, (autoPanels.size + colsPerRow - 1) / colsPerRow)
-        val usableH = (viewportHeight - dockReserve - topY - 28).coerceAtLeast(48)
+        val usableH = (dockTop - 10 - topY - ClickGuiPanelRenderer.HEADER_H).coerceAtLeast(48)
         val rowStride = if (rowCount <= 1) 190 else min(190, max(32, usableH / rowCount))
         for ((idx, panel) in autoPanels.withIndex()) {
             val col = idx % colsPerRow
@@ -517,7 +520,7 @@ class ClickGuiController(
 
         // Clamp ALL panels (including user-positioned ones) safely inside viewport bounds
         val maxX = (viewportWidth - panelW - 8).coerceAtLeast(8)
-        val maxY = (viewportHeight - dockReserve - 28).coerceAtLeast(12)
+        val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
         for (panel in panels) {
             panel.x = panel.x.coerceIn(8, maxX)
             panel.y = panel.y.coerceIn(8, maxY)
@@ -810,8 +813,9 @@ class ClickGuiController(
         when (drag) {
             is ActiveDragTarget.PanelDrag -> {
                 val panel = panelsByFilter[resolvedModFilter()]?.firstOrNull { it.panelId == drag.panelId } ?: return false
+                val dockTop = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
                 val maxX = (viewportWidth - panel.width - 6).coerceAtLeast(6)
-                val maxY = (viewportHeight - 80).coerceAtLeast(10)
+                val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
                 panel.x = (mouseX.roundToInt() - drag.offsetX).coerceIn(6, maxX)
                 panel.y = (mouseY.roundToInt() - drag.offsetY).coerceIn(6, maxY)
                 return true

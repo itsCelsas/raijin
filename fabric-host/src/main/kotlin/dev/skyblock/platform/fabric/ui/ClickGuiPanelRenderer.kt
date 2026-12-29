@@ -12,6 +12,11 @@ internal object ClickGuiPanelRenderer {
     const val HEADER_H = 22
     const val FEATURE_ROW_H = 19
 
+    internal fun computeMaxBodyHeight(panelY: Int, dockTopY: Int): Int {
+        val maxAllowedBottom = dockTopY - 10
+        return (maxAllowedBottom - (panelY + HEADER_H)).coerceAtLeast(FEATURE_ROW_H)
+    }
+
     fun renderAllPanels(ctx: ClickGuiFrameContext, canvas: UiCanvas, panels: List<PanelViewModel>) {
         if (panels.isEmpty()) {
             val pal = ctx.palette
@@ -71,8 +76,7 @@ internal object ClickGuiPanelRenderer {
             totalContentH += FEATURE_ROW_H + curH
         }
 
-        val maxAllowedBottom = (ctx.dockRect.y - 10).coerceAtLeast(st.y + HEADER_H + 40)
-        val maxBodyH = (maxAllowedBottom - (st.y + HEADER_H)).coerceIn(48, 360)
+        val maxBodyH = computeMaxBodyHeight(st.y, ctx.dockRect.y)
         val visibleBodyH = min(totalContentH, maxBodyH)
         val animatedBodyH = (visibleBodyH * openProgress).roundToInt()
 

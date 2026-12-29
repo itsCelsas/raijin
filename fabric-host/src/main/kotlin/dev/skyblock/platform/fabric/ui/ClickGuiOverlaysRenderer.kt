@@ -3,6 +3,7 @@ package dev.skyblock.platform.fabric.ui
 import dev.raijin.api.GeneralUiTintConfig
 import dev.skyblock.platform.fabric.hub.AdapterStatus
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -44,34 +45,104 @@ internal object ClickGuiOverlaysRenderer {
     // SELECTOR POPOVER
     // =========================================================================
 
+    internal data class VerticalPopoverBounds(
+        val rect: UiRect,
+        val listHeight: Int,
+        val maxScroll: Int,
+    )
+
+    internal fun computeDropdownPopoverBounds(
+        anchorX: Int,
+        anchorTopY: Int,
+        anchorBottomY: Int,
+        preferredWidth: Int,
+        minWidth: Int,
+        totalListHeight: Int,
+        rowHeight: Int,
+        chromeHeight: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        dockTopY: Int,
+        margin: Int = 8,
+        dockGap: Int = 6,
+    ): VerticalPopoverBounds {
+        val minRequiredH = chromeHeight + rowHeight
+        val w = preferredWidth.coerceIn(minWidth, (viewportWidth - margin * 2).coerceAtLeast(minWidth))
+        val x = anchorX.coerceIn(margin, (viewportWidth - w - margin).coerceAtLeast(margin))
+
+        val topLimit = margin
+        val screenBottom = (viewportHeight - margin).coerceAtLeast(topLimit + minRequiredH)
+        val dockBottom = dockTopY - dockGap
+        val bottomLimit = if (dockBottom >= topLimit + minRequiredH) {
+            min(screenBottom, dockBottom)
+        } else {
+            screenBottom
+        }
+
+        val maxAvailableH = (bottomLimit - topLimit).coerceAtLeast(minRequiredH)
+        val maxListH = (maxAvailableH - chromeHeight).coerceAtLeast(rowHeight)
+        val listH = min(totalListHeight, maxListH).coerceAtLeast(rowHeight)
+        val h = listH + chromeHeight
+        val maxScroll = (totalListHeight - listH).coerceAtLeast(0)
+
+        val maxY = (bottomLimit - h).coerceAtLeast(topLimit)
+        val fitsBelow = anchorBottomY >= topLimit && anchorBottomY + h <= bottomLimit
+        val fitsAbove = anchorTopY - h >= topLimit && anchorTopY <= bottomLimit
+        val y = when {
+            fitsBelow -> anchorBottomY
+            fitsAbove -> anchorTopY - h
+            else -> {
+                val spaceBelow = bottomLimit - anchorBottomY
+                val spaceAbove = anchorTopY - topLimit
+                val preferredY = if (spaceAbove > spaceBelow) anchorTopY - h else anchorBottomY
+                preferredY.coerceIn(topLimit, maxY)
+            }
+        }
+        return VerticalPopoverBounds(
+            rect = UiRect(x, y, w, h),
+            listHeight = listH,
+            maxScroll = maxScroll,
+        )
+    }
+
     private fun renderSelectorPopover(ctx: ClickGuiFrameContext, canvas: UiCanvas, pop: SelectorPopoverState) {
         val pal = ctx.palette
         val rowH = 19
-        val maxListH = (ctx.viewportHeight - 36).coerceIn(38, 160)
         val totalH = pop.setting.options.size * rowH
-        val listH = min(totalH, maxListH).coerceAtLeast(rowH)
-        val w = pop.width.coerceIn(96, (ctx.viewportWidth - 16).coerceAtLeast(96))
-        val h = listH + 6
-        val x = pop.anchorX.coerceIn(8, (ctx.viewportWidth - w - 8).coerceAtLeast(8))
-        val y = pop.anchorY.coerceIn(8, (ctx.viewportHeight - h - 8).coerceAtLeast(8))
-        val r = UiRect(x, y, w, h)
+        val bounds = computeDropdownPopoverBounds(
+            anchorX = pop.anchorX,
+            anchorTopY = pop.anchorTopY,
+            anchorBottomY = pop.anchorY,
+            preferredWidth = pop.width,
+            minWidth = 96,
+            totalListHeight = totalH,
+            rowHeight = rowH,
+            chromeHeight = 6,
+            viewportWidth = ctx.viewportWidth,
+            viewportHeight = ctx.viewportHeight,
+            dockTopY = ctx.dockRect.y,
+        )
+        val r = bounds.rect
+        val listH = bounds.listHeight
 
         drawFlatPopup(canvas, r, pal)
         ctx.addClick(r, UiClickLayer.DROPDOWN_POPOVER, onLeft = {})
 
         val curIdx = pop.setting.getIndex()
-        pop.maxScroll = (totalH - listH).coerceAtLeast(0)
+        pop.maxScroll = bounds.maxScroll
         pop.scrollOffset = pop.scrollOffset.coerceIn(0, pop.maxScroll)
         ctx.addScroll(r, UiClickLayer.DROPDOWN_POPOVER) { d ->
             pop.scrollOffset = (pop.scrollOffset + (-d * 18).roundToInt()).coerceIn(0, pop.maxScroll)
             true
         }
 
+        val showScrollbar = pop.maxScroll > 0
+        val itemW = if (showScrollbar) r.w - 10 else r.w - 6
         canvas.pushScissor(r.x + 2, r.y + 3, r.w - 4, listH)
         try {
             var ry = r.y + 3 - pop.scrollOffset
             for ((idx, opt) in pop.setting.options.withIndex()) {
-                val or = UiRect(r.x + 3, ry, r.w - 6, rowH - 1)
+                val or = UiRect(r.x + 3, ry, itemW, rowH - 1)
                 if (or.bottom > r.y + 3 && or.y < r.y + 3 + listH) {
                     val sel = idx == curIdx
                     val hov = ctx.hoveredInLayer(or, UiClickLayer.DROPDOWN_POPOVER)
@@ -89,6 +160,13 @@ internal object ClickGuiOverlaysRenderer {
             }
         } finally {
             canvas.popScissor()
+        }
+
+        if (showScrollbar) {
+            val trackH = (listH - 4).coerceAtLeast(10)
+            val thumbH = max(14, ((listH.toFloat() / totalH.coerceAtLeast(1)) * trackH).roundToInt())
+            val thumbY = r.y + 5 + ((pop.scrollOffset.toFloat() / pop.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
+            canvas.fillRect(r.right - 4, thumbY, 2, thumbH, 0x55FFFFFF)
         }
     }
 
@@ -144,14 +222,22 @@ internal object ClickGuiOverlaysRenderer {
             it.displayName.lowercase().contains(q) || it.id.lowercase().contains(q)
         }
         val rowH = 19
-        val maxListH = (ctx.viewportHeight - 72).coerceIn(60, 170)
         val totalListH = filtered.size * rowH
-        val listH = min(totalListH, maxListH).coerceAtLeast(rowH)
-        val w = pop.width.coerceIn(148, (ctx.viewportWidth - 16).coerceAtLeast(148))
-        val h = 28 + listH + 6
-        val x = pop.anchorX.coerceIn(8, (ctx.viewportWidth - w - 8).coerceAtLeast(8))
-        val y = pop.anchorY.coerceIn(8, (ctx.viewportHeight - h - 8).coerceAtLeast(8))
-        val r = UiRect(x, y, w, h)
+        val bounds = computeDropdownPopoverBounds(
+            anchorX = pop.anchorX,
+            anchorTopY = pop.anchorTopY,
+            anchorBottomY = pop.anchorY,
+            preferredWidth = pop.width,
+            minWidth = 148,
+            totalListHeight = totalListH,
+            rowHeight = rowH,
+            chromeHeight = 34,
+            viewportWidth = ctx.viewportWidth,
+            viewportHeight = ctx.viewportHeight,
+            dockTopY = ctx.dockRect.y,
+        )
+        val r = bounds.rect
+        val listH = bounds.listHeight
 
         drawFlatPopup(canvas, r, pal)
         ctx.addClick(r, UiClickLayer.SOUND_POPOVER, onLeft = {})
@@ -163,18 +249,20 @@ internal object ClickGuiOverlaysRenderer {
 
         val listTop = r.y + 28
         val curId = pop.setting.getSoundId()
-        pop.maxScroll = (totalListH - listH).coerceAtLeast(0)
+        pop.maxScroll = bounds.maxScroll
         pop.scrollOffset = pop.scrollOffset.coerceIn(0, pop.maxScroll)
         ctx.addScroll(UiRect(r.x, listTop, r.w, listH), UiClickLayer.SOUND_POPOVER) { d ->
             pop.scrollOffset = (pop.scrollOffset + (-d * 18).roundToInt()).coerceIn(0, pop.maxScroll)
             true
         }
 
+        val showScrollbar = pop.maxScroll > 0
+        val itemW = if (showScrollbar) r.w - 12 else r.w - 8
         canvas.pushScissor(r.x + 2, listTop, r.w - 4, listH)
         try {
             var ry = listTop - pop.scrollOffset
             for (opt in filtered) {
-                val or = UiRect(r.x + 4, ry, r.w - 8, rowH - 1)
+                val or = UiRect(r.x + 4, ry, itemW, rowH - 1)
                 if (or.bottom > listTop && or.y < listTop + listH) {
                     val sel = opt.id == curId
                     val hov = ctx.hoveredInLayer(or, UiClickLayer.SOUND_POPOVER)
@@ -191,6 +279,13 @@ internal object ClickGuiOverlaysRenderer {
             }
         } finally {
             canvas.popScissor()
+        }
+
+        if (showScrollbar) {
+            val trackH = (listH - 4).coerceAtLeast(10)
+            val thumbH = max(14, ((listH.toFloat() / totalListH.coerceAtLeast(1)) * trackH).roundToInt())
+            val thumbY = listTop + 2 + ((pop.scrollOffset.toFloat() / pop.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
+            canvas.fillRect(r.right - 4, thumbY, 2, thumbH, 0x55FFFFFF)
         }
     }
 

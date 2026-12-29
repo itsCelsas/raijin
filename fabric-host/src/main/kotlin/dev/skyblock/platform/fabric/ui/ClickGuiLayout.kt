@@ -39,6 +39,9 @@ data class RaijinPalette(
     val cardEnabledBg: Int get() = rowEnabledBg
 
     companion object {
+        const val SCRIM_TOP_ARGB: Int = 0x3408080A
+        const val SCRIM_BOTTOM_ARGB: Int = 0x46060608
+
         fun from(tokens: UiThemeTokens, panelOpacityRaw: Double, tintIntensityRaw: Double): RaijinPalette {
             val opacity = panelOpacityRaw.coerceIn(0.45, 1.0)
             val tint = tintIntensityRaw.coerceIn(0.0, 1.0)
@@ -63,9 +66,6 @@ data class RaijinPalette(
             val popoverRgb = UiDrawPrimitives.blendOver(0xFF16161A.toInt(), accent, tintMix) and 0x00FFFFFF
             val dockRgb = UiDrawPrimitives.blendOver(0xFF151519.toInt(), accent, tintMix) and 0x00FFFFFF
 
-            val scrimTopA = (0x24 + ((opacity - 0.45) * 0x22)).roundToInt().coerceIn(0x18, 0x42)
-            val scrimBotA = (0x34 + ((opacity - 0.45) * 0x26)).roundToInt().coerceIn(0x24, 0x56)
-
             return RaijinPalette(
                 accent = accent,
                 accentFill = accentFill,
@@ -87,8 +87,8 @@ data class RaijinPalette(
                 textSecondary = 0xFFA8A8B3.toInt(),
                 textMuted = 0xFF72727E.toInt(),
                 textDisabled = 0xFF52525C.toInt(),
-                scrimTop = (scrimTopA shl 24) or 0x08080A,
-                scrimBottom = (scrimBotA shl 24) or 0x060608,
+                scrimTop = SCRIM_TOP_ARGB,
+                scrimBottom = SCRIM_BOTTOM_ARGB,
                 panelOpacity = opacity,
                 tintIntensity = tint,
             )

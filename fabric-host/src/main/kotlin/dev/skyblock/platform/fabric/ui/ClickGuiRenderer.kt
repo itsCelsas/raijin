@@ -62,6 +62,7 @@ class ClickGuiRenderer(
             layer == UiClickLayer.HUD_PICKER_POPOVER
 
     fun render(canvas: UiCanvas, viewportWidth: Int, viewportHeight: Int, mouseX: Int, mouseY: Int) {
+        UiMotionEngine.reducedMotion = controller.reducedMotion
         clickRegions.clear()
         scrollZones.clear()
         frameCtx.pendingTooltip = null

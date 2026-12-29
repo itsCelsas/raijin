@@ -4,6 +4,7 @@ import dev.raijin.api.CanonicalCategory
 import dev.raijin.api.GeneralUiTintConfig
 import dev.raijin.api.UnifiedMod
 import dev.raijin.api.raijinMod
+import dev.skyblock.platform.fabric.ui.UiMotionEngine
 
 /**
  * Built-in Raijin Hub settings module registered directly through the public [raijinMod] DSL.
@@ -59,7 +60,11 @@ object RaijinBuiltinMod {
                     name = "Instant Animations",
                     defaultValue = false,
                     get = { configStore.reducedMotion },
-                    set = { configStore.reducedMotion = it },
+                    set = {
+                        configStore.reducedMotion = it
+                        UiMotionEngine.reducedMotion = it
+                        configStore.saveAsync()
+                    },
                     description = "Disable dropdown expand and collapse animations.",
                 )
                 slider(

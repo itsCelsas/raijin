@@ -334,7 +334,14 @@ internal object ClickGuiSettingRenderer {
                         UiClickLayer.PANELS,
                         onLeft = {
                             controller.closePopovers()
-                            controller.selectorPopover = SelectorPopoverState(feature.qualifiedId, setting, chipRect.x, chipRect.bottom + 2, max(chipRect.w, 108))
+                            controller.selectorPopover = SelectorPopoverState(
+                                featureQualifiedId = feature.qualifiedId,
+                                setting = setting,
+                                anchorX = chipRect.x,
+                                anchorY = chipRect.bottom + 2,
+                                width = max(chipRect.w, 108),
+                                anchorTopY = chipRect.y - 2,
+                            )
                         },
                         onRight = { setting.reset() },
                     )
@@ -469,7 +476,14 @@ internal object ClickGuiSettingRenderer {
                         onLeft = {
                             if (setting.availableSounds().isNotEmpty()) {
                                 controller.closePopovers()
-                                controller.soundPopover = SoundPopoverState(feature.qualifiedId, setting, chipRect.x, chipRect.bottom + 2, 160)
+                                controller.soundPopover = SoundPopoverState(
+                                    featureQualifiedId = feature.qualifiedId,
+                                    setting = setting,
+                                    anchorX = chipRect.x,
+                                    anchorY = chipRect.bottom + 2,
+                                    width = 160,
+                                    anchorTopY = chipRect.y - 2,
+                                )
                             } else {
                                 setting.playPreview?.invoke() ?: ctx.onPlaySound(setting.getSoundId())
                             }
