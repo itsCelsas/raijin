@@ -2,6 +2,7 @@ package dev.skyblock.platform.fabric.ui
 
 import dev.raijin.api.GeneralUiTintConfig
 import dev.skyblock.platform.fabric.hub.AdapterStatus
+import dev.skyblock.platform.fabric.hub.AutoArrangeDragMode
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -631,7 +632,8 @@ internal object ClickGuiOverlaysRenderer {
 
         val reports = controller.adapterReportsProvider()
         val adaptersContentH = if (reports.isNotEmpty()) 26 + reports.size * 14 else 0
-        val totalH = 160 + adaptersContentH
+        val dragModeRowH = if (controller.autoArrangePanels) 22 else 0
+        val totalH = 182 + dragModeRowH + adaptersContentH
         val w = min(306, (ctx.viewportWidth - 24).coerceAtLeast(240))
         val h = min(30 + totalH + 10, (ctx.viewportHeight - 28).coerceAtLeast(180))
         val x = ((ctx.viewportWidth - w) / 2).coerceAtLeast(12)
@@ -744,6 +746,9 @@ internal object ClickGuiOverlaysRenderer {
                 Triple("Instant animations", controller.reducedMotion) {
                     controller.reducedMotion = !controller.reducedMotion
                 },
+                Triple("Auto arrange panels", controller.autoArrangePanels) {
+                    controller.autoArrangePanels = !controller.autoArrangePanels
+                },
             )
             for ((lbl, state, toggleFn) in opts) {
                 val tr = UiRect(innerX, curY, innerW, 19)
@@ -754,6 +759,50 @@ internal object ClickGuiOverlaysRenderer {
                     if (hit.h > 0) ctx.addClick(hit, UiClickLayer.THEME_MODAL, onLeft = toggleFn)
                 }
                 curY += 21
+            }
+
+            // Drag behavior option while Auto Arrange is enabled
+            if (controller.autoArrangePanels) {
+                val dragRow = UiRect(innerX, curY, innerW, 20)
+                if (dragRow.bottom > bodyTop && dragRow.y < bodyBottom) {
+                    canvas.drawFontText(
+                        "Drag in auto mode",
+                        (dragRow.x + 6).toFloat(),
+                        dragRow.y + (dragRow.h - canvas.lineHeight(0.72f)) / 2f,
+                        pal.textSecondary,
+                        0.72f,
+                        shadow = false,
+                        family = UiFontFamily.REGULAR,
+                    )
+                    val modes = listOf(AutoArrangeDragMode.DISABLE_DRAGGING, AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE)
+                    val widths = modes.map { (canvas.measureFontText(it.label, 0.66f, UiFontFamily.MEDIUM) + 12).coerceAtLeast(42) }
+                    val gap = 3
+                    var bx = dragRow.right - (widths.sum() + gap * (modes.size - 1))
+                    for ((idx, mode) in modes.withIndex()) {
+                        val bw = widths[idx]
+                        val br = UiRect(bx, dragRow.y + 2, bw, 16)
+                        val active = controller.autoArrangeDragMode == mode
+                        val bHit = UiRect(br.x, br.y.coerceAtLeast(bodyTop), br.w, (br.bottom.coerceAtMost(bodyBottom) - br.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+                        val bHov = bHit.h > 0 && ctx.hoveredInLayer(bHit, UiClickLayer.THEME_MODAL)
+                        UiDrawPrimitives.fillRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3f, if (active) pal.accentSoft else if (bHov) pal.rowHoverBg else pal.inputBg)
+                        UiDrawPrimitives.strokeRoundedRect(canvas, br.x.toFloat(), br.y.toFloat(), br.w.toFloat(), br.h.toFloat(), 3f, if (active) pal.accent else pal.borderSubtle)
+                        val tw = canvas.measureFontText(mode.label, 0.66f, UiFontFamily.MEDIUM)
+                        canvas.drawFontText(
+                            mode.label,
+                            br.x + (br.w - tw) / 2f,
+                            br.y + (br.h - canvas.lineHeight(0.66f)) / 2f,
+                            if (active || bHov) pal.textPrimary else pal.textSecondary,
+                            0.66f,
+                            shadow = false,
+                            family = UiFontFamily.MEDIUM,
+                        )
+                        if (bHit.h > 0) {
+                            ctx.addClick(bHit, UiClickLayer.THEME_MODAL, onLeft = { controller.autoArrangeDragMode = mode })
+                        }
+                        bx += bw + gap
+                    }
+                }
+                curY += 22
             }
 
             // Reset Panel Layout button (moved here from dock right pill)

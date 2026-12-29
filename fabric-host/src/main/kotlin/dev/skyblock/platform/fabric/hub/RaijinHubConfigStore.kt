@@ -21,6 +21,17 @@ data class SavedPanelLayout(
     var userPositioned: Boolean = false,
 )
 
+enum class AutoArrangeDragMode(val id: String, val label: String) {
+    DISABLE_DRAGGING("disable", "Disable"),
+    TURN_OFF_AUTO_ARRANGE("turn_off", "Turn Off"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): AutoArrangeDragMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: TURN_OFF_AUTO_ARRANGE
+    }
+}
+
 /**
  * Persists Raijin ClickGUI Hub preferences, theme tokens, panel positions, and favorites
  * to `config/raijin/hub-config.json` with safe atomic writes.
@@ -60,6 +71,12 @@ class RaijinHubConfigStore(
 
     @Volatile
     var mergeCategoriesInAllView: Boolean = true
+
+    @Volatile
+    var autoArrangePanels: Boolean = true
+
+    @Volatile
+    var autoArrangeDragMode: AutoArrangeDragMode = AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE
 
     val favoriteFeatures: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val recentColors: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList()
@@ -132,6 +149,8 @@ class RaijinHubConfigStore(
             activeModFilter = root.get("activeModFilter")?.asString ?: MOD_FILTER_ALL
             showDevFeatures = root.get("showDevFeatures")?.asBoolean ?: false
             mergeCategoriesInAllView = root.get("mergeCategoriesInAllView")?.asBoolean ?: true
+            autoArrangePanels = root.get("autoArrangePanels")?.asBoolean ?: true
+            autoArrangeDragMode = AutoArrangeDragMode.fromId(root.get("autoArrangeDragMode")?.asString)
 
             favoriteFeatures.clear()
             root.getAsJsonArray("favoriteFeatures")?.forEach { el ->
@@ -182,6 +201,8 @@ class RaijinHubConfigStore(
                 addProperty("activeModFilter", activeModFilter)
                 addProperty("showDevFeatures", showDevFeatures)
                 addProperty("mergeCategoriesInAllView", mergeCategoriesInAllView)
+                addProperty("autoArrangePanels", autoArrangePanels)
+                addProperty("autoArrangeDragMode", autoArrangeDragMode.id)
 
                 val favArr = JsonArray()
                 favoriteFeatures.sorted().forEach { favArr.add(it) }

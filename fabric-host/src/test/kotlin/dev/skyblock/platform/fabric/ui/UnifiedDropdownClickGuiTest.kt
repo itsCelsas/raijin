@@ -9,6 +9,7 @@ import dev.raijin.api.UnifiedSetting
 import dev.raijin.api.raijinMod
 import dev.skyblock.platform.fabric.hub.AdapterReport
 import dev.skyblock.platform.fabric.hub.AdapterStatus
+import dev.skyblock.platform.fabric.hub.AutoArrangeDragMode
 import dev.skyblock.platform.fabric.hub.NoammAddonsModAdapter
 import dev.skyblock.platform.fabric.hub.RaijinBuiltinMod
 import dev.skyblock.platform.fabric.hub.RaijinHubConfigStore
@@ -930,8 +931,9 @@ class UnifiedDropdownClickGuiTest {
         val renderer = ClickGuiRenderer(controller)
         val canvas = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
 
-        // Move Render panel directly on top of Dungeon panel
+        // Move Render panel directly on top of Dungeon panel (with auto-arrange off so manual overlap sticks)
         val panels = controller.buildPanelViewModels(960, 540)
+        controller.autoArrangePanels = false
         val dungeonPanel = panels.first { it.state.title == "Dungeon" }.state
         val renderPanel = panels.first { it.state.title == "Render" }.state
         renderPanel.userPositioned = true
@@ -951,5 +953,75 @@ class UnifiedDropdownClickGuiTest {
 
         canvas.dispose()
         store.shutdown()
+    }
+
+    @Test
+    fun `auto arrange toggle and drag behavior modes lock or disable auto arrange and persist`(
+        @TempDir tempDir: Path,
+    ) {
+        val cfgPath = tempDir.resolve("hub-auto-arrange.json")
+        val store = RaijinHubConfigStore(cfgPath)
+        registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+
+        // Default: Auto Arrange ON, Drag Mode = TURN_OFF_AUTO_ARRANGE
+        assertTrue(controller.autoArrangePanels)
+        assertEquals(AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE, controller.autoArrangeDragMode)
+
+        // Mode 1: DISABLE_DRAGGING prevents dragging while Auto Arrange is ON
+        controller.autoArrangeDragMode = AutoArrangeDragMode.DISABLE_DRAGGING
+        val initialPanels = controller.buildPanelViewModels(960, 540)
+        val dungeon = initialPanels.first { it.state.title == "Dungeon" }.state
+        val origX = dungeon.x
+        val origY = dungeon.y
+
+        controller.beginPanelDrag(dungeon, dungeon.x + 10.0, dungeon.y + 8.0)
+        assertEquals(null, controller.activeDrag, "Dragging must be disabled when Auto Arrange is ON with DISABLE_DRAGGING")
+        controller.updateActiveDrag(400.0, 200.0, 960, 540)
+        controller.endActiveDrag()
+        assertEquals(origX, dungeon.x)
+        assertEquals(origY, dungeon.y)
+        assertTrue(controller.autoArrangePanels)
+
+        // Mode 2: TURN_OFF_AUTO_ARRANGE allows dragging and automatically turns Auto Arrange OFF while keeping other panels in place
+        controller.autoArrangeDragMode = AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE
+        val renderPanel = initialPanels.first { it.state.title == "Render" }.state
+        val renderOrigX = renderPanel.x
+        val renderOrigY = renderPanel.y
+
+        controller.beginPanelDrag(dungeon, dungeon.x + 10.0, dungeon.y + 8.0)
+        assertFalse(controller.autoArrangePanels, "Dragging with TURN_OFF_AUTO_ARRANGE must turn Auto Arrange OFF")
+        controller.updateActiveDrag(320.0, 140.0, 960, 540)
+        controller.endActiveDrag()
+        assertEquals(310, dungeon.x)
+        assertEquals(132, dungeon.y)
+
+        // With Auto Arrange OFF, resizing viewport does NOT re-arrange existing panels
+        val afterResize = controller.buildPanelViewModels(1280, 720)
+        val dungeonAfter = afterResize.first { it.state.title == "Dungeon" }.state
+        val renderAfter = afterResize.first { it.state.title == "Render" }.state
+        assertEquals(310, dungeonAfter.x)
+        assertEquals(132, dungeonAfter.y)
+        assertEquals(renderOrigX, renderAfter.x)
+        assertEquals(renderOrigY, renderAfter.y)
+
+        // Turning Auto Arrange back ON immediately auto-arranges all panels again
+        controller.autoArrangePanels = true
+        val reArranged = controller.buildPanelViewModels(960, 540)
+        val dungeonReArranged = reArranged.first { it.state.title == "Dungeon" }.state
+        assertEquals(origX, dungeonReArranged.x)
+        assertEquals(origY, dungeonReArranged.y)
+
+        // Persist settings across reload
+        controller.autoArrangePanels = false
+        controller.autoArrangeDragMode = AutoArrangeDragMode.DISABLE_DRAGGING
+        assertTrue(store.save())
+
+        val reloadedStore = RaijinHubConfigStore(cfgPath)
+        assertFalse(reloadedStore.autoArrangePanels)
+        assertEquals(AutoArrangeDragMode.DISABLE_DRAGGING, reloadedStore.autoArrangeDragMode)
+
+        store.shutdown()
+        reloadedStore.shutdown()
     }
 }

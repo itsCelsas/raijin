@@ -10,6 +10,7 @@ import dev.raijin.api.UnifiedKeybindValue
 import dev.raijin.api.UnifiedMod
 import dev.raijin.api.UnifiedSetting
 import dev.skyblock.platform.fabric.hub.AdapterReport
+import dev.skyblock.platform.fabric.hub.AutoArrangeDragMode
 import dev.skyblock.platform.fabric.hub.RaijinHubConfigStore
 import dev.skyblock.platform.fabric.hub.SavedPanelLayout
 import kotlin.math.abs
@@ -248,6 +249,27 @@ class ClickGuiController(
             configStore.saveAsync()
         }
 
+    var autoArrangePanels: Boolean
+        get() = configStore.autoArrangePanels
+        set(value) {
+            if (configStore.autoArrangePanels == value) return
+            if (!value) {
+                snapshotCurrentFilterPanels()
+            }
+            configStore.autoArrangePanels = value
+            lastViewportW = -1
+            lastViewportH = -1
+            configStore.saveAsync()
+        }
+
+    var autoArrangeDragMode: AutoArrangeDragMode
+        get() = configStore.autoArrangeDragMode
+        set(value) {
+            if (configStore.autoArrangeDragMode == value) return
+            configStore.autoArrangeDragMode = value
+            configStore.saveAsync()
+        }
+
     val autoScale: Boolean
         get() = configStore.autoScale
 
@@ -455,7 +477,7 @@ class ClickGuiController(
         } else {
             stateList
         }
-        layoutPanels(activeStates, viewportWidth, viewportHeight)
+        layoutPanels(activeStates, viewportWidth, viewportHeight, forceAutoArrange = searching)
 
         val vms = mutableListOf<PanelViewModel>()
         for (st in activeStates.sortedBy { it.zIndex }) {
@@ -503,7 +525,12 @@ class ClickGuiController(
         else -> 156
     }
 
-    private fun layoutPanels(panels: List<DropdownPanelState>, viewportWidth: Int, viewportHeight: Int) {
+    private fun layoutPanels(
+        panels: List<DropdownPanelState>,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        forceAutoArrange: Boolean = false,
+    ) {
         if (panels.isEmpty()) return
         val marginX = 14
         val topY = 14
@@ -513,33 +540,49 @@ class ClickGuiController(
         val availW = (viewportWidth - marginX * 2).coerceAtLeast(panelW)
         val colsPerRow = max(1, (availW + gapX) / (panelW + gapX))
 
-        val autoPanels = panels.filter { !it.userPositioned }
-        val rowCount = max(1, (autoPanels.size + colsPerRow - 1) / colsPerRow)
-        val usableH = (dockTop - 10 - topY - ClickGuiPanelRenderer.HEADER_H).coerceAtLeast(48)
-        val rowStride = if (rowCount <= 1) 190 else min(190, max(32, usableH / rowCount))
-        for ((idx, panel) in autoPanels.withIndex()) {
-            val col = idx % colsPerRow
-            val row = idx / colsPerRow
-            val itemsInRow = if (row == rowCount - 1) {
-                val rem = autoPanels.size % colsPerRow
-                if (rem == 0) colsPerRow else rem
-            } else colsPerRow
-            val rowW = itemsInRow * panelW + (itemsInRow - 1) * gapX
-            val startX = ((viewportWidth - rowW) / 2).coerceAtLeast(marginX)
-            panel.width = panelW
-            panel.x = startX + col * (panelW + gapX)
-            panel.y = topY + row * rowStride
+        val autoActive = forceAutoArrange || autoArrangePanels
+        val panelsToArrange = if (autoActive) panels else panels.filter { !it.userPositioned }
+        if (panelsToArrange.isNotEmpty()) {
+            val rowCount = max(1, (panelsToArrange.size + colsPerRow - 1) / colsPerRow)
+            val usableH = (dockTop - 10 - topY - ClickGuiPanelRenderer.HEADER_H).coerceAtLeast(48)
+            val rowStride = if (rowCount <= 1) 190 else min(190, max(32, usableH / rowCount))
+            for ((idx, panel) in panelsToArrange.withIndex()) {
+                val col = idx % colsPerRow
+                val row = idx / colsPerRow
+                val itemsInRow = if (row == rowCount - 1) {
+                    val rem = panelsToArrange.size % colsPerRow
+                    if (rem == 0) colsPerRow else rem
+                } else colsPerRow
+                val rowW = itemsInRow * panelW + (itemsInRow - 1) * gapX
+                val startX = ((viewportWidth - rowW) / 2).coerceAtLeast(marginX)
+                panel.width = panelW
+                panel.x = startX + col * (panelW + gapX)
+                panel.y = topY + row * rowStride
+                if (!autoActive) {
+                    panel.userPositioned = true
+                }
+            }
         }
 
         // Clamp ALL panels (including user-positioned ones) safely inside viewport bounds
         val maxX = (viewportWidth - panelW - 8).coerceAtLeast(8)
         val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
         for (panel in panels) {
+            panel.width = panelW
             panel.x = panel.x.coerceIn(8, maxX)
             panel.y = panel.y.coerceIn(8, maxY)
         }
         lastViewportW = viewportWidth
         lastViewportH = viewportHeight
+    }
+
+    private fun snapshotCurrentFilterPanels() {
+        val filter = resolvedModFilter()
+        val panels = panelsByFilter[filter].orEmpty()
+        for (p in panels) {
+            p.userPositioned = true
+            persistPanelState(p)
+        }
     }
 
     fun persistPanelState(panel: DropdownPanelState) {
@@ -585,6 +628,17 @@ class ClickGuiController(
         closePopovers()
         cancelTextEdit()
         bringPanelToFront(panel)
+        val isSearchPanel = panel.panelId.startsWith("search:")
+        if (!isSearchPanel && autoArrangePanels) {
+            when (autoArrangeDragMode) {
+                AutoArrangeDragMode.DISABLE_DRAGGING -> return
+                AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE -> {
+                    snapshotCurrentFilterPanels()
+                    configStore.autoArrangePanels = false
+                    configStore.saveAsync()
+                }
+            }
+        }
         panel.userPositioned = true
         activeDrag = ActiveDragTarget.PanelDrag(
             panelId = panel.panelId,
