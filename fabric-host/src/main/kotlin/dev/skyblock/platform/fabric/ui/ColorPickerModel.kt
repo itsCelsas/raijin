@@ -165,7 +165,9 @@ data class ColorPickerLayout(
     val copyBtnRect: UiRect,
     val resetBtnRect: UiRect,
     val swatchRects: List<Pair<UiRect, Int>>,
-    val recentSwatchRects: List<Pair<UiRect, Int>> = emptyList(),
+    val savedPresetsLabelY: Int,
+    val addPresetBtnRect: UiRect,
+    val savedPresetRects: List<Pair<UiRect, Int>> = emptyList(),
 )
 
 class ColorPickerPopoverState(
@@ -289,22 +291,31 @@ class ColorPickerPopoverState(
         viewportWidth: Int,
         viewportHeight: Int,
         dockTopY: Int,
-        recentColors: List<Int> = emptyList(),
+        savedPresets: List<Int> = emptyList(),
     ): ColorPickerLayout {
         val w = min(224, (viewportWidth - 16).coerceAtLeast(180))
         val pad = 10
+        val innerW = w - pad * 2
         val headerH = 22
-        val svHueGap = if (viewportHeight >= 285) 12 else 8
+        val svHueGap = if (viewportHeight >= 285) 10 else 7
         val hueH = 12
         val alphaH = if (allowAlpha) 12 else 0
         val alphaGap = if (allowAlpha) 8 else 0
-        val hexRowH = 22
-        val swatchRowH = 16
-        val showRecent = recentColors.isNotEmpty() && viewportHeight >= 285
-        val recentRowH = if (showRecent) 18 else 0
-        val fixedH = headerH + 8 + svHueGap + hueH + alphaGap + alphaH + 9 + hexRowH + 8 + swatchRowH + recentRowH + pad
-        val maxAllowedH = (dockTopY - 12).coerceAtMost(viewportHeight - 12).coerceAtLeast(160)
-        val svH = (maxAllowedH - fixedH).coerceIn(52, 102)
+        val hexRowH = 20
+        val swatchRowH = 14
+
+        val savedGap = 4
+        val savedSize = 14
+        val slotsPerRow = ((innerW + savedGap) / (savedSize + savedGap)).coerceAtLeast(4)
+        val shownSaved = savedPresets.take((slotsPerRow * 2) - 1)
+        val totalSavedSlots = 1 + shownSaved.size // slot 0 is the '+' add button
+        val savedRows = ((totalSavedSlots + slotsPerRow - 1) / slotsPerRow).coerceIn(1, 2)
+        val savedHeaderH = 11
+        val savedSectionH = 8 + savedHeaderH + savedRows * savedSize + (savedRows - 1) * savedGap
+
+        val fixedH = headerH + 6 + svHueGap + hueH + alphaGap + alphaH + 8 + hexRowH + 8 + swatchRowH + savedSectionH + pad
+        val maxAllowedH = (dockTopY - 12).coerceAtMost(viewportHeight - 12).coerceAtLeast(164)
+        val svH = (maxAllowedH - fixedH).coerceIn(48, 96)
         val h = fixedH + svH
 
         val maxX = (viewportWidth - w - 8).coerceAtLeast(8)
@@ -319,8 +330,7 @@ class ColorPickerPopoverState(
         val popRect = UiRect(x, y, w, h)
 
         val innerX = x + pad
-        val innerW = w - pad * 2
-        val svY = y + headerH + 8
+        val svY = y + headerH + 6
         val svRect = UiRect(innerX, svY, innerW, svH)
 
         val hueY = svRect.bottom + svHueGap
@@ -332,7 +342,7 @@ class ColorPickerPopoverState(
             null
         }
 
-        val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 9
+        val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 8
         val resetW = 36
         val copyW = 40
         val hexW = (innerW - resetW - copyW - 8).coerceAtLeast(56)
@@ -343,7 +353,7 @@ class ColorPickerPopoverState(
         val swY = hexRect.bottom + 8
         val swCount = PRESET_SWATCHES.size
         val swGap = 4
-        val swSize = ((innerW - swGap * (swCount - 1)) / swCount).coerceAtLeast(10)
+        val swSize = ((innerW - swGap * (swCount - 1)) / swCount).coerceIn(10, swatchRowH)
         val totalSwW = swSize * swCount + swGap * (swCount - 1)
         val swStartX = innerX + (innerW - totalSwW) / 2
         val swatches = PRESET_SWATCHES.mapIndexed { idx, rgb ->
@@ -351,18 +361,16 @@ class ColorPickerPopoverState(
             UiRect(sx, swY, swSize, swSize) to (0xFF000000.toInt() or (rgb and 0x00FFFFFF))
         }
 
-        val recentRects = if (showRecent) {
-            val ry = swY + swSize + 6
-            val shown = recentColors.take(8)
-            val rSz = 13
-            val rGap = 4
-            val startRx = innerX + 38
-            shown.mapIndexedNotNull { idx, col ->
-                val rx = startRx + idx * (rSz + rGap)
-                if (rx + rSz <= innerX + innerW) UiRect(rx, ry, rSz, rSz) to col else null
-            }
-        } else {
-            emptyList()
+        val savedLabelY = swY + swatchRowH + 8
+        val savedGridY = savedLabelY + savedHeaderH
+        val addBtnRect = UiRect(innerX, savedGridY, savedSize, savedSize)
+        val savedRects = shownSaved.mapIndexed { idx, col ->
+            val slot = idx + 1
+            val colIdx = slot % slotsPerRow
+            val rowIdx = slot / slotsPerRow
+            val sx = innerX + colIdx * (savedSize + savedGap)
+            val sy = savedGridY + rowIdx * (savedSize + savedGap)
+            UiRect(sx, sy, savedSize, savedSize) to col
         }
 
         return ColorPickerLayout(
@@ -374,7 +382,9 @@ class ColorPickerPopoverState(
             copyBtnRect = copyRect,
             resetBtnRect = resetRect,
             swatchRects = swatches,
-            recentSwatchRects = recentRects,
+            savedPresetsLabelY = savedLabelY,
+            addPresetBtnRect = addBtnRect,
+            savedPresetRects = savedRects,
         )
     }
 

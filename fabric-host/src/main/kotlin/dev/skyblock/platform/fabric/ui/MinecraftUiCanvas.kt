@@ -33,15 +33,22 @@ enum class UiFontFamily(val id: String, val slot: Int) {
 class GuiGraphicsUiCanvas(
     private var graphics: GuiGraphicsExtractor,
     private var font: Font,
-    override var pixelDensity: Int = resolveGuiScale(),
+    override var pixelDensity: Int = resolveGuiScale().coerceIn(1, 4),
+    private var effectivePixelScale: Float = resolveGuiScale().toFloat(),
 ) : UiCanvas {
 
     private var backdropBlurred = false
 
-    fun rebind(newGraphics: GuiGraphicsExtractor, newFont: Font, newDensity: Int = resolveGuiScale()): GuiGraphicsUiCanvas {
+    fun rebind(
+        newGraphics: GuiGraphicsExtractor,
+        newFont: Font,
+        newDensity: Int = resolveGuiScale().coerceIn(1, 4),
+        newEffectivePixelScale: Float = newDensity.toFloat(),
+    ): GuiGraphicsUiCanvas {
         graphics = newGraphics
         font = newFont
         pixelDensity = newDensity.coerceIn(1, 4)
+        effectivePixelScale = newEffectivePixelScale.coerceAtLeast(0.4f)
         backdropBlurred = false
         return this
     }
@@ -253,8 +260,8 @@ class GuiGraphicsUiCanvas(
     }
 
     private fun snapCoord(v: Float): Float {
-        val d = pixelDensity.coerceIn(1, 4).toFloat()
-        return (v * d).roundToInt() / d
+        val s = effectivePixelScale.coerceAtLeast(0.4f)
+        return (v * s).roundToInt() / s
     }
 
     override fun drawText(text: String, x: Float, y: Float, argb: Int, scale: Float, shadow: Boolean) {
@@ -282,9 +289,8 @@ class GuiGraphicsUiCanvas(
     }
 
     /**
-     * Renders every glyph at an exact 1:1 FreeType physical-pixel ratio by matching the active
-     * effective pixel density (`1x`, `2x`, `3x`, or `4x`) directly to the corresponding FreeType
-     * oversample tier without applying text-level matrix distortion.
+     * Renders every glyph at an exact 1:1 FreeType physical-pixel ratio at ANY UI scale (`0.5x..1.5x`,
+     * GUI scale `1..6`) via [RaijinCrispFontManager], falling back to bundled static font JSONs if unavailable.
      */
     override fun drawFontText(
         text: String,
@@ -296,12 +302,26 @@ class GuiGraphicsUiCanvas(
         family: UiFontFamily,
     ) {
         if (text.isEmpty()) return
-        val comp = styledComponent(text, scale, family)
+        val tier = fontTierIndex(scale)
+        val crispFont = RaijinCrispFontManager.resolveFont(font, family, tier, effectivePixelScale)
         val sx = snapCoord(x)
         val sy = snapCoord(y)
         val ix = sx.roundToInt()
         val iy = sy.roundToInt()
-        if (kotlin.math.abs(sx - ix) < 0.001f && kotlin.math.abs(sy - iy) < 0.001f) {
+        val aligned = kotlin.math.abs(sx - ix) < 0.001f && kotlin.math.abs(sy - iy) < 0.001f
+        if (crispFont != null) {
+            if (aligned) {
+                graphics.text(crispFont, text, ix, iy, argb, shadow)
+            } else {
+                graphics.pose().pushMatrix()
+                graphics.pose().translate(sx, sy)
+                graphics.text(crispFont, text, 0, 0, argb, shadow)
+                graphics.pose().popMatrix()
+            }
+            return
+        }
+        val comp = styledComponent(text, scale, family)
+        if (aligned) {
             graphics.text(font, comp, ix, iy, argb, shadow)
         } else {
             graphics.pose().pushMatrix()
@@ -319,11 +339,22 @@ class GuiGraphicsUiCanvas(
 
     override fun measureFontText(text: String, scale: Float, family: UiFontFamily): Int {
         if (text.isEmpty()) return 0
-        val key = styleKey(fontTierIndex(scale), family)
+        val tier = fontTierIndex(scale)
+        val scaleBucket = RaijinCrispFontManager.quantizeEffectiveScale(effectivePixelScale)
         val caches = THREAD_LOCAL_CACHES.get()
-        val widthCache = caches.widths[key]
+        if (caches.lastScaleBucket != scaleBucket) {
+            for (w in caches.crispWidths) w.clear()
+            caches.lastScaleBucket = scaleBucket
+        }
+        val slot = (family.slot * 5) + tier
+        val widthCache = caches.crispWidths[slot]
         return widthCache.getOrPut(text) {
-            font.width(styledComponent(text, scale, family))
+            val crispFont = RaijinCrispFontManager.resolveFont(font, family, tier, effectivePixelScale)
+            if (crispFont != null) {
+                crispFont.width(text)
+            } else {
+                font.width(styledComponent(text, scale, family))
+            }
         }
     }
 
@@ -346,12 +377,13 @@ class GuiGraphicsUiCanvas(
     }
 
     private class RenderThreadTextCaches {
+        var lastScaleBucket: Int = -1
         val components: Array<LinkedHashMap<String, Component>> = Array(TOTAL_STYLE_SLOTS) {
             object : LinkedHashMap<String, Component>(64, 0.75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Component>?): Boolean = size > MAX_TEXT_CACHE
             }
         }
-        val widths: Array<LinkedHashMap<String, Int>> = Array(TOTAL_STYLE_SLOTS) {
+        val crispWidths: Array<LinkedHashMap<String, Int>> = Array(25) {
             object : LinkedHashMap<String, Int>(64, 0.75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_TEXT_CACHE
             }
@@ -389,12 +421,13 @@ class GuiGraphicsUiCanvas(
 
         fun clearTextCaches() {
             val caches = THREAD_LOCAL_CACHES.get()
+            caches.lastScaleBucket = -1
             for (c in caches.components) c.clear()
-            for (w in caches.widths) w.clear()
+            for (w in caches.crispWidths) w.clear()
         }
 
         fun resolveGuiScale(): Int = try {
-            Minecraft.getInstance().window.guiScale.coerceIn(1, 4)
+            Minecraft.getInstance().window.guiScale.coerceAtLeast(1)
         } catch (_: Throwable) {
             2
         }

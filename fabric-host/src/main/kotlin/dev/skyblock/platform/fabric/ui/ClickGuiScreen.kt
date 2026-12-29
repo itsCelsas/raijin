@@ -85,9 +85,10 @@ class ClickGuiScreen(
             graphics.pose().scale(scale, scale)
         }
         try {
-            val density = (guiScale * scale).roundToInt().coerceIn(1, 4)
-            val canvas = reusableCanvas?.rebind(graphics, font, density)
-                ?: GuiGraphicsUiCanvas(graphics, font, density).also { reusableCanvas = it }
+            val effectivePixelScale = (guiScale * scale).coerceAtLeast(0.4f)
+            val density = effectivePixelScale.roundToInt().coerceIn(1, 4)
+            val canvas = reusableCanvas?.rebind(graphics, font, density, effectivePixelScale)
+                ?: GuiGraphicsUiCanvas(graphics, font, density, effectivePixelScale).also { reusableCanvas = it }
             UiMotionEngine.reducedMotion = controller.reducedMotion
             UiMotionEngine.beginFrame()
             renderer.render(canvas, vw, vh, vmx.roundToInt(), vmy.roundToInt())

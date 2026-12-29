@@ -1,242 +1,400 @@
 package dev.skyblock.platform.fabric.ui
 
-import dev.skyblock.platform.fabric.hub.RaijinHubConfigStore
+import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Compact centered bottom utility bar (NoammAddons/Odin inspired):
- * - Plain mod tabs (`All`, `Odin`, `NoammAddons`, `Raijin`, ...) with a crisp colored underline when active
- * - Compact search box
- * - Clear text buttons: `HUD`, `Binds`, `Settings`, `Reset`
+ * Three-pill floating bottom utility bar:
+ * - Left pill: Mod ClickGUI switcher (`Odin`, `NoammAddons`, `CelAddons`, ...)
+ * - Middle pill: Live cross-mod search input
+ * - Right pill: `HUD`, `Settings`, `Binds`
  */
 internal object ClickGuiDockRenderer {
 
+    private const val SINGLE_ROW_H = 26
+    private const val COMPACT_PILL_H = 22
+    private const val COMPACT_ROW_GAP = 4
+    private const val COMPACT_TOTAL_H = COMPACT_PILL_H * 2 + COMPACT_ROW_GAP
+    private const val BOTTOM_MARGIN = 12
+    private const val COMPACT_BREAKPOINT = 540
+
+    internal data class DockPillBounds(
+        val bounds: UiRect,
+        val switcherPill: UiRect,
+        val searchPill: UiRect,
+        val actionsPill: UiRect,
+        val compact: Boolean,
+    )
+
+    private data class ModTab(
+        val id: String,
+        val label: String,
+        val color: Int,
+        val showDot: Boolean,
+    )
+
+    private data class ActionBtn(
+        val label: String,
+        val active: Boolean,
+        val dot: Boolean,
+        val onClick: () -> Unit,
+    )
+
     fun computeDockRect(viewportWidth: Int, viewportHeight: Int): UiRect {
-        val compact = viewportWidth < 560
-        val dockH = if (compact) 44 else 26
-        val maxW = (viewportWidth - 16).coerceAtLeast(260)
-        val dockW = if (compact) min(440, maxW) else min(580, maxW)
+        val compact = viewportWidth < COMPACT_BREAKPOINT
+        val dockH = if (compact) COMPACT_TOTAL_H else SINGLE_ROW_H
+        val maxW = (viewportWidth - 16).coerceAtLeast(240)
+        val dockW = if (compact) min(440, maxW) else min(640, maxW)
         val x = ((viewportWidth - dockW) / 2).coerceAtLeast(8)
-        val y = (viewportHeight - dockH - 12).coerceAtLeast(8)
+        val y = (viewportHeight - dockH - BOTTOM_MARGIN).coerceAtLeast(8)
         return UiRect(x, y, dockW, dockH)
     }
 
     fun render(ctx: ClickGuiFrameContext, canvas: UiCanvas) {
         val pal = ctx.palette
         val controller = ctx.controller
-        val compact = ctx.viewportWidth < 560
-        val dock = computeDockRect(ctx.viewportWidth, ctx.viewportHeight)
-        ctx.dockRect = dock
-
-        UiDrawPrimitives.drawSoftShadow(canvas, dock.x.toFloat(), dock.y.toFloat(), dock.w.toFloat(), dock.h.toFloat(), 4f, offsetY = 3f, spread = 6f, maxAlpha = 0x56)
-        UiDrawPrimitives.fillRoundedRect(canvas, dock.x.toFloat(), dock.y.toFloat(), dock.w.toFloat(), dock.h.toFloat(), 4f, pal.dockBg)
-        UiDrawPrimitives.strokeRoundedRect(canvas, dock.x.toFloat(), dock.y.toFloat(), dock.w.toFloat(), dock.h.toFloat(), 4f, pal.borderSubtle, 1f)
-        ctx.addClick(dock, UiClickLayer.PANELS, onLeft = {})
-
-        val mods = controller.availableMods()
         val activeFilter = controller.resolvedModFilter()
-        val includeDev = controller.configStore.showDevFeatures
         val conflictCount = controller.keybindConflictCount()
+        val compactViewport = ctx.viewportWidth < COMPACT_BREAKPOINT
 
-        val tabs = buildList {
-            add(Triple(RaijinHubConfigStore.MOD_FILTER_ALL, "All", pal.accent))
-            for (m in mods) {
+        val fullTabs = buildModTabs(controller, pal, activeFilter, abbreviate = compactViewport)
+        val actions = buildActionButtons(ctx, controller, conflictCount)
+
+        val pillH = if (compactViewport) COMPACT_PILL_H else SINGLE_ROW_H
+        val textScale = if (compactViewport) 0.70f else 0.74f
+        val actionScale = if (compactViewport) 0.68f else 0.72f
+
+        val layout = computePillsLayout(
+            viewportWidth = ctx.viewportWidth,
+            viewportHeight = ctx.viewportHeight,
+            canvas = canvas,
+            tabs = fullTabs,
+            actions = actions,
+            compactViewport = compactViewport,
+            pillH = pillH,
+            tabScale = textScale,
+            actionScale = actionScale,
+        )
+
+        val usedTabs = if (!layout.compact && layout.abbreviated) {
+            buildModTabs(controller, pal, activeFilter, abbreviate = true)
+        } else {
+            fullTabs
+        }
+
+        ctx.dockRect = layout.bounds
+        ctx.dockPillRects = listOf(layout.switcherPill, layout.searchPill, layout.actionsPill)
+
+        renderSwitcherPill(ctx, canvas, layout.switcherPill, usedTabs, activeFilter, layout.tabScale)
+        renderSearchPill(ctx, canvas, layout.searchPill, layout.tabScale)
+        renderActionsPill(ctx, canvas, layout.actionsPill, actions, layout.actionScale)
+    }
+
+    private data class ComputedLayout(
+        val bounds: UiRect,
+        val switcherPill: UiRect,
+        val searchPill: UiRect,
+        val actionsPill: UiRect,
+        val compact: Boolean,
+        val abbreviated: Boolean,
+        val tabScale: Float,
+        val actionScale: Float,
+    )
+
+    private fun buildModTabs(
+        controller: ClickGuiController,
+        pal: RaijinPalette,
+        activeFilter: String,
+        abbreviate: Boolean,
+    ): List<ModTab> {
+        val includeDev = controller.configStore.showDevFeatures
+        return buildList {
+            for (m in controller.visibleMods()) {
                 val count = m.allFeatures().count { includeDev || !it.isDev }
                 if (count > 0 || m.id == activeFilter) {
-                    val shortName = if (m.name.equals("NoammAddons", ignoreCase = true) && compact) "Noamm" else m.name
-                    add(Triple(m.id, shortName, 0xFF000000.toInt() or (m.accentRgb and 0x00FFFFFF)))
+                    val label = if (abbreviate && m.name.equals("NoammAddons", ignoreCase = true)) "Noamm" else m.name
+                    add(ModTab(m.id, label, 0xFF000000.toInt() or (m.accentRgb and 0x00FFFFFF), showDot = true))
                 }
             }
         }
-
-        if (!compact) {
-            renderSingleRow(ctx, canvas, dock, tabs, activeFilter, conflictCount)
-        } else {
-            renderCompactTwoRow(ctx, canvas, dock, tabs, activeFilter, conflictCount)
-        }
     }
 
-    private fun renderSingleRow(
+    private fun buildActionButtons(
+        ctx: ClickGuiFrameContext,
+        controller: ClickGuiController,
+        conflictCount: Int,
+    ): List<ActionBtn> = listOf(
+        ActionBtn("HUD", controller.hudPickerPopover != null, false) {
+            if (controller.hudPickerPopover != null) {
+                controller.hudPickerPopover = null
+            } else {
+                controller.themeModalOpen = false
+                controller.keybindsModalOpen = false
+                controller.openHudActionOrPicker(ctx.hudBtnRect.centerX, ctx.hudBtnRect.y - 6)
+            }
+        },
+        ActionBtn("Settings", controller.themeModalOpen, false) {
+            controller.closePopovers()
+            controller.keybindsModalOpen = false
+            controller.themeModalOpen = !controller.themeModalOpen
+        },
+        ActionBtn("Binds", controller.keybindsModalOpen, conflictCount > 0) {
+            controller.closePopovers()
+            controller.themeModalOpen = false
+            controller.keybindsModalOpen = !controller.keybindsModalOpen
+        },
+    )
+
+    private fun measureTabWidth(canvas: UiCanvas, tab: ModTab, scale: Float): Int {
+        val tw = canvas.measureFontText(tab.label, scale, UiFontFamily.SEMIBOLD)
+        val dotSpace = if (tab.showDot) 8 else 0
+        return tw + dotSpace + 12
+    }
+
+    private fun measureSwitcherWidth(canvas: UiCanvas, tabs: List<ModTab>, scale: Float): Int {
+        if (tabs.isEmpty()) return 48
+        val inner = tabs.sumOf { measureTabWidth(canvas, it, scale) } + (tabs.size - 1) * 2
+        return inner + 8
+    }
+
+    private fun measureActionsWidth(canvas: UiCanvas, actions: List<ActionBtn>, scale: Float): Int {
+        val inner = actions.sumOf { (canvas.measureFontText(it.label, scale, UiFontFamily.MEDIUM) + 14).coerceAtLeast(34) } +
+            (actions.size - 1) * 2
+        return inner + 8
+    }
+
+    private fun computePillsLayout(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        canvas: UiCanvas,
+        tabs: List<ModTab>,
+        actions: List<ActionBtn>,
+        compactViewport: Boolean,
+        pillH: Int,
+        tabScale: Float,
+        actionScale: Float,
+    ): ComputedLayout {
+        val maxTotalW = (viewportWidth - 16).coerceAtLeast(220)
+        val rightW = measureActionsWidth(canvas, actions, actionScale)
+
+        if (!compactViewport) {
+            var abbreviated = false
+            var leftW = measureSwitcherWidth(canvas, tabs, tabScale)
+            var gap = 8
+            val prefSearchW = if (viewportWidth >= 820) 184 else 156
+            val minSearchW = 104
+
+            if (leftW + gap * 2 + minSearchW + rightW > maxTotalW) {
+                abbreviated = true
+                val abbrTabs = tabs.map {
+                    if (it.label.equals("NoammAddons", ignoreCase = true)) it.copy(label = "Noamm") else it
+                }
+                leftW = measureSwitcherWidth(canvas, abbrTabs, tabScale)
+                gap = 6
+            }
+
+            if (leftW + gap * 2 + minSearchW + rightW <= maxTotalW) {
+                val availForSearch = maxTotalW - leftW - rightW - gap * 2
+                val searchW = min(prefSearchW, availForSearch).coerceAtLeast(minSearchW)
+                val totalW = leftW + gap + searchW + gap + rightW
+                val startX = ((viewportWidth - totalW) / 2).coerceAtLeast(8)
+                val y = (viewportHeight - SINGLE_ROW_H - BOTTOM_MARGIN).coerceAtLeast(8)
+
+                val leftR = UiRect(startX, y, leftW, SINGLE_ROW_H)
+                val midR = UiRect(leftR.right + gap, y, searchW, SINGLE_ROW_H)
+                val rightR = UiRect(midR.right + gap, y, rightW, SINGLE_ROW_H)
+                val bounds = UiRect(leftR.x, y, rightR.right - leftR.x, SINGLE_ROW_H)
+                return ComputedLayout(bounds, leftR, midR, rightR, compact = false, abbreviated = abbreviated, tabScale = tabScale, actionScale = actionScale)
+            }
+        }
+
+        // Compact 2-row 3-pill fallback (row 1: switcher pill; row 2: search pill + actions pill)
+        val cTabScale = 0.70f
+        val cActScale = 0.68f
+        val abbrTabs = tabs.map {
+            if (it.label.equals("NoammAddons", ignoreCase = true)) it.copy(label = "Noamm") else it
+        }
+        val cLeftW = measureSwitcherWidth(canvas, abbrTabs, cTabScale).coerceAtMost(maxTotalW)
+        val cRightW = measureActionsWidth(canvas, actions, cActScale).coerceAtMost(maxTotalW - 80)
+        val rowGap = COMPACT_ROW_GAP
+        val pillGap = 6
+        val row2Y = (viewportHeight - COMPACT_PILL_H - BOTTOM_MARGIN).coerceAtLeast(8 + COMPACT_PILL_H + rowGap)
+        val row1Y = (row2Y - COMPACT_PILL_H - rowGap).coerceAtLeast(8)
+
+        val cSearchW = min(180, (maxTotalW - cRightW - pillGap).coerceAtLeast(84))
+        val row2W = cSearchW + pillGap + cRightW
+        val row2X = ((viewportWidth - row2W) / 2).coerceAtLeast(8)
+        val row1X = ((viewportWidth - cLeftW) / 2).coerceAtLeast(8)
+
+        val leftR = UiRect(row1X, row1Y, cLeftW, COMPACT_PILL_H)
+        val midR = UiRect(row2X, row2Y, cSearchW, COMPACT_PILL_H)
+        val rightR = UiRect(midR.right + pillGap, row2Y, cRightW, COMPACT_PILL_H)
+        val minX = min(leftR.x, midR.x)
+        val maxR = max(leftR.right, rightR.right)
+        val bounds = UiRect(minX, row1Y, maxR - minX, row2Y + COMPACT_PILL_H - row1Y)
+        return ComputedLayout(bounds, leftR, midR, rightR, compact = true, abbreviated = true, tabScale = cTabScale, actionScale = cActScale)
+    }
+
+    private fun drawPillShell(
         ctx: ClickGuiFrameContext,
         canvas: UiCanvas,
-        dock: UiRect,
-        tabs: List<Triple<String, String, Int>>,
+        rect: UiRect,
+        borderArgb: Int,
+    ) {
+        val radius = rect.h / 2f
+        UiDrawPrimitives.drawSoftShadow(
+            canvas,
+            rect.x.toFloat(),
+            rect.y.toFloat(),
+            rect.w.toFloat(),
+            rect.h.toFloat(),
+            radius,
+            offsetY = 3f,
+            spread = 6f,
+            maxAlpha = 0x52,
+        )
+        UiDrawPrimitives.fillRoundedRect(
+            canvas,
+            rect.x.toFloat(),
+            rect.y.toFloat(),
+            rect.w.toFloat(),
+            rect.h.toFloat(),
+            radius,
+            ctx.palette.dockBg,
+        )
+        UiDrawPrimitives.strokeRoundedRect(
+            canvas,
+            rect.x.toFloat(),
+            rect.y.toFloat(),
+            rect.w.toFloat(),
+            rect.h.toFloat(),
+            radius,
+            borderArgb,
+            1f,
+        )
+        ctx.addClick(rect, UiClickLayer.PANELS, onLeft = {})
+    }
+
+    private fun renderSwitcherPill(
+        ctx: ClickGuiFrameContext,
+        canvas: UiCanvas,
+        pill: UiRect,
+        tabs: List<ModTab>,
         activeFilter: String,
-        conflictCount: Int,
+        scale: Float,
     ) {
         val pal = ctx.palette
         val controller = ctx.controller
-        val cy = dock.y + 3
-        val itemH = dock.h - 6
+        drawPillShell(ctx, canvas, pill, pal.borderSubtle)
 
-        // Right-side readable text buttons: Reset, Settings, Binds, HUD
-        var rx = dock.right - 5
-        val buttons = listOf(
-            Quad("Reset", false, false) { controller.resetPanelLayout() },
-            Quad("Settings", controller.themeModalOpen, false) {
-                controller.closePopovers()
-                controller.keybindsModalOpen = false
-                controller.themeModalOpen = !controller.themeModalOpen
-            },
-            Quad("Binds", controller.keybindsModalOpen, conflictCount > 0) {
-                controller.closePopovers()
-                controller.themeModalOpen = false
-                controller.keybindsModalOpen = !controller.keybindsModalOpen
-            },
-            Quad("HUD", controller.hudPickerPopover != null, false) {
-                controller.openHudActionOrPicker(ctx.hudBtnRect.x, ctx.hudBtnRect.y - 6)
-            },
-        )
-        for (btn in buttons) {
-            val bw = (canvas.measureFontText(btn.label, 0.72f, UiFontFamily.MEDIUM) + 12).coerceAtLeast(30)
-            val r = UiRect(rx - bw, cy, bw, itemH)
-            if (btn.label == "HUD") ctx.hudBtnRect = r
-            val hov = ctx.hoveredInLayer(r, UiClickLayer.PANELS)
-            if (btn.active || hov) {
-                UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 3f, if (btn.active) pal.rowHoverBg else 0x16FFFFFF)
-            }
-            val tw = canvas.measureFontText(btn.label, 0.72f, UiFontFamily.MEDIUM)
-            canvas.drawFontText(
-                btn.label,
-                r.x + (r.w - tw) / 2f,
-                r.y + (r.h - canvas.lineHeight(0.72f)) / 2f,
-                if (btn.active || hov) pal.textPrimary else pal.textSecondary,
-                0.72f,
-                shadow = false,
-                family = UiFontFamily.MEDIUM,
-            )
-            if (btn.dot) {
-                UiDrawPrimitives.fillCircle(canvas, (r.right - 3).toFloat(), (r.y + 4).toFloat(), 2f, 0xFFE06C75.toInt())
-            }
-            ctx.addClick(r, UiClickLayer.PANELS, onLeft = btn.onClick)
-            rx = r.x - 2
-        }
+        val itemY = pill.y + 3
+        val itemH = pill.h - 6
+        val itemRadius = itemH / 2f
+        var x = pill.x + 4
+        val limitX = pill.right - 4
 
-        // Subtle vertical divider before buttons
-        canvas.fillRect(rx - 2, dock.y + 5, 1, dock.h - 10, pal.borderSubtle)
-        rx -= 7
-
-        // Left-side clean mod tabs (plain text + colored active underline)
-        var x = dock.x + 6
-        val maxTabsRight = (rx - 110).coerceAtLeast(x + 48)
-        for ((id, label, modColor) in tabs) {
-            val active = id == activeFilter
-            val tw = canvas.measureFontText(label, 0.74f, if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
-            val pw = tw + 10
-            if (x + pw > maxTabsRight) break
-            val tr = UiRect(x, cy, pw, itemH)
+        val searching = controller.searchQuery.isNotBlank()
+        for (tab in tabs) {
+            val active = !searching && tab.id == activeFilter
+            val pw = measureTabWidth(canvas, tab, scale)
+            if (x + pw > limitX + 1) break
+            val tr = UiRect(x, itemY, pw, itemH)
             val hov = ctx.hoveredInLayer(tr, UiClickLayer.PANELS)
-            if (hov && !active) {
-                UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), 3f, 0x12FFFFFF)
+
+            if (active) {
+                val activeFill = UiDrawPrimitives.multiplyAlpha(tab.color, 0.22)
+                val activeBorder = UiDrawPrimitives.multiplyAlpha(tab.color, 0.55)
+                UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), itemRadius, activeFill)
+                UiDrawPrimitives.strokeRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), itemRadius, activeBorder, 1f)
+            } else if (hov) {
+                UiDrawPrimitives.fillRoundedRect(canvas, tr.x.toFloat(), tr.y.toFloat(), tr.w.toFloat(), tr.h.toFloat(), itemRadius, 0x16FFFFFF)
             }
+
+            var textX = tr.x + 6f
+            if (tab.showDot) {
+                val dotAlpha = if (active) 1.0 else if (hov) 0.92 else 0.72
+                UiDrawPrimitives.fillCircle(
+                    canvas,
+                    tr.x + 7.5f,
+                    tr.centerY.toFloat(),
+                    2.2f,
+                    UiDrawPrimitives.multiplyAlpha(tab.color, dotAlpha),
+                )
+                textX = tr.x + 13f
+            }
+
             val textCol = when {
                 active -> pal.textPrimary
                 hov -> pal.textPrimary
                 else -> pal.textMuted
             }
+            val family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR
             canvas.drawFontText(
-                label,
-                tr.x + 5f,
-                tr.y + (tr.h - canvas.lineHeight(0.74f)) / 2f,
+                tab.label,
+                textX,
+                tr.y + (tr.h - canvas.lineHeight(scale)) / 2f,
                 textCol,
-                0.74f,
+                scale,
                 shadow = false,
-                family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR,
+                family = family,
             )
-            if (active) {
-                canvas.fillRect(tr.x + 4, dock.bottom - 2, tr.w - 8, 2, modColor)
-            } else if (id != RaijinHubConfigStore.MOD_FILTER_ALL) {
-                canvas.fillRect(tr.x + 5, dock.bottom - 2, tr.w - 10, 1, UiDrawPrimitives.multiplyAlpha(modColor, if (hov) 0.90 else 0.58))
-            }
-            ctx.addClick(tr, UiClickLayer.PANELS, onLeft = { controller.selectModFilter(id) })
+
+            ctx.addClick(tr, UiClickLayer.PANELS, onLeft = { controller.selectModFilter(tab.id) })
             x += pw + 2
         }
-
-        canvas.fillRect(x + 2, dock.y + 5, 1, dock.h - 10, pal.borderSubtle)
-        val searchX = x + 7
-        val searchW = (rx - searchX).coerceAtLeast(70)
-        drawSearchBox(ctx, canvas, UiRect(searchX, cy, searchW, itemH))
     }
 
-    private fun renderCompactTwoRow(
+    private fun renderSearchPill(
         ctx: ClickGuiFrameContext,
         canvas: UiCanvas,
-        dock: UiRect,
-        tabs: List<Triple<String, String, Int>>,
-        activeFilter: String,
-        conflictCount: Int,
+        pill: UiRect,
+        scale: Float,
     ) {
         val pal = ctx.palette
         val controller = ctx.controller
-        var x = dock.x + 6
-        val row1Y = dock.y + 3
-        val rowH = 17
-        for ((id, label, modColor) in tabs) {
-            val active = id == activeFilter
-            val tw = canvas.measureFontText(label, 0.70f, if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
-            val pw = tw + 8
-            if (x + pw > dock.right - 6) break
-            val tr = UiRect(x, row1Y, pw, rowH)
-            canvas.drawFontText(label, tr.x + 4f, tr.y + (tr.h - canvas.lineHeight(0.70f)) / 2f, if (active) pal.textPrimary else pal.textMuted, 0.70f, shadow = false, family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
-            if (active) {
-                canvas.fillRect(tr.x + 3, tr.bottom - 2, tr.w - 6, 2, modColor)
-            } else if (id != RaijinHubConfigStore.MOD_FILTER_ALL) {
-                canvas.fillRect(tr.x + 4, tr.bottom - 2, tr.w - 8, 1, UiDrawPrimitives.multiplyAlpha(modColor, 0.58))
-            }
-            ctx.addClick(tr, UiClickLayer.PANELS, onLeft = { controller.selectModFilter(id) })
-            x += pw + 2
-        }
-
-        val row2Y = dock.y + 23
-        var rx = dock.right - 5
-        val buttons = listOf(
-            Quad("Reset", false, false) { controller.resetPanelLayout() },
-            Quad("Cfg", controller.themeModalOpen, false) { controller.themeModalOpen = !controller.themeModalOpen },
-            Quad("Binds", controller.keybindsModalOpen, conflictCount > 0) { controller.keybindsModalOpen = !controller.keybindsModalOpen },
-            Quad("HUD", controller.hudPickerPopover != null, false) { controller.openHudActionOrPicker(ctx.hudBtnRect.x, ctx.hudBtnRect.y - 6) },
-        )
-        for (btn in buttons) {
-            val bw = (canvas.measureFontText(btn.label, 0.68f, UiFontFamily.MEDIUM) + 8).coerceAtLeast(24)
-            val r = UiRect(rx - bw, row2Y, bw, rowH)
-            if (btn.label == "HUD") ctx.hudBtnRect = r
-            val tw = canvas.measureFontText(btn.label, 0.68f, UiFontFamily.MEDIUM)
-            canvas.drawFontText(btn.label, r.x + (r.w - tw) / 2f, r.y + (r.h - canvas.lineHeight(0.68f)) / 2f, if (btn.active) pal.textPrimary else pal.textSecondary, 0.68f, shadow = false, family = UiFontFamily.MEDIUM)
-            if (btn.dot) UiDrawPrimitives.fillCircle(canvas, (r.right - 2).toFloat(), (r.y + 3).toFloat(), 1.8f, 0xFFE06C75.toInt())
-            ctx.addClick(r, UiClickLayer.PANELS, onLeft = btn.onClick)
-            rx = r.x - 2
-        }
-        drawSearchBox(ctx, canvas, UiRect(dock.x + 6, row2Y, (rx - (dock.x + 8)).coerceAtLeast(60), rowH))
-    }
-
-    private fun drawSearchBox(ctx: ClickGuiFrameContext, canvas: UiCanvas, rect: UiRect) {
-        val pal = ctx.palette
-        val controller = ctx.controller
         val focused = ctx.searchFocusedProvider()
-        val hov = ctx.hoveredInLayer(rect, UiClickLayer.PANELS)
-        UiDrawPrimitives.fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), 3f, pal.inputBg)
-        UiDrawPrimitives.strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), 3f, if (focused) pal.accent else if (hov) pal.borderStrong else pal.borderSubtle)
-        val clearReserve = if (controller.searchQuery.isNotEmpty()) 16 else 4
+        val hov = ctx.hoveredInLayer(pill, UiClickLayer.PANELS)
+        val border = when {
+            focused -> pal.accent
+            hov -> pal.borderStrong
+            else -> pal.borderSubtle
+        }
+        drawPillShell(ctx, canvas, pill, border)
+
+        val iconCx = pill.x + 12.5f
+        val iconCy = pill.centerY.toFloat()
+        UiDrawPrimitives.drawSearchIcon(canvas, iconCx, iconCy, if (focused) pal.accent else pal.textMuted)
+
+        val clearReserve = if (controller.searchQuery.isNotEmpty()) 18 else 8
+        val textRect = UiRect(pill.x + 20, pill.y + 2, (pill.w - 20 - clearReserve).coerceAtLeast(24), pill.h - 4)
         ClickGuiLayoutMath.drawEditableText(
             canvas = canvas,
-            rect = UiRect(rect.x + 4, rect.y, (rect.w - 4 - clearReserve).coerceAtLeast(24), rect.h),
+            rect = textRect,
             text = controller.searchQuery,
             caretIndex = controller.searchCaret.clamp(controller.searchQuery),
             selectAll = controller.searchCaret.selectAll,
             focused = focused,
             placeholder = "Search...",
             palette = pal,
-            scale = 0.74f,
+            scale = scale,
             padLeft = 2,
             padRight = 2,
         )
-        ctx.addClick(rect, UiClickLayer.PANELS, onLeft = {
-            ctx.setSearchFocused(true)
-            controller.searchCaret.syncToEnd(controller.searchQuery)
-        }, keepsActiveTextEdit = true)
+
+        ctx.addClick(
+            pill,
+            UiClickLayer.PANELS,
+            onLeft = {
+                ctx.setSearchFocused(true)
+                controller.searchCaret.syncToEnd(controller.searchQuery)
+            },
+            keepsActiveTextEdit = true,
+        )
 
         if (controller.searchQuery.isNotEmpty()) {
-            val clr = UiRect(rect.right - 14, rect.y + (rect.h - 12) / 2, 12, 12)
-            UiDrawPrimitives.drawCloseIcon(canvas, clr.centerX.toFloat(), clr.centerY.toFloat(), 2.5f, pal.textMuted)
+            val clr = UiRect(pill.right - 17, pill.y + (pill.h - 12) / 2, 12, 12)
+            val clrHov = ctx.hoveredInLayer(clr, UiClickLayer.PANELS)
+            UiDrawPrimitives.drawCloseIcon(canvas, clr.centerX.toFloat(), clr.centerY.toFloat(), 2.5f, if (clrHov) pal.textPrimary else pal.textMuted)
             ctx.addClick(clr, UiClickLayer.PANELS, onLeft = {
                 controller.searchQuery = ""
                 controller.searchCaret.syncToEnd("")
@@ -245,5 +403,51 @@ internal object ClickGuiDockRenderer {
         }
     }
 
-    private data class Quad(val label: String, val active: Boolean, val dot: Boolean, val onClick: () -> Unit)
+    private fun renderActionsPill(
+        ctx: ClickGuiFrameContext,
+        canvas: UiCanvas,
+        pill: UiRect,
+        actions: List<ActionBtn>,
+        scale: Float,
+    ) {
+        val pal = ctx.palette
+        drawPillShell(ctx, canvas, pill, pal.borderSubtle)
+
+        val itemY = pill.y + 3
+        val itemH = pill.h - 6
+        val itemRadius = itemH / 2f
+        var x = pill.x + 4
+
+        for (btn in actions) {
+            val bw = (canvas.measureFontText(btn.label, scale, UiFontFamily.MEDIUM) + 14).coerceAtLeast(34)
+            val r = UiRect(x, itemY, bw, itemH)
+            if (btn.label == "HUD") ctx.hudBtnRect = r
+            val hov = ctx.hoveredInLayer(r, UiClickLayer.PANELS)
+
+            if (btn.active) {
+                UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), itemRadius, pal.accentSoft)
+                UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), itemRadius, pal.accentBorder, 1f)
+            } else if (hov) {
+                UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), itemRadius, 0x16FFFFFF)
+            }
+
+            val tw = canvas.measureFontText(btn.label, scale, UiFontFamily.MEDIUM)
+            canvas.drawFontText(
+                btn.label,
+                r.x + (r.w - tw) / 2f,
+                r.y + (r.h - canvas.lineHeight(scale)) / 2f,
+                if (btn.active || hov) pal.textPrimary else pal.textSecondary,
+                scale,
+                shadow = false,
+                family = UiFontFamily.MEDIUM,
+            )
+
+            if (btn.dot) {
+                UiDrawPrimitives.fillCircle(canvas, (r.right - 5).toFloat(), (r.y + 5).toFloat(), 2f, 0xFFE06C75.toInt())
+            }
+
+            ctx.addClick(r, UiClickLayer.PANELS, onLeft = btn.onClick)
+            x += bw + 2
+        }
+    }
 }

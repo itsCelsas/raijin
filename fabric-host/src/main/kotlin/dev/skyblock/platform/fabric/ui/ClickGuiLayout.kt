@@ -233,13 +233,15 @@ object ClickGuiLayoutMath {
         val availW = (rect.w - padLeft - padRight).coerceAtLeast(16)
         val ty = rect.y + (rect.h - canvas.lineHeight(scale)) / 2f
         val tx = (rect.x + padLeft).toFloat()
+        val caretPadY = if (rect.h <= 14) 2 else 4
+        val caretH = (rect.h - caretPadY * 2).coerceAtLeast(4)
         if (text.isEmpty()) {
             if (placeholder.isNotEmpty()) {
                 val clip = UiTextUtils.truncate(placeholder, availW) { canvas.measureFontText(it, scale, UiFontFamily.REGULAR) }
                 canvas.drawFontText(clip, tx, ty, palette.textDisabled, scale, shadow = false, family = UiFontFamily.REGULAR)
             }
             if (focused && (System.currentTimeMillis() / 520L) % 2L == 0L) {
-                canvas.fillRect(rect.x + padLeft, rect.y + 4, 1, (rect.h - 8).coerceAtLeast(6), palette.accent)
+                canvas.fillRect(rect.x + padLeft, rect.y + caretPadY, 1, caretH, palette.accent)
             }
             return
         }
@@ -278,7 +280,7 @@ object ClickGuiLayoutMath {
         if (focused && !selectAll && (System.currentTimeMillis() / 520L) % 2L == 0L) {
             val prefixW = canvas.measureFontText(visibleText.substring(0, visibleCaretIdx), scale, family)
             val caretX = (rect.x + padLeft + prefixW).coerceAtMost(rect.right - padRight)
-            canvas.fillRect(caretX, rect.y + 4, 1, (rect.h - 8).coerceAtLeast(6), palette.accent)
+            canvas.fillRect(caretX, rect.y + caretPadY, 1, caretH, palette.accent)
         }
     }
 }
@@ -299,8 +301,10 @@ internal class ClickGuiFrameContext(
     var viewportHeight: Int = 540
     var mouseX: Int = 0
     var mouseY: Int = 0
-    var dockRect: UiRect = UiRect(0, 500, 960, 34)
+    var dockRect: UiRect = UiRect(0, 500, 960, 26)
+    var dockPillRects: List<UiRect> = emptyList()
     var hudBtnRect: UiRect = UiRect(0, 500, 44, 24)
+    var hoveredPanelId: String? = null
     var palette: RaijinPalette = RaijinPalette.from(controller.configStore.currentTokens(), 0.92, 0.22)
     var pendingTooltip: ClickGuiRenderer.PendingTooltip? = null
     var activeLayer: UiClickLayer = UiClickLayer.PANELS
@@ -345,4 +349,10 @@ internal class ClickGuiFrameContext(
 
     fun hoveredInLayer(rect: UiRect, layer: UiClickLayer): Boolean =
         activeLayer == layer && rect.contains(mouseX.toDouble(), mouseY.toDouble())
+
+    fun isOverDockPills(x: Double = mouseX.toDouble(), y: Double = mouseY.toDouble()): Boolean =
+        dockPillRects.any { it.contains(x, y) }
+
+    fun hoveredInPanel(panelId: String, rect: UiRect): Boolean =
+        activeLayer == UiClickLayer.PANELS && hoveredPanelId == panelId && rect.contains(mouseX.toDouble(), mouseY.toDouble())
 }

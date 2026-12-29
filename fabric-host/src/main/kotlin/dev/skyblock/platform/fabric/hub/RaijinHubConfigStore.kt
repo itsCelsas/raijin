@@ -63,6 +63,7 @@ class RaijinHubConfigStore(
 
     val favoriteFeatures: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val recentColors: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList()
+    val savedColorPresets: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList()
     val panelLayouts: ConcurrentHashMap<String, SavedPanelLayout> = ConcurrentHashMap()
 
     init {
@@ -84,6 +85,22 @@ class RaijinHubConfigStore(
         while (recentColors.size > 8) {
             recentColors.removeAt(recentColors.lastIndex)
         }
+    }
+
+    fun addColorPreset(argb: Int): Boolean {
+        val existed = savedColorPresets.remove(argb)
+        savedColorPresets.add(0, argb)
+        while (savedColorPresets.size > MAX_SAVED_COLOR_PRESETS) {
+            savedColorPresets.removeAt(savedColorPresets.lastIndex)
+        }
+        saveAsync()
+        return !existed
+    }
+
+    fun removeColorPreset(argb: Int): Boolean {
+        val removed = savedColorPresets.remove(argb)
+        if (removed) saveAsync()
+        return removed
     }
 
     fun toggleFavorite(qualifiedFeatureId: String): Boolean {
@@ -110,7 +127,7 @@ class RaijinHubConfigStore(
 
             activeThemePresetId = root.get("activeThemePresetId")?.asString ?: "obsidian"
             autoScale = root.get("autoScale")?.asBoolean ?: true
-            clickGuiScale = (root.get("clickGuiScale")?.asDouble ?: 1.0).coerceIn(0.55, 1.25)
+            clickGuiScale = (root.get("clickGuiScale")?.asDouble ?: 1.0).coerceIn(MIN_SCALE, MAX_SCALE)
             reducedMotion = root.get("reducedMotion")?.asBoolean ?: false
             activeModFilter = root.get("activeModFilter")?.asString ?: MOD_FILTER_ALL
             showDevFeatures = root.get("showDevFeatures")?.asBoolean ?: false
@@ -124,6 +141,11 @@ class RaijinHubConfigStore(
             recentColors.clear()
             root.getAsJsonArray("recentColors")?.forEach { el ->
                 if (el.isJsonPrimitive) recentColors.add(el.asInt)
+            }
+
+            savedColorPresets.clear()
+            root.getAsJsonArray("savedColorPresets")?.forEach { el ->
+                if (el.isJsonPrimitive) savedColorPresets.add(el.asInt)
             }
 
             panelLayouts.clear()
@@ -143,6 +165,7 @@ class RaijinHubConfigStore(
         }
     }
 
+    @Synchronized
     fun save(): Boolean {
         val file = configFile ?: return true
         return try {
@@ -167,6 +190,10 @@ class RaijinHubConfigStore(
                 val rcArr = JsonArray()
                 recentColors.take(8).forEach { rcArr.add(it) }
                 add("recentColors", rcArr)
+
+                val savedPresetsArr = JsonArray()
+                savedColorPresets.take(MAX_SAVED_COLOR_PRESETS).forEach { savedPresetsArr.add(it) }
+                add("savedColorPresets", savedPresetsArr)
 
                 val panelsObj = JsonObject()
                 for ((key, state) in panelLayouts.entries.sortedBy { it.key }) {
@@ -218,5 +245,8 @@ class RaijinHubConfigStore(
 
     companion object {
         const val MOD_FILTER_ALL: String = "all"
+        const val MIN_SCALE: Double = 0.50
+        const val MAX_SCALE: Double = 1.50
+        const val MAX_SAVED_COLOR_PRESETS: Int = 18
     }
 }

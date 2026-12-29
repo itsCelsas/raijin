@@ -166,6 +166,7 @@ sealed interface ActiveDragTarget {
 
     data class ThemeSurfaceSlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
     data class ThemeOpacitySlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
+    data class ThemeScaleSlider(val trackX: Int, val trackWidth: Int) : ActiveDragTarget
     data class ColorPickerDrag(
         val channel: ColorPickerDragChannel,
         val rect: UiRect,
@@ -253,6 +254,13 @@ class ClickGuiController(
     val clickGuiScale: Double
         get() = configStore.clickGuiScale
 
+    /**
+     * Live scale preview while dragging the ClickGUI scale slider so the modal does not
+     * resize underneath the cursor mid-drag; committed on mouse release.
+     */
+    var pendingScalePreview: Double? = null
+        private set
+
     private val toastQueue = mutableListOf<UiToast>()
     private var toastSeq = 0
     private var lastViewportW = -1
@@ -312,6 +320,8 @@ class ClickGuiController(
         endActiveDrag()
         closePopovers()
         cancelTextEdit()
+        searchQuery = ""
+        searchCaret.syncToEnd("")
         activeModFilter = modId
         lastViewportW = -1
         lastViewportH = -1
@@ -320,22 +330,35 @@ class ClickGuiController(
     fun availableMods(): List<UnifiedMod> = api.mods()
 
     /**
-     * Ensures [activeModFilter] still points to either `"all"` or an actually registered mod.
+     * External / user-facing mods shown in the mod switcher (excludes built-in Raijin hub mod
+     * when other mods are registered).
+     */
+    fun visibleMods(): List<UnifiedMod> {
+        val all = availableMods()
+        val nonBuiltin = all.filter { it.id != dev.skyblock.platform.fabric.hub.RaijinBuiltinMod.MOD_ID }
+        return if (nonBuiltin.isNotEmpty()) nonBuiltin else all
+    }
+
+    /**
+     * Ensures [activeModFilter] always resolves to a concrete registered mod (no combined "All" tab).
      */
     fun resolvedModFilter(): String {
+        val visible = visibleMods()
         val current = activeModFilter
-        if (current == RaijinHubConfigStore.MOD_FILTER_ALL) return current
-        if (api.getMod(current) != null) return current
-        return RaijinHubConfigStore.MOD_FILTER_ALL
+        if (current != RaijinHubConfigStore.MOD_FILTER_ALL && visible.any { it.id == current }) {
+            return current
+        }
+        return visible.firstOrNull()?.id ?: ""
     }
 
     fun isShowingMultipleMods(): Boolean =
-        resolvedModFilter() == RaijinHubConfigStore.MOD_FILTER_ALL && availableMods().size > 1
+        searchQuery.isNotBlank() && visibleMods().size > 1
 
     fun buildPanelViewModels(viewportWidth: Int, viewportHeight: Int): List<PanelViewModel> {
         val filter = resolvedModFilter()
         val includeDev = configStore.showDevFeatures
         val q = searchQuery.trim().lowercase()
+        val searching = q.isNotEmpty()
 
         data class RawGroup(
             val panelId: String,
@@ -347,48 +370,29 @@ class ClickGuiController(
         )
 
         val groups = mutableListOf<RawGroup>()
-        if (filter == RaijinHubConfigStore.MOD_FILTER_ALL) {
-            val allMods = availableMods()
-            if (configStore.mergeCategoriesInAllView && allMods.size > 1) {
-                val byCanon = LinkedHashMap<CanonicalCategory, MutableList<UnifiedFeature>>()
-                for (mod in allMods) {
-                    for (cat in mod.categories()) {
-                        for (feat in cat.features()) {
-                            if (!includeDev && feat.isDev) continue
-                            byCanon.getOrPut(feat.canonicalCategory) { mutableListOf() }.add(feat)
-                        }
+        if (searching) {
+            // Combine across all mods only while searching
+            val byCanon = LinkedHashMap<CanonicalCategory, MutableList<UnifiedFeature>>()
+            for (mod in visibleMods()) {
+                for (cat in mod.categories()) {
+                    for (feat in cat.features()) {
+                        if (!includeDev && feat.isDev) continue
+                        byCanon.getOrPut(feat.canonicalCategory) { mutableListOf() }.add(feat)
                     }
                 }
-                for ((canon, feats) in byCanon.entries.sortedBy { it.key.defaultOrder }) {
-                    if (feats.isEmpty()) continue
-                    groups.add(
-                        RawGroup(
-                            panelId = "canon:${canon.name.lowercase()}",
-                            title = canon.displayName,
-                            canonical = canon,
-                            order = canon.defaultOrder,
-                            modAccentRgb = null,
-                            allFeatures = feats.sortedWith(compareBy<UnifiedFeature> { it.name.lowercase() }.thenBy { it.modName.lowercase() }),
-                        )
+            }
+            for ((canon, feats) in byCanon.entries.sortedBy { it.key.defaultOrder }) {
+                if (feats.isEmpty()) continue
+                groups.add(
+                    RawGroup(
+                        panelId = "search:${canon.name.lowercase()}",
+                        title = canon.displayName,
+                        canonical = canon,
+                        order = canon.defaultOrder,
+                        modAccentRgb = null,
+                        allFeatures = feats.sortedWith(compareBy<UnifiedFeature> { it.name.lowercase() }.thenBy { it.modName.lowercase() }),
                     )
-                }
-            } else {
-                for (mod in allMods) {
-                    for (cat in mod.categories()) {
-                        val feats = cat.features().filter { includeDev || !it.isDev }
-                        if (feats.isEmpty()) continue
-                        groups.add(
-                            RawGroup(
-                                panelId = "mod:${mod.id}:${cat.id}",
-                                title = cat.name,
-                                canonical = cat.canonicalGroup,
-                                order = cat.order,
-                                modAccentRgb = mod.accentRgb,
-                                allFeatures = feats,
-                            )
-                        )
-                    }
-                }
+                )
             }
         } else {
             val mod = api.getMod(filter)
@@ -410,7 +414,8 @@ class ClickGuiController(
             }
         }
 
-        val stateList = panelsByFilter.getOrPut(filter) { mutableListOf() }
+        val stateBucket = if (searching) SEARCH_PANEL_BUCKET else filter
+        val stateList = panelsByFilter.getOrPut(stateBucket) { mutableListOf() }
         val existingById = stateList.associateBy { it.panelId }
         val updatedStates = mutableListOf<DropdownPanelState>()
         val panelW = panelWidthFor(viewportWidth)
@@ -422,7 +427,7 @@ class ClickGuiController(
                 existing
             } else {
                 val persistKey = "$filter::${group.panelId}"
-                val saved = configStore.panelLayouts[persistKey]
+                val saved = if (searching) null else configStore.panelLayouts[persistKey]
                 DropdownPanelState(
                     panelId = group.panelId,
                     title = group.title,
@@ -441,18 +446,26 @@ class ClickGuiController(
         stateList.clear()
         stateList.addAll(updatedStates)
 
-        layoutPanels(stateList, viewportWidth, viewportHeight)
-
         val groupById = groups.associateBy { it.panelId }
+        val activeStates = if (searching) {
+            stateList.filter { st ->
+                val g = groupById[st.panelId] ?: return@filter false
+                g.allFeatures.any { matchesFeatureSearch(it, q) }
+            }
+        } else {
+            stateList
+        }
+        layoutPanels(activeStates, viewportWidth, viewportHeight)
+
         val vms = mutableListOf<PanelViewModel>()
-        for (st in stateList.sortedBy { it.zIndex }) {
+        for (st in activeStates.sortedBy { it.zIndex }) {
             val g = groupById[st.panelId] ?: continue
             val matched = if (q.isEmpty()) {
                 g.allFeatures
             } else {
                 g.allFeatures.filter { matchesFeatureSearch(it, q) }
             }
-            if (q.isNotEmpty() && matched.isEmpty()) continue
+            if (searching && matched.isEmpty()) continue
             vms.add(
                 PanelViewModel(
                     state = st,
@@ -530,6 +543,7 @@ class ClickGuiController(
     }
 
     fun persistPanelState(panel: DropdownPanelState) {
+        if (panel.panelId.startsWith("search:")) return
         val key = "${resolvedModFilter()}::${panel.panelId}"
         configStore.panelLayouts[key] = SavedPanelLayout(
             x = panel.x,
@@ -601,14 +615,13 @@ class ClickGuiController(
 
     fun expandAndFocusFeature(feature: UnifiedFeature) {
         closeAllOverlays()
-        val filter = resolvedModFilter()
-        if (filter != RaijinHubConfigStore.MOD_FILTER_ALL && filter != feature.modId) {
-            activeModFilter = feature.modId
-        }
+        searchQuery = ""
+        searchCaret.syncToEnd("")
+        activeModFilter = feature.modId
         expandedFeatures.add(feature.qualifiedId)
         val panels = panelsByFilter[resolvedModFilter()].orEmpty()
         val matchingPanel = panels.firstOrNull {
-            it.canonicalCategory == feature.canonicalCategory || it.panelId.endsWith(":${feature.categoryId}")
+            it.panelId.endsWith(":${feature.categoryId}") || it.canonicalCategory == feature.canonicalCategory
         }
         if (matchingPanel != null) {
             matchingPanel.collapsed = false
@@ -688,6 +701,31 @@ class ClickGuiController(
         configStore.updateTint(configStore.currentConfig().copy(panelOpacity = opacity))
     }
 
+    fun beginThemeScaleSliderDrag(trackX: Int, trackWidth: Int, mouseX: Double) {
+        activeDrag = ActiveDragTarget.ThemeScaleSlider(trackX, trackWidth)
+        updateThemeScaleAt(trackX, trackWidth, mouseX)
+    }
+
+    private fun updateThemeScaleAt(trackX: Int, trackWidth: Int, mouseX: Double) {
+        val norm = ((mouseX - trackX) / trackWidth.coerceAtLeast(1).toDouble()).coerceIn(0.0, 1.0)
+        val raw = SCALE_MIN + norm * (SCALE_MAX - SCALE_MIN)
+        val snapped = (kotlin.math.round(raw / SCALE_STEP) * SCALE_STEP).coerceIn(SCALE_MIN, SCALE_MAX)
+        pendingScalePreview = snapped
+    }
+
+    fun saveCurrentColorPreset() {
+        val picker = colorPickerPopover ?: return
+        val argb = picker.currentArgb()
+        val added = configStore.addColorPreset(argb)
+        showToast(if (added) "Saved color preset" else "Updated color preset", argb)
+    }
+
+    fun removeColorPreset(argb: Int) {
+        if (configStore.removeColorPreset(argb)) {
+            showToast("Removed color preset")
+        }
+    }
+
     fun openColorPicker(modId: String, featureId: String, setting: UnifiedSetting.Color, anchorX: Int, anchorY: Int, flipLeftX: Int) {
         closePopovers()
         cancelTextEdit()
@@ -702,7 +740,7 @@ class ClickGuiController(
         ).also { it.anchorFlipLeftX = flipLeftX }
     }
 
-    fun openThemeAccentPicker(anchorX: Int, anchorY: Int) {
+    fun openThemeAccentPicker(anchorX: Int, anchorY: Int, flipLeftX: Int? = null) {
         closePopovers()
         cancelTextEdit()
         val cur = 0xFF000000.toInt() or (configStore.currentConfig().accentRgb and 0x00FFFFFF)
@@ -714,7 +752,7 @@ class ClickGuiController(
             anchorX = anchorX,
             anchorY = anchorY,
             defaultArgb = 0xFF000000.toInt() or GeneralUiTintConfig.DEFAULT_ACCENT_RGB,
-        )
+        ).also { it.anchorFlipLeftX = flipLeftX }
     }
 
     fun beginColorPickerDrag(channel: ColorPickerDragChannel, rect: UiRect, mouseX: Double, mouseY: Double) {
@@ -812,7 +850,8 @@ class ClickGuiController(
         val drag = activeDrag ?: return false
         when (drag) {
             is ActiveDragTarget.PanelDrag -> {
-                val panel = panelsByFilter[resolvedModFilter()]?.firstOrNull { it.panelId == drag.panelId } ?: return false
+                val bucket = if (searchQuery.isNotBlank()) SEARCH_PANEL_BUCKET else resolvedModFilter()
+                val panel = panelsByFilter[bucket]?.firstOrNull { it.panelId == drag.panelId } ?: return false
                 val dockTop = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
                 val maxX = (viewportWidth - panel.width - 6).coerceAtLeast(6)
                 val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
@@ -836,6 +875,10 @@ class ClickGuiController(
                 updateThemeOpacityAt(drag.trackX, drag.trackWidth, mouseX)
                 return true
             }
+            is ActiveDragTarget.ThemeScaleSlider -> {
+                updateThemeScaleAt(drag.trackX, drag.trackWidth, mouseX)
+                return true
+            }
             is ActiveDragTarget.ColorPickerDrag -> {
                 val picker = colorPickerPopover ?: return false
                 applyColorPickerDrag(picker, drag.channel, drag.rect, mouseX, mouseY)
@@ -848,8 +891,15 @@ class ClickGuiController(
         val drag = activeDrag
         activeDrag = null
         if (drag is ActiveDragTarget.PanelDrag) {
-            panelsByFilter[resolvedModFilter()]?.firstOrNull { it.panelId == drag.panelId }?.let {
+            val bucket = if (searchQuery.isNotBlank()) SEARCH_PANEL_BUCKET else resolvedModFilter()
+            panelsByFilter[bucket]?.firstOrNull { it.panelId == drag.panelId }?.let {
                 persistPanelState(it)
+            }
+        } else if (drag is ActiveDragTarget.ThemeScaleSlider) {
+            val preview = pendingScalePreview
+            pendingScalePreview = null
+            if (preview != null) {
+                setClickGuiScale(preview)
             }
         }
         colorPickerPopover?.activeChannel = null
@@ -1255,15 +1305,10 @@ class ClickGuiController(
             }
         )
 
-        // Mod filter & mod quick actions (HUD editors, native GUIs)
-        items.add(
-            CommandPaletteEntry("filter:all", "Show All Mods", "Combine categories across all loaded mods", "Filter", null, null, UiIcon.CAT_ALL) {
-                closeCommandPalette(); selectModFilter(RaijinHubConfigStore.MOD_FILTER_ALL)
-            }
-        )
-        for (mod in availableMods()) {
+        // Mod switcher & mod quick actions (HUD editors, native GUIs)
+        for (mod in visibleMods()) {
             items.add(
-                CommandPaletteEntry("filter:${mod.id}", "Filter: ${mod.name}", "Show ${mod.name} native category panels", mod.badgeCode, mod.accentRgb, null, UiIcon.FILTER) {
+                CommandPaletteEntry("filter:${mod.id}", "Switch to ${mod.name}", "Open ${mod.name} ClickGUI panels", mod.badgeCode, mod.accentRgb, null, UiIcon.FILTER) {
                     closeCommandPalette(); selectModFilter(mod.id)
                 }
             )
@@ -1319,12 +1364,16 @@ class ClickGuiController(
     }
 
     fun setAutoScale() {
+        pendingScalePreview = null
         configStore.autoScale = true
+        configStore.saveAsync()
     }
 
     fun setClickGuiScale(scale: Double) {
+        pendingScalePreview = null
         configStore.autoScale = false
-        configStore.clickGuiScale = scale.coerceIn(0.55, 1.25)
+        configStore.clickGuiScale = scale.coerceIn(SCALE_MIN, SCALE_MAX)
+        configStore.saveAsync()
     }
 
     private fun normalizedBaseScale(mcGuiScale: Int): Double = when (mcGuiScale.coerceAtLeast(1)) {
@@ -1336,7 +1385,7 @@ class ClickGuiController(
 
     fun effectiveScale(rawWidth: Int, rawHeight: Int, mcGuiScale: Int = 2): Double {
         val base = normalizedBaseScale(mcGuiScale)
-        val desired = if (autoScale) base else (base * clickGuiScale.coerceIn(0.55, 1.25)).coerceIn(0.42, 1.25)
+        val desired = if (autoScale) base else (base * clickGuiScale.coerceIn(SCALE_MIN, SCALE_MAX)).coerceIn(0.40, SCALE_MAX)
         if (rawWidth <= 0 || rawHeight <= 0) return desired
         val maxAllowed = min(rawWidth.toDouble() / 320.0, rawHeight.toDouble() / 240.0).coerceAtLeast(0.45)
         return desired.coerceAtMost(maxAllowed)
@@ -1373,6 +1422,10 @@ class ClickGuiController(
 
     companion object {
         const val FEATURE_TOGGLE_KEYBIND_ID: String = "__toggle_keybind__"
+        private const val SEARCH_PANEL_BUCKET: String = "__search__"
+        const val SCALE_MIN: Double = RaijinHubConfigStore.MIN_SCALE
+        const val SCALE_MAX: Double = RaijinHubConfigStore.MAX_SCALE
+        const val SCALE_STEP: Double = 0.05
         val SCALE_PRESETS: List<Double> = listOf(0.75, 0.90, 1.00, 1.15)
     }
 }
