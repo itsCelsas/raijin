@@ -171,7 +171,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                         displayLocalChat("${RaijinBrand.CHAT_PREFIX} ${mods.size} mods, $totalFeats features: $summary")
                     },
                     showHelp = {
-                        displayLocalChat("${RaijinBrand.CHAT_PREFIX} /raijin [gui|mod <id>|keybinds|theme|reset|save|status]")
+                        displayLocalChat("${RaijinBrand.CHAT_PREFIX} /rj (or /raijin, /rai) [gui|mod <id>|binds|settings|reset|save|status]")
                     },
                     modSuggestions = {
                         listOf("all") + RaijinApi.mods().map { it.id }

@@ -45,57 +45,50 @@ data class RaijinPalette(
             val accent = (0xFF000000.toInt()) or (tokens.accentColor and 0x00FFFFFF)
             val (accentFill, accentInk) = ColorMath.accessibleAccentButton(accent)
 
-            val isFrost = opacity < 0.80
-            val panelAlpha = if (isFrost) {
-                (opacity * 224.0).roundToInt().coerceIn(96, 212)
-            } else {
-                (opacity * 255.0).roundToInt().coerceIn(115, 250)
-            }
-            val headerAlpha = (panelAlpha + 18).coerceIn(120, 255)
-            val rowAlpha = (panelAlpha - 12).coerceIn(82, 244)
-            val enabledAlpha = (panelAlpha + 6).coerceIn(106, 250)
-            val dropAlpha = (panelAlpha + 4).coerceIn(102, 250)
+            val panelAlpha = (opacity * 246.0).roundToInt().coerceIn(112, 246)
+            val headerAlpha = (panelAlpha + 8).coerceIn(124, 252)
+            val rowAlpha = panelAlpha
+            val enabledAlpha = (panelAlpha + 4).coerceIn(118, 250)
+            val dropAlpha = (panelAlpha + 6).coerceIn(118, 250)
 
-            val tintMix = tint * 0.24
-            val panelRgb = UiDrawPrimitives.blendOver(0xFF0E1320.toInt(), accent, tintMix * 0.62) and 0x00FFFFFF
-            val headerRgb = UiDrawPrimitives.blendOver(0xFF141B2C.toInt(), accent, tintMix * 0.78) and 0x00FFFFFF
-            val rowRgb = UiDrawPrimitives.blendOver(0xFF121826.toInt(), accent, tintMix * 0.50) and 0x00FFFFFF
-            val rowHoverRgb = UiDrawPrimitives.blendOver(0xFF1C263B.toInt(), accent, tintMix * 0.85) and 0x00FFFFFF
-            val rowEnabledRgb = UiDrawPrimitives.blendOver(0xFF19253C.toInt(), accent, 0.18 + tintMix * 0.45) and 0x00FFFFFF
-            val dropRgb = UiDrawPrimitives.blendOver(0xFF0B0F19.toInt(), accent, tintMix * 0.36) and 0x00FFFFFF
-            val inputRgb = UiDrawPrimitives.blendOver(0xFF0C101B.toInt(), accent, tintMix * 0.40) and 0x00FFFFFF
-            val popoverRgb = UiDrawPrimitives.blendOver(0xFF131A29.toInt(), accent, tintMix * 0.58) and 0x00FFFFFF
-            val dockRgb = UiDrawPrimitives.blendOver(0xFF0D121F.toInt(), accent, tintMix * 0.65) and 0x00FFFFFF
+            // True neutral charcoal base (tint only applies if user explicitly raises surfaceTintIntensity)
+            val tintMix = tint * 0.16
+            val panelRgb = UiDrawPrimitives.blendOver(0xFF141417.toInt(), accent, tintMix) and 0x00FFFFFF
+            val headerRgb = UiDrawPrimitives.blendOver(0xFF1B1B1F.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowRgb = UiDrawPrimitives.blendOver(0xFF141417.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowHoverRgb = UiDrawPrimitives.blendOver(0xFF202026.toInt(), accent, tintMix) and 0x00FFFFFF
+            val rowEnabledRgb = UiDrawPrimitives.blendOver(0xFF1C1E26.toInt(), accent, 0.14 + tintMix) and 0x00FFFFFF
+            val dropRgb = UiDrawPrimitives.blendOver(0xFF101013.toInt(), accent, tintMix * 0.5) and 0x00FFFFFF
+            val inputRgb = UiDrawPrimitives.blendOver(0xFF0E0E11.toInt(), accent, tintMix * 0.4) and 0x00FFFFFF
+            val popoverRgb = UiDrawPrimitives.blendOver(0xFF16161A.toInt(), accent, tintMix) and 0x00FFFFFF
+            val dockRgb = UiDrawPrimitives.blendOver(0xFF151519.toInt(), accent, tintMix) and 0x00FFFFFF
 
-            val scrimScale = ((opacity - 0.40) / 0.60).coerceIn(0.15, 1.0)
-            val scrimTopA = if (isFrost) (0x0A + (0x14 * scrimScale).roundToInt()).coerceIn(0x0A, 0x22)
-            else (0x18 + (0x28 * scrimScale).roundToInt()).coerceIn(0x16, 0x44)
-            val scrimBotA = if (isFrost) (0x10 + (0x1C * scrimScale).roundToInt()).coerceIn(0x10, 0x2E)
-            else (0x22 + (0x36 * scrimScale).roundToInt()).coerceIn(0x20, 0x5A)
+            val scrimTopA = (0x24 + ((opacity - 0.45) * 0x22)).roundToInt().coerceIn(0x18, 0x42)
+            val scrimBotA = (0x34 + ((opacity - 0.45) * 0x26)).roundToInt().coerceIn(0x24, 0x56)
 
             return RaijinPalette(
                 accent = accent,
                 accentFill = accentFill,
                 accentInk = accentInk,
-                accentSoft = UiDrawPrimitives.multiplyAlpha(accent, 0.22),
-                accentBorder = UiDrawPrimitives.multiplyAlpha(accent, 0.66),
+                accentSoft = UiDrawPrimitives.multiplyAlpha(accent, 0.20),
+                accentBorder = UiDrawPrimitives.multiplyAlpha(accent, 0.58),
                 panelBg = (panelAlpha shl 24) or panelRgb,
                 headerBg = (headerAlpha shl 24) or headerRgb,
                 rowBg = (rowAlpha shl 24) or rowRgb,
-                rowHoverBg = (rowAlpha.coerceAtLeast(160) shl 24) or rowHoverRgb,
+                rowHoverBg = (rowAlpha.coerceAtLeast(180) shl 24) or rowHoverRgb,
                 rowEnabledBg = (enabledAlpha shl 24) or rowEnabledRgb,
                 dropdownBodyBg = (dropAlpha shl 24) or dropRgb,
-                inputBg = ((panelAlpha + 10).coerceAtMost(248) shl 24) or inputRgb,
-                popoverBg = (0xFA shl 24) or popoverRgb,
-                dockBg = (headerAlpha.coerceAtLeast(220) shl 24) or dockRgb,
-                borderSubtle = 0xFF28334A.toInt(),
-                borderStrong = 0xFF3E4E6E.toInt(),
-                textPrimary = 0xFFF8FAFC.toInt(),
-                textSecondary = 0xFFB8C4DA.toInt(),
-                textMuted = 0xFF8E9DB8.toInt(),
-                textDisabled = 0xFF75839E.toInt(),
-                scrimTop = (scrimTopA shl 24) or 0x060912,
-                scrimBottom = (scrimBotA shl 24) or 0x050811,
+                inputBg = ((panelAlpha + 6).coerceAtMost(248) shl 24) or inputRgb,
+                popoverBg = (0xF8 shl 24) or popoverRgb,
+                dockBg = (headerAlpha.coerceAtLeast(225) shl 24) or dockRgb,
+                borderSubtle = 0xFF26262C.toInt(),
+                borderStrong = 0xFF383842.toInt(),
+                textPrimary = 0xFFECECEF.toInt(),
+                textSecondary = 0xFFA8A8B3.toInt(),
+                textMuted = 0xFF72727E.toInt(),
+                textDisabled = 0xFF52525C.toInt(),
+                scrimTop = (scrimTopA shl 24) or 0x08080A,
+                scrimBottom = (scrimBotA shl 24) or 0x060608,
                 panelOpacity = opacity,
                 tintIntensity = tint,
             )

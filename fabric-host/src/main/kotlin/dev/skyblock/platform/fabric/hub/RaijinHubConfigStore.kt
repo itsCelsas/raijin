@@ -104,8 +104,8 @@ class RaijinHubConfigStore(
         try {
             val root = JsonParser.parseString(Files.readString(file)).asJsonObject
             val accent = root.get("accentRgb")?.asInt ?: GeneralUiTintConfig.DEFAULT_ACCENT_RGB
-            val tint = (root.get("surfaceTintIntensity")?.asDouble ?: 0.22).coerceIn(0.0, 1.0)
-            val opacity = (root.get("panelOpacity")?.asDouble ?: 0.92).coerceIn(0.45, 1.0)
+            val tint = (root.get("surfaceTintIntensity")?.asDouble ?: 0.0).coerceIn(0.0, 1.0)
+            val opacity = (root.get("panelOpacity")?.asDouble ?: 0.94).coerceIn(0.45, 1.0)
             updateTint(GeneralUiTintConfig(accent, tint, opacity))
 
             activeThemePresetId = root.get("activeThemePresetId")?.asString ?: "obsidian"

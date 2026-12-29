@@ -928,29 +928,27 @@ object UiDrawPrimitives {
             ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
         }
 
-        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, offsetY = 5f, spread = 10f, maxAlpha = 0x8A)
-        drawGlassSurface(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 7f, 0xFF1B2232.toInt(), 0xFF3E4B66.toInt(), sheenAlpha = 0x10, rimAlpha = 0x22)
-        drawAccentBar(canvas, (tx + 2).toFloat(), (ty + 6).toFloat(), 2.5f, (totalH - 12).coerceAtLeast(6).toFloat(), accentArgb)
+        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, offsetY = 3f, spread = 6f, maxAlpha = 0x60)
+        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xF5121215.toInt())
+        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xFF2B2B32.toInt(), 1f)
 
         var cy = ty + padY
-        drawTextTruncated(canvas, title, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFFF8FAFC.toInt(), titleScale, shadow = false, bold = true)
+        drawTextTruncated(canvas, title, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFFECECEF.toInt(), titleScale, shadow = false, bold = true)
         cy += lineHTitle
         if (!subtitle.isNullOrEmpty()) {
-            drawTextTruncated(canvas, subtitle, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, accentArgb, bodyScale)
+            drawTextTruncated(canvas, subtitle, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF888894.toInt(), bodyScale)
             cy += lineHBody
         }
         if (wrappedBody.isNotEmpty()) {
-            cy += 4
+            cy += 2
             for (line in wrappedBody) {
-                canvas.drawText(line, (tx + padX + 2).toFloat(), cy.toFloat(), 0xFFC5CEE0.toInt(), bodyScale)
+                canvas.drawText(line, (tx + padX).toFloat(), cy.toFloat(), 0xFFB8B8C2.toInt(), bodyScale)
                 cy += lineHBody
             }
         }
         if (!hint.isNullOrEmpty()) {
-            cy += 4
-            drawHorizontalDivider(canvas, tx + padX, cy - 1, boxW - padX * 2, 0xFF2B3448.toInt())
             cy += 3
-            drawTooltipHint(canvas, hint, (tx + padX + 2).toFloat(), cy.toFloat(), boxW - padX * 2 - 2, 0xFF8C98B0.toInt(), accentArgb, bodyScale)
+            drawTextTruncated(canvas, hint, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF6E6E7A.toInt(), bodyScale)
         }
     }
 
@@ -1076,75 +1074,43 @@ object UiDrawPrimitives {
         capturing: Boolean = false,
         conflict: Boolean = false,
         prefix: String? = null,
-        textScale: Float = 0.76f,
+        textScale: Float = 0.74f,
         compact: Boolean = false,
     ) {
-        val isMouse = UiTextUtils.isMouseKeyCode(keyCode)
         val isBound = UiTextUtils.isBoundKeyCode(keyCode)
         val label = when {
-            capturing -> "Listening..."
-            !isBound -> if (prefix != null) "${prefix}None" else "Unbound"
+            capturing -> "..."
+            !isBound -> if (prefix != null) "${prefix}None" else "None"
             prefix != null -> "$prefix${UiTextUtils.formatKeybindChipLabel(keyCode)}"
             else -> UiTextUtils.formatKeybindChipLabel(keyCode)
         }
-        val radius = if (isMouse) (rect.h / 2f).coerceAtMost(6.5f) else if (compact) 3.5f else 4.5f
-
+        val radius = 3f
         val bg = when {
             capturing -> pal.accentSoft
-            conflict -> 0x2DF85149
-            !isBound -> if (hovered) pal.cardHoverBg else multiplyAlpha(pal.inputBg, 0.72)
-            isMouse -> if (hovered) multiplyAlpha(pal.accent, 0.24) else multiplyAlpha(pal.accent, 0.14)
-            else -> if (hovered) pal.cardHoverBg else pal.inputBg
+            conflict -> 0x26E05555
+            hovered -> pal.rowHoverBg
+            else -> pal.inputBg
         }
         val border = when {
             capturing -> pal.accent
-            conflict -> 0xE6F85149.toInt()
-            hovered -> pal.accentBorder
-            isMouse -> multiplyAlpha(pal.accent, 0.58)
-            isBound -> pal.borderStrong
+            conflict -> 0xCCE05555.toInt()
+            hovered -> pal.borderStrong
             else -> pal.borderSubtle
         }
         val textCol = when {
-            capturing -> pal.accent
-            conflict -> 0xFFFCA5A5.toInt()
+            capturing -> pal.textPrimary
+            conflict -> 0xFFF28B8B.toInt()
             !isBound -> pal.textMuted
-            isMouse -> pal.textPrimary
             else -> pal.textPrimary
         }
 
-        // Subtle physical keycap bottom bevel for bound keyboard keys
-        if (isBound && !isMouse && !compact && !capturing) {
-            fillRoundedRect(canvas, rect.x.toFloat(), (rect.y + 1).toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, 0x5504070E)
-        }
         fillRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, bg)
-        if (isBound && !compact && !conflict) {
-            // Subtle top specular lip for keycap / pill tactility
-            canvas.fillRect(rect.x + 3, rect.y + 1, (rect.w - 6).coerceAtLeast(2), 1, 0x18FFFFFF)
-        }
         strokeRoundedRect(canvas, rect.x.toFloat(), rect.y.toFloat(), rect.w.toFloat(), rect.h.toFloat(), radius, border, 1f)
 
         val textY = rect.y + (rect.h - canvas.lineHeight(textScale)) / 2f
-        val showMouseGlyph = isMouse && !capturing
-        val glyphW = if (compact) 6.5f else 8f
-        val glyphH = if (compact) 8.5f else 10.5f
-        val glyphGap = if (compact) 3.5f else 4.5f
-
-        val rawTextW = canvas.measureFontText(label, textScale, UiFontFamily.MONO)
-        if (showMouseGlyph && rect.w >= glyphW + 14) {
-            val availText = (rect.w - glyphW - glyphGap - 8f).roundToInt().coerceAtLeast(10)
-            val clip = UiTextUtils.truncate(label, availText) { canvas.measureFontText(it, textScale, UiFontFamily.MONO) }
-            val clipW = canvas.measureFontText(clip, textScale, UiFontFamily.MONO)
-            val totalW = glyphW + glyphGap + clipW
-            val startX = rect.x + (rect.w - totalW) / 2f
-            val glyphCol = if (conflict) 0xFFFCA5A5.toInt() else pal.textSecondary
-            val hlCol = if (conflict) 0xFFF87171.toInt() else pal.accent
-            drawMiniMouseGlyph(canvas, startX, rect.y + (rect.h - glyphH) / 2f, glyphW, glyphH, glyphCol, hlCol, keyCode)
-            drawMonoText(canvas, clip, startX + glyphW + glyphGap, textY, textCol, textScale)
-        } else {
-            val availText = (rect.w - 8).coerceAtLeast(10)
-            val clip = UiTextUtils.truncate(label, availText) { canvas.measureFontText(it, textScale, UiFontFamily.MONO) }
-            val clipW = canvas.measureFontText(clip, textScale, UiFontFamily.MONO)
-            drawMonoText(canvas, clip, rect.x + (rect.w - clipW) / 2f, textY, textCol, textScale)
-        }
+        val availText = (rect.w - 6).coerceAtLeast(10)
+        val clip = UiTextUtils.truncate(label, availText) { canvas.measureFontText(it, textScale, UiFontFamily.MONO) }
+        val clipW = canvas.measureFontText(clip, textScale, UiFontFamily.MONO)
+        drawMonoText(canvas, clip, rect.x + (rect.w - clipW) / 2f, textY, textCol, textScale)
     }
 }

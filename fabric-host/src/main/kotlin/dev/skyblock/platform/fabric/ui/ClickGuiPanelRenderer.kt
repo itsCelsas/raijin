@@ -5,22 +5,20 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Renders Odin / NoammAddons-style draggable, collapsible vertical Category Panels
- * styled with Raijin's SDF obsidian glass surfaces, top specular sheen, FreeType typography,
- * 48-icon SVG atlas, smooth animated collapse/expand, and inline feature settings dropdowns.
+ * Clean, flat matte dropdown category panels matching Odin and NoammAddons ergonomics.
  */
 internal object ClickGuiPanelRenderer {
 
-    const val HEADER_H = 24
-    const val FEATURE_ROW_H = 21
+    const val HEADER_H = 22
+    const val FEATURE_ROW_H = 19
 
     fun renderAllPanels(ctx: ClickGuiFrameContext, canvas: UiCanvas, panels: List<PanelViewModel>) {
         if (panels.isEmpty()) {
             val pal = ctx.palette
             val q = ctx.controller.searchQuery.trim()
-            val msg = if (q.isNotEmpty()) "No features match \"$q\"" else "No mods or features available in this filter"
-            val tw = canvas.measureFontText(msg, 0.92f, UiFontFamily.SEMIBOLD)
-            canvas.drawFontText(msg, (ctx.viewportWidth - tw) / 2f, ctx.viewportHeight * 0.42f, pal.textSecondary, 0.92f, shadow = false, family = UiFontFamily.SEMIBOLD)
+            val msg = if (q.isNotEmpty()) "No matches for \"$q\"" else "No features in this view"
+            val tw = canvas.measureFontText(msg, 0.86f, UiFontFamily.MEDIUM)
+            canvas.drawFontText(msg, (ctx.viewportWidth - tw) / 2f, ctx.viewportHeight * 0.42f, pal.textMuted, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
             return
         }
 
@@ -40,19 +38,18 @@ internal object ClickGuiPanelRenderer {
         val pal = ctx.palette
         val controller = ctx.controller
         val searching = controller.searchQuery.isNotBlank()
-        val showModBadges = controller.isShowingMultipleMods()
+        val multiMod = controller.isShowingMultipleMods()
         val effectiveCollapsed = st.collapsed && !searching
 
-        val panelAccent = st.modAccentRgb?.let { 0xFF000000.toInt() or (it and 0x00FFFFFF) } ?: pal.accent
+        val panelAccent = pal.accent
         val openProgress = UiMotionEngine.animate(
             key = "panel:open:${st.panelId}",
             target = if (effectiveCollapsed) 0f else 1f,
-            rate = 18f,
+            rate = 20f,
             initial = if (effectiveCollapsed) 0f else 1f,
         )
 
-        // Compute total scrollable body height (including animated expanded inline feature dropdowns)
-        var totalContentH = 2
+        var totalContentH = 0
         val featureAnimHeights = IntArray(vm.features.size)
         for ((idx, feat) in vm.features.withIndex()) {
             val expanded = controller.isFeatureExpanded(feat)
@@ -60,7 +57,7 @@ internal object ClickGuiPanelRenderer {
             val animProgress = UiMotionEngine.animate(
                 key = "feat:open:${feat.qualifiedId}",
                 target = if (expanded) 1f else 0f,
-                rate = 20f,
+                rate = 22f,
                 initial = if (expanded) 1f else 0f,
             )
             val curH = if (expanded) {
@@ -73,7 +70,6 @@ internal object ClickGuiPanelRenderer {
             featureAnimHeights[idx] = curH
             totalContentH += FEATURE_ROW_H + curH
         }
-        totalContentH += 2
 
         val maxAllowedBottom = (ctx.dockRect.y - 10).coerceAtLeast(st.y + HEADER_H + 40)
         val maxBodyH = (maxAllowedBottom - (st.y + HEADER_H)).coerceIn(48, 360)
@@ -86,36 +82,34 @@ internal object ClickGuiPanelRenderer {
         val totalPanelH = HEADER_H + animatedBodyH
         val panelRect = UiRect(st.x, st.y, st.width, totalPanelH)
         val headerRect = UiRect(st.x, st.y, st.width, HEADER_H)
+        val radius = 4f
 
-        // Soft diffused shadow beneath panel
         UiDrawPrimitives.drawSoftShadow(
             canvas,
             panelRect.x.toFloat(),
             panelRect.y.toFloat(),
             panelRect.w.toFloat(),
             panelRect.h.toFloat(),
-            8f,
-            offsetY = 5f,
-            spread = 10f,
-            maxAlpha = 0x72,
+            radius,
+            offsetY = 3f,
+            spread = 6f,
+            maxAlpha = 0x52,
         )
 
-        // Panel background body (if expanded/animating)
         if (animatedBodyH > 0) {
             UiDrawPrimitives.fillRoundedRect(
                 canvas,
                 st.x.toFloat(),
-                (st.y + HEADER_H - 2).toFloat(),
+                (st.y + HEADER_H - 1).toFloat(),
                 st.width.toFloat(),
-                (animatedBodyH + 2).toFloat(),
-                8f,
+                (animatedBodyH + 1).toFloat(),
+                radius,
                 pal.panelBg,
                 roundTop = false,
                 roundBottom = true,
             )
         }
 
-        // Header SDF glass surface with top specular sheen & crisp top accent hairline
         val headerHover = ctx.hoveredInLayer(headerRect, UiClickLayer.PANELS)
         UiDrawPrimitives.fillRoundedRect(
             canvas,
@@ -123,58 +117,36 @@ internal object ClickGuiPanelRenderer {
             headerRect.y.toFloat(),
             headerRect.w.toFloat(),
             headerRect.h.toFloat(),
-            8f,
-            if (headerHover) UiDrawPrimitives.blendOver(pal.headerBg, 0xFFFFFF, 0.05) else pal.headerBg,
+            radius,
+            if (headerHover) pal.rowHoverBg else pal.headerBg,
             roundTop = true,
             roundBottom = animatedBodyH <= 0,
         )
-        canvas.fillRoundedTopSheen(
-            headerRect.x.toFloat(),
-            headerRect.y.toFloat(),
-            headerRect.w.toFloat(),
-            14f,
-            8f,
-            0x18FFFFFF,
-            roundTop = true,
-            roundLeft = true,
-            roundRight = true,
-        )
-        // Subtle glowing accent bar across the top center of the header
-        UiDrawPrimitives.fillRoundedRect(
+        // Clean edge-to-edge 1.5px top accent line (NoammAddons/Odin classic)
+        canvas.fillRect(headerRect.x + 1, headerRect.y, headerRect.w - 2, 2, panelAccent)
+
+        val chevronRect = UiRect(headerRect.right - 16, headerRect.y + 3, 14, HEADER_H - 6)
+        UiDrawPrimitives.drawChevron(
             canvas,
-            (headerRect.x + 8).toFloat(),
-            (headerRect.y + 1).toFloat(),
-            (headerRect.w - 16).toFloat(),
-            2f,
-            1f,
-            panelAccent,
+            chevronRect.centerX.toFloat(),
+            chevronRect.centerY.toFloat(),
+            expanded = !effectiveCollapsed,
+            argb = if (headerHover) pal.textPrimary else pal.textMuted,
         )
 
-        // Clean Category Title + Collapse chevron (no category icons or x/x counters)
-        val chevronRect = UiRect(headerRect.right - 18, headerRect.y + 3, 15, HEADER_H - 6)
-        UiDrawPrimitives.drawIcon(
-            canvas,
-            if (effectiveCollapsed) UiIcon.CHEVRON_RIGHT else UiIcon.CHEVRON_DOWN,
-            chevronRect.x + 3f,
-            chevronRect.y + (chevronRect.h - 8.5f) / 2f,
-            8.5f,
-            if (headerHover) pal.textPrimary else pal.textMuted,
-        )
-
-        val titleX = headerRect.x + 9
+        val titleX = headerRect.x + 8
         val titleMaxW = (chevronRect.x - titleX - 4).coerceAtLeast(36)
-        val titleClip = UiTextUtils.truncate(st.title, titleMaxW) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
+        val titleClip = UiTextUtils.truncate(st.title, titleMaxW) { canvas.measureFontText(it, 0.82f, UiFontFamily.SEMIBOLD) }
         canvas.drawFontText(
             titleClip,
             titleX.toFloat(),
-            headerRect.y + (HEADER_H - canvas.lineHeight(0.84f)) / 2f + 0.5f,
+            headerRect.y + (HEADER_H - canvas.lineHeight(0.82f)) / 2f + 1f,
             pal.textPrimary,
-            0.84f,
+            0.82f,
             shadow = false,
             family = UiFontFamily.SEMIBOLD,
         )
 
-        // Header interactions: left-drag moves panel, right-click collapses/expands, chevron click collapses/expands
         ctx.addClick(
             headerRect,
             UiClickLayer.PANELS,
@@ -188,7 +160,6 @@ internal object ClickGuiPanelRenderer {
             onRight = { controller.togglePanelCollapsed(st) },
         )
 
-        // Panel Body (scissored & scrollable)
         if (animatedBodyH > 0) {
             val bodyTop = st.y + HEADER_H
             val bodyBottom = bodyTop + animatedBodyH
@@ -200,11 +171,11 @@ internal object ClickGuiPanelRenderer {
             }
 
             val showScrollbar = st.maxScroll > 0 && openProgress > 0.9f
-            val rowW = if (showScrollbar) st.width - 6 else st.width - 2
+            val rowW = if (showScrollbar) st.width - 5 else st.width - 2
 
             canvas.pushScissor(st.x + 1, bodyTop, st.width - 2, animatedBodyH)
             try {
-                var curY = bodyTop + 2 - st.scrollOffset
+                var curY = bodyTop - st.scrollOffset
                 val q = controller.searchQuery.trim()
                 for ((idx, feat) in vm.features.withIndex()) {
                     val rowRect = UiRect(st.x + 1, curY, rowW, FEATURE_ROW_H)
@@ -217,54 +188,43 @@ internal object ClickGuiPanelRenderer {
                         val hitRect = UiRect(rowRect.x, hitTop, rowRect.w, (hitBot - hitTop).coerceAtLeast(0))
                         val rowHover = hitRect.h > 0 && ctx.hoveredInLayer(hitRect, UiClickLayer.PANELS)
                         val enabled = feat.isEnabled()
-                        val modAccent = 0xFF000000.toInt() or (feat.modAccentRgb and 0x00FFFFFF)
-                        val rowAccent = if (showModBadges) modAccent else panelAccent
+                        val modColor = 0xFF000000.toInt() or (feat.modAccentRgb and 0x00FFFFFF)
+                        val toggleAccent = pal.accent
 
-                        // Row fill & mod-color visual identity (color-coded instead of mod badge icons)
-                        val enabledTintBg = UiDrawPrimitives.blendOver(pal.panelBg, rowAccent and 0x00FFFFFF, 0.24)
-                        val hoverTintBg = UiDrawPrimitives.blendOver(pal.panelBg, rowAccent and 0x00FFFFFF, if (enabled) 0.32 else 0.12)
+                        val enabledFill = UiDrawPrimitives.blendOver(pal.panelBg, toggleAccent and 0x00FFFFFF, 0.24)
+                        val hoverFill = UiDrawPrimitives.blendOver(pal.panelBg, toggleAccent and 0x00FFFFFF, if (enabled) 0.32 else 0.08)
                         val rowBg = when {
-                            enabled && rowHover -> hoverTintBg
-                            enabled -> enabledTintBg
-                            rowHover -> hoverTintBg
+                            enabled && rowHover -> hoverFill
+                            enabled -> enabledFill
+                            rowHover -> hoverFill
                             else -> 0x00000000
                         }
                         if (((rowBg ushr 24) and 0xFF) > 0) {
-                            canvas.fillRect(rowRect.x + 1, rowRect.y, rowRect.w - 2, rowRect.h, rowBg)
-                        }
-                        if (enabled) {
-                            UiDrawPrimitives.drawAccentBar(
-                                canvas,
-                                (rowRect.x + 2).toFloat(),
-                                (rowRect.y + 3).toFloat(),
-                                2.5f,
-                                (rowRect.h - 6).toFloat(),
-                                rowAccent,
-                            )
-                        } else if (showModBadges) {
-                            // Subtle color-coded mod strip when disabled in All Mods view
-                            UiDrawPrimitives.drawAccentBar(
-                                canvas,
-                                (rowRect.x + 2).toFloat(),
-                                (rowRect.y + 5).toFloat(),
-                                1.5f,
-                                (rowRect.h - 10).toFloat(),
-                                UiDrawPrimitives.multiplyAlpha(rowAccent, 0.42),
-                            )
+                            canvas.fillRect(rowRect.x, rowRect.y, rowRect.w, rowRect.h, rowBg)
                         }
 
-                        // Right-hand controls: expand chevron (if feature has settings) + bound keybind pill
-                        var rightEdge = rowRect.right - 3
+                        // Small mod-color indicator on the left edge; main toggle state uses the user's accent color
+                        val pipAlpha = if (enabled) 0.90 else 0.45
+                        UiDrawPrimitives.fillRoundedRect(
+                            canvas,
+                            (rowRect.x + 2).toFloat(),
+                            (rowRect.y + (rowRect.h - 9) / 2f),
+                            2f,
+                            9f,
+                            1f,
+                            UiDrawPrimitives.multiplyAlpha(modColor, pipAlpha),
+                        )
+
+                        var rightEdge = rowRect.right - 4
                         val hasSettings = feat.settings().isNotEmpty()
-                        val chevRect = if (hasSettings) UiRect(rightEdge - 13, rowRect.y + 3, 13, rowRect.h - 6) else null
-                        if (chevRect != null) {
-                            UiDrawPrimitives.drawIcon(
+                        val chevRect = if (hasSettings) UiRect(rightEdge - 11, rowRect.y + 3, 11, rowRect.h - 6) else null
+                        if (chevRect != null && (expanded || rowHover)) {
+                            UiDrawPrimitives.drawChevron(
                                 canvas,
-                                if (expanded) UiIcon.CHEVRON_DOWN else UiIcon.CHEVRON_RIGHT,
-                                chevRect.x + 2.5f,
-                                chevRect.y + (chevRect.h - 8f) / 2f,
-                                8f,
-                                if (expanded) rowAccent else if (rowHover) pal.textPrimary else pal.textMuted,
+                                chevRect.centerX.toFloat(),
+                                chevRect.centerY.toFloat(),
+                                expanded = expanded,
+                                argb = if (expanded) toggleAccent else pal.textMuted,
                             )
                             rightEdge = chevRect.x - 2
                         }
@@ -272,61 +232,51 @@ internal object ClickGuiPanelRenderer {
                         val toggleKb = feat.toggleKeybind?.invoke()
                         val kbRect = if (toggleKb != null && toggleKb.isBound) {
                             val kbTxt = UiTextUtils.formatKeybindChipLabel(toggleKb.encodedCode)
-                            val kw = (canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO) + 7).coerceIn(16, 40)
-                            val kr = UiRect(rightEdge - kw, rowRect.y + 4, kw, rowRect.h - 8)
-                            UiDrawPrimitives.fillRoundedRect(canvas, kr.x.toFloat(), kr.y.toFloat(), kr.w.toFloat(), kr.h.toFloat(), 3f, 0x22FFFFFF)
+                            val kw = (canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO) + 6).coerceIn(15, 38)
+                            val kr = UiRect(rightEdge - kw, rowRect.y + 3, kw, rowRect.h - 6)
+                            UiDrawPrimitives.fillRoundedRect(canvas, kr.x.toFloat(), kr.y.toFloat(), kr.w.toFloat(), kr.h.toFloat(), 2.5f, 0x1AFFFFFF)
                             val tw = canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO)
                             UiDrawPrimitives.drawMonoText(canvas, kbTxt, kr.x + (kr.w - tw) / 2f, kr.y + (kr.h - canvas.lineHeight(0.62f)) / 2f, pal.textSecondary, 0.62f)
                             rightEdge = kr.x - 3
                             kr
                         } else null
 
-                        // Feature name (tinted softly toward mod color when enabled in multi-mod view)
                         val nameX = rowRect.x + 8
                         val nameMaxW = (rightEdge - nameX - 2).coerceAtLeast(28)
-                        val nameColor = when {
-                            enabled -> pal.textPrimary
-                            rowHover -> pal.textPrimary
-                            else -> pal.textSecondary
-                        }
+                        val nameColor = if (enabled || rowHover) pal.textPrimary else pal.textSecondary
                         if (q.isNotEmpty() && feat.name.contains(q, ignoreCase = true)) {
                             UiDrawPrimitives.drawTextTruncatedHighlighted(
                                 canvas,
                                 feat.name,
                                 q,
                                 nameX.toFloat(),
-                                rowRect.y + (rowRect.h - canvas.lineHeight(0.78f)) / 2f,
+                                rowRect.y + (rowRect.h - canvas.lineHeight(0.76f)) / 2f,
                                 nameMaxW,
                                 nameColor,
-                                pal.accent,
-                                0.78f,
+                                toggleAccent,
+                                0.76f,
                                 bold = enabled,
                             )
                         } else {
-                            val clipName = UiTextUtils.truncate(feat.name, nameMaxW) { canvas.measureFontText(it, 0.78f, if (enabled) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM) }
+                            val clipName = UiTextUtils.truncate(feat.name, nameMaxW) { canvas.measureFontText(it, 0.76f, if (enabled) UiFontFamily.MEDIUM else UiFontFamily.REGULAR) }
                             canvas.drawFontText(
                                 clipName,
                                 nameX.toFloat(),
-                                rowRect.y + (rowRect.h - canvas.lineHeight(0.78f)) / 2f,
+                                rowRect.y + (rowRect.h - canvas.lineHeight(0.76f)) / 2f,
                                 nameColor,
-                                0.78f,
+                                0.76f,
                                 shadow = false,
-                                family = if (enabled) UiFontFamily.SEMIBOLD else UiFontFamily.MEDIUM,
+                                family = if (enabled) UiFontFamily.MEDIUM else UiFontFamily.REGULAR,
                             )
                         }
 
-                        // Register row click (L=toggle, R=expand settings, M=keybind capture)
                         if (hitRect.h > 0) {
                             ctx.addClick(
                                 hitRect,
                                 UiClickLayer.PANELS,
                                 onLeft = {
                                     controller.bringPanelToFront(st)
-                                    if (feat.alwaysActive) {
-                                        controller.toggleFeatureExpanded(feat)
-                                    } else {
-                                        feat.toggle()
-                                    }
+                                    if (feat.alwaysActive) controller.toggleFeatureExpanded(feat) else feat.toggle()
                                 },
                                 onRight = {
                                     controller.bringPanelToFront(st)
@@ -336,12 +286,10 @@ internal object ClickGuiPanelRenderer {
                                     controller.bringPanelToFront(st)
                                     if (feat.toggleKeybind != null && feat.setToggleKeybind != null) {
                                         controller.beginFeatureToggleKeybindCapture(feat)
-                                    } else {
-                                        controller.showToast("${feat.name} has no toggle keybind", 0xFFF59E0B.toInt())
                                     }
                                 },
                             )
-                            if (chevRect != null) {
+                            if (chevRect != null && (expanded || rowHover)) {
                                 val chHit = UiRect(chevRect.x, chevRect.y.coerceAtLeast(bodyTop), chevRect.w, (chevRect.bottom.coerceAtMost(bodyBottom) - chevRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                                 if (chHit.h > 0) {
                                     ctx.addClick(chHit, UiClickLayer.PANELS, onLeft = {
@@ -358,17 +306,12 @@ internal object ClickGuiPanelRenderer {
                                     })
                                 }
                             }
-                            if (rowHover) {
-                                val hintParts = buildList {
-                                    if (!feat.alwaysActive) add("L-Click toggle")
-                                    if (hasSettings) add("R-Click settings")
-                                    if (feat.toggleKeybind != null && feat.setToggleKeybind != null) add("M-Click bind")
-                                }
+                            if (rowHover && feat.description.isNotBlank()) {
                                 ctx.requestTooltip(
                                     title = feat.name,
-                                    subtitle = "${feat.modName} · ${if (enabled) "Enabled" else "Disabled"}",
-                                    bodyLines = if (feat.description.isNotBlank()) listOf(feat.description) else emptyList(),
-                                    hint = hintParts.joinToString(" · "),
+                                    subtitle = if (multiMod) feat.modName else null,
+                                    bodyLines = listOf(feat.description),
+                                    hint = null,
                                     avoidRect = rowRect,
                                 )
                             }
@@ -377,7 +320,6 @@ internal object ClickGuiPanelRenderer {
 
                     curY += FEATURE_ROW_H
 
-                    // Inline Settings Dropdown (smoothly clipped to dropH)
                     if (dropH > 0) {
                         val dropClipTop = max(bodyTop, curY)
                         val dropClipBot = min(bodyBottom, curY + dropH)
@@ -406,27 +348,20 @@ internal object ClickGuiPanelRenderer {
             }
 
             if (showScrollbar) {
-                UiDrawPrimitives.drawScrollbar(
-                    canvas = canvas,
-                    x = st.x + st.width - 5,
-                    y = bodyTop + 3,
-                    trackHeight = (animatedBodyH - 6).coerceAtLeast(12),
-                    scrollOffset = st.scrollOffset,
-                    maxScroll = st.maxScroll,
-                    contentHeight = totalContentH,
-                    accentArgb = panelAccent,
-                )
+                val trackH = (animatedBodyH - 4).coerceAtLeast(10)
+                val thumbH = max(14, ((animatedBodyH.toFloat() / totalContentH.coerceAtLeast(1)) * trackH).roundToInt())
+                val thumbY = bodyTop + 2 + ((st.scrollOffset.toFloat() / st.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
+                canvas.fillRect(st.x + st.width - 3, thumbY, 2, thumbH, 0x55FFFFFF)
             }
         }
 
-        // Crisp 1px SDF border around full panel silhouette
         UiDrawPrimitives.strokeRoundedRect(
             canvas,
             panelRect.x.toFloat(),
             panelRect.y.toFloat(),
             panelRect.w.toFloat(),
             panelRect.h.toFloat(),
-            8f,
+            radius,
             if (headerHover) pal.borderStrong else pal.borderSubtle,
             1f,
         )

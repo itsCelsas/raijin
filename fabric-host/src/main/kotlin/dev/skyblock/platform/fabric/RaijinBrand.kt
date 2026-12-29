@@ -31,7 +31,8 @@ object RaijinBrand {
     const val CLICKGUI_TITLE: String = "Raijin ClickGUI"
     const val PRIMARY_COMMAND: String = "raijin"
     const val SHORT_ALIAS: String = "rj"
-    val CLIENT_COMMAND_ROOTS: List<String> = listOf(PRIMARY_COMMAND, SHORT_ALIAS)
+    const val ALT_ALIAS: String = "rai"
+    val CLIENT_COMMAND_ROOTS: List<String> = listOf(PRIMARY_COMMAND, SHORT_ALIAS, ALT_ALIAS)
 
     fun <S> registerClientCommands(
         dispatcher: CommandDispatcher<S>,
@@ -44,7 +45,9 @@ object RaijinBrand {
                 .executes { actions.openClickGui(); 1 }
                 .then(literal("gui").executes { actions.openClickGui(); 1 })
                 .then(literal("keybinds").executes { actions.openKeybinds(); 1 })
+                .then(literal("binds").executes { actions.openKeybinds(); 1 })
                 .then(literal("theme").executes { actions.openTheme(); 1 })
+                .then(literal("settings").executes { actions.openTheme(); 1 })
                 .then(literal("reset").executes { actions.resetLayout(); 1 })
                 .then(literal("save").executes { actions.saveAll(); 1 })
                 .then(literal("status").executes { actions.showStatus(); 1 })

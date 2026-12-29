@@ -17,20 +17,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-enum class ThemeMaterialPreset(
-    val id: String,
-    val label: String,
-    val subtitle: String,
-    val accentRgb: Int,
-    val surfaceTint: Double,
-    val panelOpacity: Double,
-) {
-    OBSIDIAN_GLASS("obsidian", "Obsidian Glass", "Deep cobalt glass", 0x5B9CF6, 0.22, 0.92),
-    MIDNIGHT_FROST("frost", "Midnight Frost", "Translucent blur", 0x38BDF8, 0.26, 0.66),
-    CARBON_OLED("carbon", "Carbon OLED", "High-contrast dark", 0xA371F7, 0.10, 0.98),
-    SLATE_STUDIO("slate", "Slate Studio", "Balanced studio", 0x3FB950, 0.16, 0.88),
-}
-
 enum class KeybindFilterMode(val label: String) {
     ALL("All"),
     KEYBOARD("Keyboard"),
@@ -391,7 +377,7 @@ class ClickGuiController(
                         groups.add(
                             RawGroup(
                                 panelId = "mod:${mod.id}:${cat.id}",
-                                title = if (allMods.size > 1) "${cat.name} (${mod.badgeCode})" else cat.name,
+                                title = cat.name,
                                 canonical = cat.canonicalGroup,
                                 order = cat.order,
                                 modAccentRgb = mod.accentRgb,
@@ -1245,23 +1231,23 @@ class ClickGuiController(
 
         // Quick Hub actions
         items.add(
-            CommandPaletteEntry("act:theme", "Theme & Scale Studio", "Accent color, frosted glass opacity, UI scale", "Hub", null, null, UiIcon.PALETTE) {
+            CommandPaletteEntry("act:theme", "Settings", "Accent color, opacity, scale", "Hub", null, null, UiIcon.PALETTE) {
                 closeCommandPalette(); themeModalOpen = true
             }
         )
         items.add(
-            CommandPaletteEntry("act:keybinds", "Unified Keybinds", "Inspect and rebind keys across all mods", "Hub", null, null, UiIcon.KEYBIND) {
+            CommandPaletteEntry("act:keybinds", "Keybinds", "View and rebind keys", "Hub", null, null, UiIcon.KEYBIND) {
                 closeCommandPalette(); keybindsModalOpen = true
             }
         )
         items.add(
-            CommandPaletteEntry("act:reset_layout", "Reset Panel Positions", "Snap all category panels back into clean columns", "Hub", null, null, UiIcon.RESET) {
+            CommandPaletteEntry("act:reset_layout", "Reset Layout", "Reset panel positions", "Hub", null, null, UiIcon.RESET) {
                 closeCommandPalette(); resetPanelLayout()
             }
         )
         items.add(
-            CommandPaletteEntry("act:save", "Save All Mod Configs", "Flush Raijin and all integrated mod configs to disk", "Hub", null, null, UiIcon.CHECK) {
-                closeCommandPalette(); saveAll(); showToast("Saved all configs", 0xFF3FB950.toInt())
+            CommandPaletteEntry("act:save", "Save Configs", "Save Raijin and mod configs", "Hub", null, null, UiIcon.CHECK) {
+                closeCommandPalette(); saveAll(); showToast("Saved configs", 0xFF73C991.toInt())
             }
         )
 
@@ -1322,18 +1308,6 @@ class ClickGuiController(
                 else -> 2
             }
         }.take(24)
-    }
-
-    fun applyThemePreset(preset: ThemeMaterialPreset) {
-        configStore.activeThemePresetId = preset.id
-        configStore.updateTint(
-            GeneralUiTintConfig(
-                accentRgb = preset.accentRgb,
-                surfaceTintIntensity = preset.surfaceTint,
-                panelOpacity = preset.panelOpacity,
-            )
-        )
-        showToast("Applied ${preset.label}", 0xFF000000.toInt() or preset.accentRgb)
     }
 
     fun selectAccentColor(rgb: Int) {

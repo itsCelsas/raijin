@@ -1048,7 +1048,7 @@ class NoammAddonsModAdapter : OptionalModAdapter {
     }
 
     companion object {
-        const val NOAMM_ACCENT_RGB: Int = 0x38BDF8
+        const val NOAMM_ACCENT_RGB: Int = 0x5DA9E9
 
         /**
          * Required runtime class & member contract checked by JAR contract tests.

@@ -380,17 +380,17 @@ class ColorPickerPopoverState(
 
     companion object {
         val PRESET_SWATCHES: List<Int> = listOf(
-            0xFFB703, // Raijin Gold
-            0x5B9CF6, // Sky Blue
-            0xA371F7, // Violet
-            0x3FB950, // Emerald
-            0xF59E0B, // Amber
-            0xF472B6, // Rose
-            0xF85149, // Crimson
-            0x22D3EE, // Cyan
-            0xE2E8F0, // Ice White
-            0x94A3B8, // Slate
-            0x1E293B, // Midnight
+            0x7AA2F7,
+            0x5DA9E9,
+            0x9D7CD8,
+            0x73C991,
+            0xD9A05B,
+            0xE06C75,
+            0x56B6C2,
+            0xC678DD,
+            0xECECEF,
+            0x9496A1,
+            0x2B2B32,
         )
 
         fun forArgb(

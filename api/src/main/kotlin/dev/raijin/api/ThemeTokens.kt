@@ -5,8 +5,8 @@ package dev.raijin.api
  */
 data class GeneralUiTintConfig(
     val accentRgb: Int = DEFAULT_ACCENT_RGB,
-    val surfaceTintIntensity: Double = 0.22,
-    val panelOpacity: Double = 0.92,
+    val surfaceTintIntensity: Double = 0.0,
+    val panelOpacity: Double = 0.94,
 ) {
     init {
         require(surfaceTintIntensity in 0.0..1.0) { "surfaceTintIntensity must be in 0..1" }
@@ -38,14 +38,15 @@ data class GeneralUiTintConfig(
     }
 
     companion object {
-        const val DEFAULT_ACCENT_RGB: Int = 0x5B9CF6
+        const val DEFAULT_ACCENT_RGB: Int = 0x7AA2F7
         val PRESET_SWATCHES: List<Int> = listOf(
-            0x5B9CF6, // Raijin Blue
-            0xA371F7, // Violet
-            0x3FB950, // Emerald
-            0xF59E0B, // Amber
-            0xF472B6, // Rose
-            0x22D3EE, // Cyan
+            0x7AA2F7,
+            0x9D7CD8,
+            0x5DA9E9,
+            0x73C991,
+            0xE0A458,
+            0xE06C75,
+            0xC0CAF5,
         )
 
         fun withAlpha(rgb: Int, alpha: Int): Int =

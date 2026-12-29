@@ -52,8 +52,8 @@ class UnifiedDropdownClickGuiTest {
             setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             composite = AlphaComposite.SrcOver
             paint = java.awt.GradientPaint(
-                0f, 0f, Color(0x16, 0x1F, 0x31),
-                0f, (logicalH * pixelDensity).toFloat(), Color(0x0A, 0x0E, 0x16),
+                0f, 0f, Color(0x1C, 0x1D, 0x22),
+                0f, (logicalH * pixelDensity).toFloat(), Color(0x11, 0x12, 0x16),
             )
             fillRect(0, 0, logicalW * pixelDensity, logicalH * pixelDensity)
         }
@@ -145,7 +145,7 @@ class UnifiedDropdownClickGuiTest {
     private fun registerDemoMultiModSuite(configStore: RaijinHubConfigStore): DemoState {
         val state = DemoState()
 
-        val odin = raijinMod("odin", "Odin", "0.4.2", accentRgb = 0x8B5CF6, badgeCode = "OD", handlesOwnKeybinds = true) {
+        val odin = raijinMod("odin", "Odin", "0.4.2", accentRgb = 0x9D7CD8, badgeCode = "OD", handlesOwnKeybinds = true) {
             openHudEditor { state.odinHudOpened++ }
             onSave { state.odinSaved++ }
             category("Dungeon", CanonicalCategory.DUNGEONS) {
@@ -186,7 +186,7 @@ class UnifiedDropdownClickGuiTest {
             }
         }
 
-        val noamm = raijinMod("noammaddons", "NoammAddons", "1.3.8", accentRgb = 0x38BDF8, badgeCode = "NA", handlesOwnKeybinds = true) {
+        val noamm = raijinMod("noammaddons", "NoammAddons", "1.3.8", accentRgb = 0x5DA9E9, badgeCode = "NA", handlesOwnKeybinds = true) {
             openHudEditor { state.noammHudOpened++ }
             onSave { state.noammSaved++ }
             category("Dungeon", CanonicalCategory.DUNGEONS) {
@@ -266,7 +266,7 @@ class UnifiedDropdownClickGuiTest {
         var odinPlayerHeads = true
         var odinScale = 1.2
         var odinStyle = 1
-        var odinBorderColor = 0xFF8B5CF6.toInt()
+        var odinBorderColor = 0xFF9D7CD8.toInt()
         var odinHudEnabled = true
         var odinLeapEnabled = false
         var odinPrefix = "WP"
@@ -357,6 +357,7 @@ class UnifiedDropdownClickGuiTest {
         items.first { it.title == "Terminal Solver" }.onExecute()
         assertFalse(controller.commandPaletteOpen)
         assertTrue(controller.expandedFeatures.contains("noammaddons:terminal_solver"))
+        store.shutdown()
     }
 
     @Test
@@ -422,5 +423,40 @@ class UnifiedDropdownClickGuiTest {
 
         // 7. Compact narrow viewport (480x270)
         capture("07-compact-480x270", 480, 270)
+        store.shutdown()
+    }
+
+    @Test
+    fun `client commands register raigin and short aliases rj and rai`() {
+        val dispatcher = com.mojang.brigadier.CommandDispatcher<Any>()
+        var opened = 0
+        var binds = 0
+        var settings = 0
+        var lastMod: String? = null
+        dev.skyblock.platform.fabric.RaijinBrand.registerClientCommands(
+            dispatcher = dispatcher,
+            literal = { com.mojang.brigadier.builder.LiteralArgumentBuilder.literal(it) },
+            argument = { n, t -> com.mojang.brigadier.builder.RequiredArgumentBuilder.argument(n, t) },
+            actions = dev.skyblock.platform.fabric.RaijinCommandActions(
+                openClickGui = { opened++ },
+                openModFilter = { lastMod = it },
+                openKeybinds = { binds++ },
+                openTheme = { settings++ },
+            ),
+        )
+        val src = Any()
+        dispatcher.execute("raijin", src)
+        dispatcher.execute("rj", src)
+        dispatcher.execute("rai", src)
+        assertEquals(3, opened)
+
+        dispatcher.execute("rj binds", src)
+        assertEquals(1, binds)
+
+        dispatcher.execute("rj settings", src)
+        assertEquals(1, settings)
+
+        dispatcher.execute("rj mod odin", src)
+        assertEquals("odin", lastMod)
     }
 }

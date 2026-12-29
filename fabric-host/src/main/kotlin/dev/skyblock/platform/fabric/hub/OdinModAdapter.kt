@@ -961,7 +961,7 @@ class OdinModAdapter : OptionalModAdapter {
     }
 
     companion object {
-        const val ODIN_ACCENT_RGB: Int = 0x8B5CF6
+        const val ODIN_ACCENT_RGB: Int = 0x9D7CD8
 
         /**
          * Required runtime class & member contract checked by JAR contract tests.
