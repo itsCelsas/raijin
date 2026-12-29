@@ -9,6 +9,8 @@ import dev.raijin.api.UnifiedSetting
 import dev.raijin.api.raijinMod
 import dev.skyblock.platform.fabric.hub.AdapterReport
 import dev.skyblock.platform.fabric.hub.AdapterStatus
+import dev.skyblock.platform.fabric.hub.AutoArrangeDragMode
+import dev.skyblock.platform.fabric.hub.NoammAddonsModAdapter
 import dev.skyblock.platform.fabric.hub.RaijinBuiltinMod
 import dev.skyblock.platform.fabric.hub.RaijinHubConfigStore
 import org.junit.jupiter.api.AfterEach
@@ -186,7 +188,7 @@ class UnifiedDropdownClickGuiTest {
             }
         }
 
-        val noamm = raijinMod("noammaddons", "NoammAddons", "1.3.8", accentRgb = 0x5DA9E9, badgeCode = "NA", handlesOwnKeybinds = true) {
+        val noamm = raijinMod("noammaddons", "NoammAddons", "1.3.8", accentRgb = NoammAddonsModAdapter.NOAMM_ACCENT_RGB, badgeCode = "NA", handlesOwnKeybinds = true) {
             openHudEditor { state.noammHudOpened++ }
             onSave { state.noammSaved++ }
             category("Dungeon", CanonicalCategory.DUNGEONS) {
@@ -285,7 +287,7 @@ class UnifiedDropdownClickGuiTest {
     }
 
     @Test
-    fun `multi-mod dropdown panels merge in All view, switch cleanly to single mod, persist drag and collapse`(
+    fun `single-mod switcher defaults to first mod, combines mods only for search, and persists drag and collapse`(
         @TempDir tempDir: Path,
     ) {
         val cfgPath = tempDir.resolve("hub-config.json")
@@ -293,18 +295,33 @@ class UnifiedDropdownClickGuiTest {
         registerDemoMultiModSuite(store)
         val controller = ClickGuiController(store)
 
-        // All Mods merged view combines Odin Dungeon + NoammAddons Dungeon into one Dungeons panel
-        val allPanels = controller.buildPanelViewModels(960, 540)
-        val dungeonsPanel = allPanels.firstOrNull { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }
+        // Defaults cleanly to first visible mod (Odin), not a combined All view
+        assertEquals("odin", controller.resolvedModFilter())
+        val odinInitialPanels = controller.buildPanelViewModels(960, 540)
+        assertTrue(odinInitialPanels.isNotEmpty())
+        assertTrue(odinInitialPanels.all { vm -> vm.features.all { it.modId == "odin" } })
+        val dungeonsPanel = odinInitialPanels.firstOrNull { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }
         assertNotNull(dungeonsPanel)
-        assertTrue(dungeonsPanel!!.features.any { it.modId == "odin" })
-        assertTrue(dungeonsPanel.features.any { it.modId == "noammaddons" })
+
+        // Searching combines matching features across ALL installed mods (Odin + NoammAddons)
+        controller.searchQuery = "dungeon"
+        val searchPanels = controller.buildPanelViewModels(960, 540)
+        val searchDungeons = searchPanels.firstOrNull { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }
+        assertNotNull(searchDungeons)
+        assertTrue(searchDungeons!!.features.any { it.modId == "odin" })
+        assertTrue(searchDungeons.features.any { it.modId == "noammaddons" })
+        assertTrue(controller.isShowingMultipleMods())
+
+        // Clearing search returns to the active single-mod view
+        controller.searchQuery = ""
+        assertFalse(controller.isShowingMultipleMods())
 
         // Drag panel & collapse -> save -> reload fresh store & verify persisted!
-        controller.beginPanelDrag(dungeonsPanel.state, dungeonsPanel.state.x + 10.0, dungeonsPanel.state.y + 8.0)
+        val odinPanel = controller.buildPanelViewModels(960, 540).first { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }
+        controller.beginPanelDrag(odinPanel.state, odinPanel.state.x + 10.0, odinPanel.state.y + 8.0)
         controller.updateActiveDrag(250.0, 90.0, 960, 540)
         controller.endActiveDrag()
-        controller.togglePanelCollapsed(dungeonsPanel.state)
+        controller.togglePanelCollapsed(odinPanel.state)
         assertTrue(store.save())
 
         val reloadedStore = RaijinHubConfigStore(cfgPath)
@@ -320,11 +337,11 @@ class UnifiedDropdownClickGuiTest {
         val afterReset = reloadedCtrl.buildPanelViewModels(960, 540)
         assertFalse(afterReset.first { it.state.canonicalCategory == CanonicalCategory.DUNGEONS }.state.collapsed)
 
-        // Switch mod filter to Odin only -> shows Odin native categories only
-        controller.selectModFilter("odin")
-        val odinPanels = controller.buildPanelViewModels(960, 540)
-        assertTrue(odinPanels.all { vm -> vm.features.all { it.modId == "odin" } })
-        assertTrue(odinPanels.any { it.state.title == "Dungeon" })
+        // Switch mod filter to NoammAddons -> shows NoammAddons native categories only
+        controller.selectModFilter("noammaddons")
+        val noammPanels = controller.buildPanelViewModels(960, 540)
+        assertTrue(noammPanels.all { vm -> vm.features.all { it.modId == "noammaddons" } })
+        assertTrue(noammPanels.any { it.state.title == "Floor 7" })
 
         store.shutdown()
         reloadedStore.shutdown()
@@ -392,15 +409,20 @@ class UnifiedDropdownClickGuiTest {
             canvas.dispose()
         }
 
-        // 1. All Mods combined dropdown panels with inline expanded Odin & NoammAddons settings
-        capture("01-all-mods-dropdown-panels", 960, 540, 200, 120)
+        // 1. Default single-mod view (Odin) with inline expanded feature
+        capture("01-odin-dropdown-panels", 960, 540, 200, 120)
 
-        // 2. Single-mod view (Odin only)
+        // 2. Single-mod view (NoammAddons pink accent) with inline expanded settings
+        controller.selectModFilter("noammaddons")
+        capture("02-noammaddons-pink-view", 960, 540)
+
+        // 2b. Cross-mod combined search view
+        controller.searchQuery = "dungeon"
+        capture("02b-cross-mod-search", 960, 540)
+        controller.searchQuery = ""
         controller.selectModFilter("odin")
-        capture("02-odin-filter-view", 960, 540)
 
-        // 3. Keybind Capture Dialog over All Mods
-        controller.selectModFilter(RaijinHubConfigStore.MOD_FILTER_ALL)
+        // 3. Keybind Capture Dialog
         controller.beginFeatureToggleKeybindCapture(RaijinApi.findFeature("odin", "dungeon_map")!!)
         capture("03-keybind-capture-dialog", 960, 540)
         controller.cancelKeybindCapture()
@@ -416,9 +438,17 @@ class UnifiedDropdownClickGuiTest {
         capture("05-unified-keybinds-modal", 960, 540)
         controller.keybindsModalOpen = false
 
-        // 6. Theme & Scale Studio Modal (with Adapter Diagnostics)
+        // 6. Settings Modal (custom-only Accent + Scale Slider)
         controller.themeModalOpen = true
         capture("06-theme-studio-modal", 960, 540)
+
+        // 6b. Color Picker with saved custom presets
+        store.addColorPreset(0xFFF472B6.toInt())
+        store.addColorPreset(0xFF9D7CD8.toInt())
+        store.addColorPreset(0xFF22C55E.toInt())
+        controller.openThemeAccentPicker(560, 160, flipLeftX = 320)
+        capture("06b-color-picker-presets", 960, 540)
+        controller.closeColorPicker()
         controller.themeModalOpen = false
 
         // 7. Compact narrow viewport (480x270)
@@ -743,5 +773,255 @@ class UnifiedDropdownClickGuiTest {
 
         assertEquals(recordedScrims[0], recordedScrims[1], "Dragging Panel Opacity slider must not darken/lighten screen scrim")
         store.shutdown()
+    }
+
+    @Test
+    fun `crisp font manager computes exact 1-to-1 physical pixels and oversample at non-1x scales`() {
+        // Verify all 5 bundled TTF resources exist on classpath
+        for (fam in UiFontFamily.entries) {
+            val stream = RaijinCrispFontManager::class.java.getResourceAsStream(RaijinCrispFontManager.fontResourcePath(fam))
+            assertNotNull(stream, "Missing bundled font resource for $fam")
+            stream?.close()
+        }
+
+        // Exact native physical pixels for non-1x effective scales (e.g. guiScale=2 * uiScale=0.75/0.90/1.15)
+        assertEquals(12, RaijinCrispFontManager.computeTargetPhysicalPx(8.0f, 1.5f))
+        assertEquals(14, RaijinCrispFontManager.computeTargetPhysicalPx(8.0f, 1.8f))
+        assertEquals(16, RaijinCrispFontManager.computeTargetPhysicalPx(8.0f, 2.0f))
+        assertEquals(18, RaijinCrispFontManager.computeTargetPhysicalPx(8.0f, 2.3f))
+        assertEquals(27, RaijinCrispFontManager.computeTargetPhysicalPx(9.0f, 3.0f))
+
+        // TrueType parameters yield exact integer physPx = round(adjustedPt * oversample)
+        for (eff in listOf(0.75f, 0.90f, 1.15f, 1.50f, 1.80f, 2.00f, 2.30f, 2.75f, 3.00f)) {
+            val (adjPt, oversample) = RaijinCrispFontManager.computeTrueTypeParams(8.0f, eff)
+            assertEquals(eff, oversample, 0.006f)
+            assertEquals(
+                RaijinCrispFontManager.computeTargetPhysicalPx(8.0f, oversample),
+                (adjPt * oversample).roundToInt(),
+            )
+        }
+    }
+
+    @Test
+    fun `noammaddons uses pink accent and bottom dock renders 3 separate pill bars without All or Raijin tabs`(
+        @TempDir tempDir: Path,
+    ) {
+        assertEquals(0xF472B6, NoammAddonsModAdapter.NOAMM_ACCENT_RGB)
+
+        val store = RaijinHubConfigStore(tempDir.resolve("hub-dock.json"))
+        registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+        controller.reducedMotion = true
+        val renderer = ClickGuiRenderer(controller)
+        val canvas = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
+        val drawnLabels = mutableListOf<String>()
+        val spy = object : UiCanvas by canvas {
+            override fun drawFontText(
+                text: String,
+                x: Float,
+                y: Float,
+                argb: Int,
+                scale: Float,
+                shadow: Boolean,
+                family: UiFontFamily,
+            ) {
+                drawnLabels.add(text)
+                canvas.drawFontText(text, x, y, argb, scale, shadow, family)
+            }
+        }
+
+        UiMotionEngine.beginFrame()
+        renderer.render(spy, 960, 540, 0, 0)
+
+        // Bottom dock must not show "All", "Raijin", or "Reset" buttons
+        assertFalse(drawnLabels.contains("All"), "All tab should be removed from mod switcher")
+        assertFalse(drawnLabels.contains("Raijin"), "Raijin tab should be removed from mod switcher")
+        assertFalse(drawnLabels.contains("Reset"), "Reset button should be moved to Settings modal")
+        // Must show mod switcher tabs and the 3 right-pill actions
+        assertTrue(drawnLabels.contains("Odin"))
+        assertTrue(drawnLabels.contains("NoammAddons"))
+        assertTrue(drawnLabels.contains("HUD"))
+        assertTrue(drawnLabels.contains("Settings"))
+        assertTrue(drawnLabels.contains("Binds"))
+
+        // Dock pill regions at bottom row (y >= 490) must form 3 separated pills with empty gaps between them
+        val dockY = ClickGuiDockRenderer.computeDockRect(960, 540).y
+        val dockShells = renderer.clickRegions
+            .filter { it.layer == UiClickLayer.PANELS && it.rect.y == dockY && it.rect.h == 26 }
+            .map { it.rect }
+            .distinct()
+            .sortedBy { it.x }
+        assertEquals(3, dockShells.size, "Expected 3 separate bottom pill shells, got $dockShells")
+        assertTrue(dockShells[1].x > dockShells[0].right, "Left and middle pills must be separated by a gap")
+        assertTrue(dockShells[2].x > dockShells[1].right, "Middle and right pills must be separated by a gap")
+
+        canvas.dispose()
+        store.shutdown()
+    }
+
+    @Test
+    fun `clickgui scale slider previews smoothly on drag, commits on release, and custom color presets persist across pickers`(
+        @TempDir tempDir: Path,
+    ) {
+        val cfgPath = tempDir.resolve("hub-presets.json")
+        val store = RaijinHubConfigStore(cfgPath)
+        val state = registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+
+        // Dragging scale slider updates preview without mutating live scale mid-drag, then commits on release
+        assertTrue(controller.autoScale)
+        controller.beginThemeScaleSliderDrag(trackX = 100, trackWidth = 200, mouseX = 150.0) // 25% of [0.50..1.50] = 0.75
+        assertEquals(0.75, controller.pendingScalePreview!!, 0.001)
+        assertTrue(controller.autoScale, "Scale should not jump mid-drag before mouse release")
+
+        controller.updateActiveDrag(250.0, 0.0, 960, 540) // 75% of [0.50..1.50] = 1.25
+        assertEquals(1.25, controller.pendingScalePreview!!, 0.001)
+        controller.endActiveDrag()
+        assertFalse(controller.autoScale)
+        assertEquals(1.25, controller.clickGuiScale, 0.001)
+
+        // Reset back to Auto
+        controller.setAutoScale()
+        assertTrue(controller.autoScale)
+
+        // Save custom color presets from Theme Accent picker and verify they persist & apply in a mod feature Color picker
+        controller.openThemeAccentPicker(300, 140)
+        val picker1 = controller.colorPickerPopover!!
+        picker1.setFromArgb(0xFFF472B6.toInt())
+        controller.applyColorPickerArgb(picker1.currentArgb())
+        controller.saveCurrentColorPreset()
+        picker1.setFromArgb(0xFF38BDF8.toInt())
+        controller.saveCurrentColorPreset()
+        controller.closeColorPicker()
+
+        assertEquals(listOf(0xFF38BDF8.toInt(), 0xFFF472B6.toInt()), store.savedColorPresets.toList())
+        assertTrue(store.save())
+
+        // Reload store from disk and open a feature's Color setting picker -> same saved presets available!
+        val reloaded = RaijinHubConfigStore(cfgPath)
+        assertEquals(listOf(0xFF38BDF8.toInt(), 0xFFF472B6.toInt()), reloaded.savedColorPresets.toList())
+
+        val reloadedCtrl = ClickGuiController(reloaded)
+        val borderSetting = RaijinApi.findFeature("odin", "dungeon_map")!!
+            .settings().filterIsInstance<UnifiedSetting.Color>().first()
+        reloadedCtrl.openColorPicker("odin", "dungeon_map", borderSetting, 300, 140, 120)
+        val layout = reloadedCtrl.colorPickerPopover!!.computeLayout(960, 540, 502, reloaded.savedColorPresets)
+        assertEquals(2, layout.savedPresetRects.size)
+
+        // Apply saved preset and remove one preset
+        reloadedCtrl.colorPickerPopover!!.setFromArgb(layout.savedPresetRects[1].second)
+        reloadedCtrl.applyColorPickerArgb(reloadedCtrl.colorPickerPopover!!.currentArgb())
+        assertEquals(0xFFF472B6.toInt(), state.odinBorderColor)
+
+        reloadedCtrl.removeColorPreset(0xFF38BDF8.toInt())
+        assertEquals(listOf(0xFFF472B6.toInt()), reloaded.savedColorPresets.toList())
+
+        store.shutdown()
+        reloaded.shutdown()
+    }
+
+    @Test
+    fun `overlapping panels isolate clicks and hover tooltips to the topmost panel`(
+        @TempDir tempDir: Path,
+    ) {
+        val store = RaijinHubConfigStore(tempDir.resolve("hub-overlap.json"))
+        val state = registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+        controller.reducedMotion = true
+        val renderer = ClickGuiRenderer(controller)
+        val canvas = BufferedImageUiCanvas(960, 540, pixelDensity = 1)
+
+        // Move Render panel directly on top of Dungeon panel (with auto-arrange off so manual overlap sticks)
+        val panels = controller.buildPanelViewModels(960, 540)
+        controller.autoArrangePanels = false
+        val dungeonPanel = panels.first { it.state.title == "Dungeon" }.state
+        val renderPanel = panels.first { it.state.title == "Render" }.state
+        renderPanel.userPositioned = true
+        renderPanel.x = dungeonPanel.x
+        renderPanel.y = dungeonPanel.y
+        controller.bringPanelToFront(renderPanel)
+
+        val beforeMapEnabled = state.odinMapEnabled
+        val clickX = dungeonPanel.x + 20.0
+        val clickY = dungeonPanel.y + ClickGuiPanelRenderer.HEADER_H + 8.0
+        UiMotionEngine.beginFrame()
+        renderer.render(canvas, 960, 540, clickX.roundToInt(), clickY.roundToInt())
+
+        // Clicking on Render panel's row must NOT toggle Dungeon Map underneath it
+        renderer.handleMouseClicked(clickX, clickY, UiInputMapping.LOGICAL_LEFT)
+        assertEquals(beforeMapEnabled, state.odinMapEnabled, "Front panel must block clicks from reaching overlapped panel underneath")
+
+        canvas.dispose()
+        store.shutdown()
+    }
+
+    @Test
+    fun `auto arrange toggle and drag behavior modes lock or disable auto arrange and persist`(
+        @TempDir tempDir: Path,
+    ) {
+        val cfgPath = tempDir.resolve("hub-auto-arrange.json")
+        val store = RaijinHubConfigStore(cfgPath)
+        registerDemoMultiModSuite(store)
+        val controller = ClickGuiController(store)
+
+        // Default: Auto Arrange ON, Drag Mode = TURN_OFF_AUTO_ARRANGE
+        assertTrue(controller.autoArrangePanels)
+        assertEquals(AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE, controller.autoArrangeDragMode)
+
+        // Mode 1: DISABLE_DRAGGING prevents dragging while Auto Arrange is ON
+        controller.autoArrangeDragMode = AutoArrangeDragMode.DISABLE_DRAGGING
+        val initialPanels = controller.buildPanelViewModels(960, 540)
+        val dungeon = initialPanels.first { it.state.title == "Dungeon" }.state
+        val origX = dungeon.x
+        val origY = dungeon.y
+
+        controller.beginPanelDrag(dungeon, dungeon.x + 10.0, dungeon.y + 8.0)
+        assertEquals(null, controller.activeDrag, "Dragging must be disabled when Auto Arrange is ON with DISABLE_DRAGGING")
+        controller.updateActiveDrag(400.0, 200.0, 960, 540)
+        controller.endActiveDrag()
+        assertEquals(origX, dungeon.x)
+        assertEquals(origY, dungeon.y)
+        assertTrue(controller.autoArrangePanels)
+
+        // Mode 2: TURN_OFF_AUTO_ARRANGE allows dragging and automatically turns Auto Arrange OFF while keeping other panels in place
+        controller.autoArrangeDragMode = AutoArrangeDragMode.TURN_OFF_AUTO_ARRANGE
+        val renderPanel = initialPanels.first { it.state.title == "Render" }.state
+        val renderOrigX = renderPanel.x
+        val renderOrigY = renderPanel.y
+
+        controller.beginPanelDrag(dungeon, dungeon.x + 10.0, dungeon.y + 8.0)
+        assertFalse(controller.autoArrangePanels, "Dragging with TURN_OFF_AUTO_ARRANGE must turn Auto Arrange OFF")
+        controller.updateActiveDrag(320.0, 140.0, 960, 540)
+        controller.endActiveDrag()
+        assertEquals(310, dungeon.x)
+        assertEquals(132, dungeon.y)
+
+        // With Auto Arrange OFF, resizing viewport does NOT re-arrange existing panels
+        val afterResize = controller.buildPanelViewModels(1280, 720)
+        val dungeonAfter = afterResize.first { it.state.title == "Dungeon" }.state
+        val renderAfter = afterResize.first { it.state.title == "Render" }.state
+        assertEquals(310, dungeonAfter.x)
+        assertEquals(132, dungeonAfter.y)
+        assertEquals(renderOrigX, renderAfter.x)
+        assertEquals(renderOrigY, renderAfter.y)
+
+        // Turning Auto Arrange back ON immediately auto-arranges all panels again
+        controller.autoArrangePanels = true
+        val reArranged = controller.buildPanelViewModels(960, 540)
+        val dungeonReArranged = reArranged.first { it.state.title == "Dungeon" }.state
+        assertEquals(origX, dungeonReArranged.x)
+        assertEquals(origY, dungeonReArranged.y)
+
+        // Persist settings across reload
+        controller.autoArrangePanels = false
+        controller.autoArrangeDragMode = AutoArrangeDragMode.DISABLE_DRAGGING
+        assertTrue(store.save())
+
+        val reloadedStore = RaijinHubConfigStore(cfgPath)
+        assertFalse(reloadedStore.autoArrangePanels)
+        assertEquals(AutoArrangeDragMode.DISABLE_DRAGGING, reloadedStore.autoArrangeDragMode)
+
+        store.shutdown()
+        reloadedStore.shutdown()
     }
 }

@@ -8,11 +8,11 @@ import dev.skyblock.platform.fabric.hub.AdapterStatus
 import dev.skyblock.platform.fabric.hub.ModAdapterRegistry
 import dev.skyblock.platform.fabric.hub.NoammAddonsModAdapter
 import dev.skyblock.platform.fabric.hub.OdinModAdapter
-import dev.skyblock.platform.fabric.hub.RaijinBuiltinMod
 import dev.skyblock.platform.fabric.hub.RaijinHubConfigStore
 import dev.skyblock.platform.fabric.ui.ClickGuiController
 import dev.skyblock.platform.fabric.ui.ClickGuiScreen
 import dev.skyblock.platform.fabric.ui.GuiGraphicsUiCanvas
+import dev.skyblock.platform.fabric.ui.RaijinCrispFontManager
 import dev.skyblock.platform.fabric.ui.UiSurfaceTextureAtlas
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback
@@ -83,24 +83,6 @@ object SkyblockPlatformMod : ClientModInitializer {
             themeTintProvider = configStore,
         )
 
-        // Register built-in Raijin Hub settings mod via public DSL
-        RaijinApi.registerMod(
-            RaijinBuiltinMod.create(
-                configStore = configStore,
-                onResetLayout = { clickGuiController.resetPanelLayout() },
-                onOpenTheme = {
-                    clickGuiController.closeAllOverlays()
-                    clickGuiController.themeModalOpen = true
-                    openClickGui()
-                },
-                onOpenKeybinds = {
-                    clickGuiController.closeAllOverlays()
-                    clickGuiController.keybindsModalOpen = true
-                    openClickGui()
-                },
-            )
-        )
-
         // Discover external Fabric mods implementing the `"raijin"` custom entrypoint
         discoverPublicApiEntrypoints()
 
@@ -131,13 +113,9 @@ object SkyblockPlatformMod : ClientModInitializer {
                     openClickGui = { openClickGui() },
                     openModFilter = { modId ->
                         ensureAdaptersLoaded()
-                        val matched = if (modId.equals("all", ignoreCase = true)) {
-                            RaijinHubConfigStore.MOD_FILTER_ALL
-                        } else {
-                            RaijinApi.mods().firstOrNull {
-                                it.id.equals(modId, ignoreCase = true) || it.name.equals(modId, ignoreCase = true)
-                            }?.id
-                        }
+                        val matched = RaijinApi.mods().firstOrNull {
+                            it.id.equals(modId, ignoreCase = true) || it.name.equals(modId, ignoreCase = true)
+                        }?.id
                         if (matched != null) {
                             clickGuiController.selectModFilter(matched)
                             openClickGui()
@@ -174,7 +152,7 @@ object SkyblockPlatformMod : ClientModInitializer {
                         displayLocalChat("${RaijinBrand.CHAT_PREFIX} /rj (or /raijin, /rai) [gui|mod <id>|binds|settings|reset|save|status]")
                     },
                     modSuggestions = {
-                        listOf("all") + RaijinApi.mods().map { it.id }
+                        RaijinApi.mods().map { it.id }
                     },
                 ),
             )
@@ -184,12 +162,14 @@ object SkyblockPlatformMod : ClientModInitializer {
             Identifier.fromNamespaceAndPath(MOD_ID, "ui_atlas_reload"),
             ResourceManagerReloadListener {
                 UiSurfaceTextureAtlas.release()
+                RaijinCrispFontManager.closeAll()
                 GuiGraphicsUiCanvas.clearTextCaches()
             },
         )
 
         ClientLifecycleEvents.CLIENT_STOPPING.register {
             UiSurfaceTextureAtlas.release()
+            RaijinCrispFontManager.closeAll()
             RaijinApi.saveAll()
             configStore.shutdown()
         }
