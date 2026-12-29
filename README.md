@@ -4,9 +4,9 @@
 
 # Raijin
 
-Unified ClickGUI Hub for Fabric 26.3.
+WIP Unified ClickGUI Hub for Fabric 26.3.
 
-Raijin combines multiple installed SkyBlock mods into one cohesive dropdown-panel ClickGUI styled with Raijin's dark glass design system, FreeType Inter and GeistMono typography, 48-icon vector atlas, `Ctrl+K` command palette, and mouse-aware Keybind Capture Dialog.
+Raijin combines multiple installed SkyBlock mods into one cohesive ClickGUI.
 
 ## Supported Mods and Public API
 
