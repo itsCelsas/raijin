@@ -1,34 +1,26 @@
 package dev.skyblock.platform.fabric.ui
 
-import dev.skyblock.platform.registry.RegistryRelease
-import kotlin.math.roundToInt
-
 /**
- * Modular coordinator for Raijin's 2040 Command Center ClickGUI.
- * Delegates all pane rendering to focused sub-renderers:
- * - [ClickGuiSidebarRenderer]
- * - [ClickGuiFeatureGridRenderer]
- * - [ClickGuiInspectorRenderer]
- * - [ClickGuiWorkspacePanesRenderer]
- * - [ClickGuiOverlaysRenderer]
+ * Coordinator for Raijin's Unified Dropdown-Panel ClickGUI.
+ *
+ * Renders:
+ * 1. Vulkan/OpenGL backdrop blur + translucent dark scrim
+ * 2. Classic draggable, collapsible vertical Category Panels with inline feature settings dropdowns
+ * 3. Floating bottom-center Raijin Command Dock (mod filters, live search, Ctrl+K, HUD, Keybinds, Theme, Reset)
+ * 4. Elevated popovers, modals, Command Palette, Keybind Capture Dialog, and Toasts
+ * 5. Floating smart hover tooltip
  */
 class ClickGuiRenderer(
     private val controller: ClickGuiController,
-    private val modulesController: ModulesOverlayController,
-    private val modalController: SecurityModalController,
-    private val runningMcVersion: String = "26.3",
-    private val onOpenHudEditor: () -> Unit = {},
-    private val onInstallRelease: (RegistryRelease, String?) -> Unit = { _, _ -> },
     private val onPlaySound: (String) -> Unit = {},
-    private val onToggleDevOverlay: (Boolean) -> Unit = {},
     private val onCopyText: (String) -> Unit = {},
-    private val devController: DevOverlayController? = null,
 ) {
     internal data class ClickRegion(
         val rect: UiRect,
         val layer: UiClickLayer,
         val onLeft: () -> Unit,
         val onRight: (() -> Unit)? = null,
+        val onMiddle: (() -> Unit)? = null,
         val keepsActiveTextEdit: Boolean = false,
         val cancelsActiveTextEditOnRight: Boolean = false,
     )
@@ -54,14 +46,7 @@ class ClickGuiRenderer(
 
     private val frameCtx = ClickGuiFrameContext(
         controller = controller,
-        modulesController = modulesController,
-        modalController = modalController,
-        devController = devController,
-        runningMcVersion = runningMcVersion,
-        onOpenHudEditor = onOpenHudEditor,
-        onInstallRelease = onInstallRelease,
         onPlaySound = onPlaySound,
-        onToggleDevOverlay = onToggleDevOverlay,
         onCopyText = onCopyText,
         clickRegions = clickRegions,
         scrollZones = scrollZones,
@@ -69,133 +54,43 @@ class ClickGuiRenderer(
         setSearchFocused = { searchFocused = it },
     )
 
-    fun computeShellRect(viewportWidth: Int, viewportHeight: Int): UiRect =
-        ClickGuiLayoutMath.computeShellRect(viewportWidth, viewportHeight)
-
-    private fun currentActiveLayer(): UiClickLayer {
-        if (controller.commandPaletteOpen || modalController.activeModal != null) return UiClickLayer.SECURITY_MODAL
-        if (controller.capturingKeybind != null) return UiClickLayer.KEYBIND_MODAL
-        return controller.activeInputLayer(modalActive = false)
-    }
-
     private fun isPopoverLayer(layer: UiClickLayer): Boolean =
         layer == UiClickLayer.COLOR_PICKER ||
             layer == UiClickLayer.DROPDOWN_POPOVER ||
-            layer == UiClickLayer.PROVIDER_POPOVER ||
-            layer == UiClickLayer.PROFILE_POPOVER
+            layer == UiClickLayer.COLOR_CODE_POPOVER ||
+            layer == UiClickLayer.SOUND_POPOVER ||
+            layer == UiClickLayer.HUD_PICKER_POPOVER
 
     fun render(canvas: UiCanvas, viewportWidth: Int, viewportHeight: Int, mouseX: Int, mouseY: Int) {
         clickRegions.clear()
         scrollZones.clear()
-        frameCtx.cachedCategoryRows.clear()
         frameCtx.pendingTooltip = null
-        frameCtx.canvas = canvas
         frameCtx.viewportWidth = viewportWidth
         frameCtx.viewportHeight = viewportHeight
         frameCtx.mouseX = mouseX
         frameCtx.mouseY = mouseY
-        frameCtx.activeLayer = currentActiveLayer()
-        controller.layoutForViewport(viewportWidth, viewportHeight)
+        frameCtx.activeLayer = controller.activeInputLayer()
+        frameCtx.dockRect = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight)
 
-        val cfg = controller.runtime.currentConfig()
-        val pal = RaijinPalette.from(controller.runtime.currentTokens(), cfg.panelOpacity, cfg.surfaceTintIntensity)
+        val cfg = controller.configStore.currentConfig()
+        val pal = RaijinPalette.from(controller.configStore.currentTokens(), cfg.panelOpacity, cfg.surfaceTintIntensity)
         frameCtx.palette = pal
 
-        // 1. Real Vulkan/OpenGL backdrop blur + translucent scrim tuned to panelOpacity
+        // 1. Real backdrop blur + dark scrim
         canvas.blurBackdrop()
         canvas.fillGradient(0, 0, viewportWidth, viewportHeight, pal.scrimTop, pal.scrimBottom)
 
-        // 2. Unified Glass Command Center Shell (seamless contiguous rail + divider + content pane)
-        val shell = computeShellRect(viewportWidth, viewportHeight)
-        val railW = ClickGuiLayoutMath.railWidthFor(shell.w)
-        val railRect = UiRect(shell.x, shell.y, railW, shell.h)
-        val contentRect = UiRect(shell.x + railW + 1, shell.y, (shell.w - railW - 1).coerceAtLeast(120), shell.h)
-        frameCtx.shellRect = shell
-        frameCtx.railRect = railRect
-        frameCtx.contentRect = contentRect
+        // 2. Draggable, Collapsible Category Dropdown Panels
+        val panels = controller.buildPanelViewModels(viewportWidth, viewportHeight)
+        ClickGuiPanelRenderer.renderAllPanels(frameCtx, canvas, panels)
 
-        UiDrawPrimitives.drawSoftShadow(
-            canvas,
-            shell.x.toFloat(),
-            shell.y.toFloat(),
-            shell.w.toFloat(),
-            shell.h.toFloat(),
-            12f,
-            offsetY = 8f,
-            spread = 16f,
-            maxAlpha = 0x84,
-        )
-        // Left navigation rail (rounded left corners only — zero scissor split seam!)
-        UiDrawPrimitives.fillRoundedRect(
-            canvas,
-            railRect.x.toFloat(),
-            railRect.y.toFloat(),
-            railRect.w.toFloat(),
-            railRect.h.toFloat(),
-            11f,
-            pal.railBg,
-            roundTop = true,
-            roundBottom = true,
-            roundLeft = true,
-            roundRight = false,
-        )
-        // Contiguous 1px vertical divider between rail and content pane
-        canvas.fillRect(shell.x + railW, shell.y + 1, 1, shell.h - 2, pal.borderSubtle)
-        // Right main content surface (rounded right corners only)
-        UiDrawPrimitives.fillRoundedRect(
-            canvas,
-            contentRect.x.toFloat(),
-            contentRect.y.toFloat(),
-            contentRect.w.toFloat(),
-            contentRect.h.toFloat(),
-            11f,
-            pal.shellBg,
-            roundTop = true,
-            roundBottom = true,
-            roundLeft = false,
-            roundRight = true,
-        )
-        // Analytical SDF-clipped top-edge specular glass sheen (zero corner overhang or hard cutoff)
-        canvas.fillRoundedTopSheen(
-            shell.x.toFloat(),
-            shell.y.toFloat(),
-            shell.w.toFloat(),
-            26f,
-            11f,
-            0x18FFFFFF,
-            roundTop = true,
-            roundLeft = true,
-            roundRight = true,
-        )
-        UiDrawPrimitives.strokeRoundedRect(
-            canvas,
-            shell.x.toFloat(),
-            shell.y.toFloat(),
-            shell.w.toFloat(),
-            shell.h.toFloat(),
-            11f,
-            pal.borderStrong,
-            1f,
-        )
+        // 3. Floating Bottom Raijin Command Dock (drawn above panels so it's always reachable)
+        ClickGuiDockRenderer.render(frameCtx, canvas)
 
-        // 3. Sidebar Navigation Rail (always accessible when no modal/popover blocks it)
-        ClickGuiSidebarRenderer.render(frameCtx, canvas)
-
-        // 4. Active Main Content Pane
-        val inspected = controller.expandedFeatureKey
-        when {
-            controller.modulesOverlayOpen -> ClickGuiWorkspacePanesRenderer.renderModules(frameCtx, canvas)
-            controller.devConsoleOpen -> ClickGuiWorkspacePanesRenderer.renderDevProfiler(frameCtx, canvas)
-            controller.themeViewOpen -> ClickGuiWorkspacePanesRenderer.renderThemeStudio(frameCtx, canvas)
-            controller.keybindsViewOpen -> ClickGuiWorkspacePanesRenderer.renderKeybinds(frameCtx, canvas)
-            inspected != null -> ClickGuiInspectorRenderer.render(frameCtx, canvas, inspected.first, inspected.second)
-            else -> ClickGuiFeatureGridRenderer.render(frameCtx, canvas)
-        }
-
-        // 5. Elevated Popovers, Command Palette, Modals & Toast Queue
+        // 4. Elevated Popovers, Modals, Command Palette, Keybind Capture Dialog & Toasts
         ClickGuiOverlaysRenderer.renderAllOverlays(frameCtx, canvas)
 
-        // 6. Floating Smart Tooltip (drawn topmost so nothing ever clips it)
+        // 5. Smart Floating Tooltip (topmost)
         frameCtx.pendingTooltip?.let { tip ->
             UiDrawPrimitives.drawTooltip(
                 canvas = canvas,
@@ -214,33 +109,22 @@ class ClickGuiRenderer(
     }
 
     fun handleMouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
-        val activeLayer = currentActiveLayer()
-
-        // Find topmost hit region in the active layer (reverse order = topmost painted element first)
+        val activeLayer = controller.activeInputLayer()
         val hit = clickRegions.asReversed().firstOrNull { region ->
             region.layer == activeLayer && region.rect.contains(mouseX, mouseY)
         }
 
-        // Clicking outside an active popover dismisses it cleanly
         if (hit == null && isPopoverLayer(activeLayer)) {
-            val edit = controller.activeTextEdit
-            if (edit != null) {
-                if (edit.isNewProfileDraft || edit.isProfileRenameDraft || edit.isProfileImportDraft) {
-                    controller.cancelTextEdit()
-                } else {
-                    controller.commitTextEdit()
-                }
-            }
+            if (controller.activeTextEdit != null) controller.commitTextEdit()
+            if (activeLayer == UiClickLayer.COLOR_PICKER) controller.closeColorPicker()
             controller.closePopovers()
             return true
         }
 
-        // Manage focus & active inline text edit cleanly BEFORE firing callbacks
         if (controller.activeTextEdit != null) {
-            val keep = button == 0 && hit?.keepsActiveTextEdit == true
-            val cancelOnRight = button == 1 && (hit?.cancelsActiveTextEditOnRight == true || hit?.onRight != null)
+            val keep = button == UiInputMapping.LOGICAL_LEFT && hit?.keepsActiveTextEdit == true
+            val cancelOnRight = button == UiInputMapping.LOGICAL_RIGHT && (hit?.cancelsActiveTextEditOnRight == true || hit?.onRight != null)
             if (cancelOnRight) {
-                // Cancel WITHOUT spurious intermediate commit before right-click reset!
                 controller.cancelTextEdit()
             } else if (!keep) {
                 controller.commitTextEdit()
@@ -252,28 +136,25 @@ class ClickGuiRenderer(
             }
         }
 
-        // Clear search focus if clicking elsewhere
         if (hit == null || !hit.keepsActiveTextEdit) {
-            if (activeLayer == UiClickLayer.COLUMNS) {
-                // Keep search focus only when clicking inside the search box itself (which sets it back to true in onLeft)
-                searchFocused = false
-                controller.inspectorSearchFocused = false
-                controller.keybindsSearchFocused = false
-            }
-            if (activeLayer == UiClickLayer.MODULES_OVERLAY) {
-                modulesController.searchFocused = false
-            }
+            if (activeLayer == UiClickLayer.PANELS) searchFocused = false
+            if (activeLayer == UiClickLayer.KEYBINDS_MODAL) controller.keybindsSearchFocused = false
         }
 
         if (hit == null) return false
         return when (button) {
-            0 -> {
+            UiInputMapping.LOGICAL_LEFT -> {
                 hit.onLeft()
                 true
             }
-            1 -> {
+            UiInputMapping.LOGICAL_RIGHT -> {
                 val r = hit.onRight ?: return false
                 r()
+                true
+            }
+            UiInputMapping.LOGICAL_MIDDLE -> {
+                val m = hit.onMiddle ?: return false
+                m()
                 true
             }
             else -> false
@@ -288,7 +169,7 @@ class ClickGuiRenderer(
     }
 
     fun handleMouseScrolled(mouseX: Double, mouseY: Double, deltaY: Double): Boolean {
-        val activeLayer = currentActiveLayer()
+        val activeLayer = controller.activeInputLayer()
         val zone = scrollZones.asReversed().firstOrNull { it.layer == activeLayer && it.rect.contains(mouseX, mouseY) }
         return zone?.onScroll?.invoke(deltaY) ?: false
     }

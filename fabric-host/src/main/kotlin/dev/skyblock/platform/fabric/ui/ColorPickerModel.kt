@@ -1,6 +1,6 @@
 package dev.skyblock.platform.fabric.ui
 
-import dev.skyblock.platform.sdk.ColorField
+import dev.raijin.api.UnifiedSetting
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -141,10 +141,10 @@ object ColorMath {
 }
 
 sealed interface ColorPickerTarget {
-    data class FeatureColor(
-        val moduleId: String,
+    data class SettingColor(
+        val modId: String,
         val featureId: String,
-        val field: ColorField,
+        val setting: UnifiedSetting.Color,
     ) : ColorPickerTarget
 
     data object ThemeAccent : ColorPickerTarget

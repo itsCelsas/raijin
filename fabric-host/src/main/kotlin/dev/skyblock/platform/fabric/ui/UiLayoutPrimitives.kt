@@ -40,15 +40,16 @@ data class UiRect(
  * Exclusive top-most input layer so overlays/modals never leak clicks to underlying columns.
  */
 enum class UiClickLayer {
-    COLUMNS,
+    PANELS,
     DROPDOWN_POPOVER,
     COLOR_PICKER,
-    PROVIDER_POPOVER,
-    PROFILE_POPOVER,
-    DEV_CONSOLE,
-    MODULES_OVERLAY,
+    COLOR_CODE_POPOVER,
+    SOUND_POPOVER,
+    HUD_PICKER_POPOVER,
+    THEME_MODAL,
+    KEYBINDS_MODAL,
     KEYBIND_MODAL,
-    SECURITY_MODAL,
+    COMMAND_PALETTE,
 }
 
 /**

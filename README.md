@@ -4,29 +4,18 @@
 
 # Raijin
 
-Your home for everything SkyBlock.
+Unified ClickGUI Hub for Fabric 26.3.
 
-Raijin is a Fabric modding platform for modern Hypixel SkyBlock. It runs Kotlin and Java modules inside bytecode-verified isolated classloaders with per-feature crash circuit breakers, localhost hot reload, feature-first provider switching, a unified ClickGUI and HUD editor, and Git-backed OIDC provenance verification.
+Raijin combines multiple installed SkyBlock mods into one cohesive dropdown-panel ClickGUI styled with Raijin's dark glass design system, FreeType Inter and GeistMono typography, 48-icon vector atlas, `Ctrl+K` command palette, and mouse-aware Keybind Capture Dialog.
 
-## In-Game Commands and Keybinds
+## Supported Mods and Public API
 
-- `/raijin` (or `/sbplatform`) opens the unified ClickGUI. Subcommands: `gui`, `hud`, `modules`, `dev`, `reload`.
-- `Right Shift` opens the Raijin ClickGUI.
-- `Ctrl + R` hot-reloads the active local development module without restarting Minecraft.
+- **Odin** (`odin`): Optional zero-hard-dependency adapter reading `ModuleManager`, all `impl/*` settings, dynamic `DropdownSetting` visibility, `HudManager`, and saving through `ModuleConfig.save()`.
+- **NoammAddons** (`noammaddons`): Optional zero-hard-dependency adapter reading `FeatureManager`, all `config/types/*` settings (including range sliders, color codes, multi-checkboxes, sound pickers, and sections), `HudEditorScreen`, and saving through `ConfigManager.save()`.
+- **Future Mods (`:api` / `dev.raijin.api`)**: Lightweight, zero-reflection Kotlin/Java API with Fabric `"raijin"` entrypoint discovery (`RaijinEntrypoint`) and programmatic `RaijinApi.registerMod(...)` / `raijinMod { ... }` DSL.
 
-## Brand Assets
+## In-Game Commands and Controls
 
-- [assets/logo.svg](assets/logo.svg)
-- [assets/icon.svg](assets/icon.svg)
-- [assets/logo-dark.png](assets/logo-dark.png)
-- [assets/logo-icon.png](assets/logo-icon.png)
-
-## Documentation
-
-- [Raijin Platform Specification](docs/spec.md)
-- ClickGUI UI Mockups:
-  - [01 Feature Catalog ClickGUI](docs/ui/01-feature-catalog-clickgui.svg)
-  - [02 Modules and Packs Browser](docs/ui/02-modules-browser-clickgui.svg)
-  - [03 Unified HUD Editor Overlay](docs/ui/03-hud-editor-overlay.svg)
-  - [04 Permission Prompt and Alpha Mixin Warning](docs/ui/04-permission-prompt-and-alpha-warning.svg)
-  - [05 Dev Console and Crash Isolation](docs/ui/05-dev-console-crash-isolation.svg)
+- `Right Shift` or `/raijin` (`/rj`) opens the Unified ClickGUI.
+- Subcommands: `/raijin [gui|mod <id>|keybinds|theme|reset|save|status|help]`.
+- Drag panel headers to move, right-click panel headers to collapse, left-click features to toggle, right-click features to expand inline settings, middle-click features to bind keys, and press `Ctrl+K` for the global Command Palette.

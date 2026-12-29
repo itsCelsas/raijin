@@ -11,11 +11,6 @@ pluginManagement {
 rootProject.name = "raijin"
 
 include(
-    ":sdk",
-    ":registry",
-    ":runtime",
+    ":api",
     ":fabric-host",
-    ":examples:community-dungeon-core",
-    ":examples:acme-dungeons",
-    ":examples:odin-map-port",
 )
