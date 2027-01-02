@@ -60,7 +60,6 @@ internal object KeybindCaptureDialog {
             controller.cancelKeybindCapture()
         })
 
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 5f, offsetY = 4f, spread = 8f, maxAlpha = 0x6E)
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 5f, pal.popoverBg)
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), 5f, pal.borderStrong, 1f)
         ctx.addClick(r, UiClickLayer.KEYBIND_MODAL, onLeft = {})
@@ -72,7 +71,11 @@ internal object KeybindCaptureDialog {
 
         // Header
         val closeR = UiRect(r.right - pad - 14, curY, 14, 14)
-        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, if (closeR.contains(mx, my)) pal.textPrimary else pal.textMuted)
+        val closeHov = closeR.contains(mx, my)
+        if (closeHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, closeR.x.toFloat(), closeR.y.toFloat(), closeR.w.toFloat(), closeR.h.toFloat(), 3f, 0x1AFFFFFF)
+        }
+        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, if (closeHov) pal.textPrimary else pal.textMuted)
         ctx.addClick(closeR, UiClickLayer.KEYBIND_MODAL, onLeft = { controller.cancelKeybindCapture() })
 
         val titleClip = UiTextUtils.truncate(modal.featureName, innerW - 20) { canvas.measureFontText(it, 0.84f, UiFontFamily.SEMIBOLD) }
@@ -103,7 +106,17 @@ internal object KeybindCaptureDialog {
             canvas.drawFontText(msgClip, innerX.toFloat(), (curY + 2).toFloat(), 0xFFE06C75.toInt(), 0.68f, shadow = false, family = UiFontFamily.REGULAR)
             if (isStaged) {
                 val br = UiRect(innerX + innerW - btnW, curY - 1, btnW, 15)
-                UiDrawPrimitives.drawActionButton(canvas, br, "Bind anyway", 0xFF8C2D35.toInt(), 0xFFE06C75.toInt(), 0xFFFFFFFF.toInt(), 2.5f, 0.66f)
+                val bHov = br.contains(mx, my)
+                UiDrawPrimitives.drawActionButton(
+                    canvas,
+                    br,
+                    "Bind anyway",
+                    if (bHov) 0xFFA63640.toInt() else 0xFF8C2D35.toInt(),
+                    0xFFE06C75.toInt(),
+                    0xFFFFFFFF.toInt(),
+                    2.5f,
+                    0.66f,
+                )
                 ctx.addClick(br, UiClickLayer.KEYBIND_MODAL, onLeft = { controller.confirmConflictingKeybind() })
             }
             curY += 18

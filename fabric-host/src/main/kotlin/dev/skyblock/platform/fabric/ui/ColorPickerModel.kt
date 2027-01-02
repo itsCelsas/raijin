@@ -161,6 +161,7 @@ data class ColorPickerLayout(
     val svBoxRect: UiRect,
     val hueBarRect: UiRect,
     val alphaBarRect: UiRect?,
+    val previewSwatchRect: UiRect,
     val hexBoxRect: UiRect,
     val copyBtnRect: UiRect,
     val resetBtnRect: UiRect,
@@ -223,6 +224,7 @@ class ColorPickerPopoverState(
         alpha = (norm * 255.0).roundToInt().coerceIn(0, 255)
         val argb = currentArgb()
         hexBuffer = ColorMath.formatHex(argb, allowAlpha)
+        hexCaret.syncToEnd(hexBuffer)
         return argb
     }
 
@@ -343,10 +345,13 @@ class ColorPickerPopoverState(
         }
 
         val hexY = (alphaRect?.bottom ?: hueRect.bottom) + 8
-        val resetW = 36
-        val copyW = 40
-        val hexW = (innerW - resetW - copyW - 8).coerceAtLeast(56)
-        val hexRect = UiRect(innerX, hexY, hexW, hexRowH)
+        val previewSize = hexRowH
+        val previewRect = UiRect(innerX, hexY, previewSize, hexRowH)
+        val resetW = 34
+        val copyW = 38
+        val hexX = previewRect.right + 4
+        val hexW = (innerX + innerW - hexX - resetW - copyW - 8).coerceAtLeast(52)
+        val hexRect = UiRect(hexX, hexY, hexW, hexRowH)
         val copyRect = UiRect(hexRect.right + 4, hexY, copyW, hexRowH)
         val resetRect = UiRect(copyRect.right + 4, hexY, resetW, hexRowH)
 
@@ -378,6 +383,7 @@ class ColorPickerPopoverState(
             svBoxRect = svRect,
             hueBarRect = hueRect,
             alphaBarRect = alphaRect,
+            previewSwatchRect = previewRect,
             hexBoxRect = hexRect,
             copyBtnRect = copyRect,
             resetBtnRect = resetRect,

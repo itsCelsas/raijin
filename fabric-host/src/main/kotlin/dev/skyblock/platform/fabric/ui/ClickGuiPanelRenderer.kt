@@ -33,9 +33,36 @@ internal object ClickGuiPanelRenderer {
             ctx.hoveredPanelId = null
             val pal = ctx.palette
             val q = ctx.controller.searchQuery.trim()
-            val msg = if (q.isNotEmpty()) "No matches for \"$q\"" else "No features in this view"
+            val hasMods = ctx.controller.visibleMods().isNotEmpty()
+            val msg = when {
+                q.isNotEmpty() -> "No matches for \"$q\""
+                !hasMods -> "No mods registered in Raijin"
+                else -> "No features in this view"
+            }
             val tw = canvas.measureFontText(msg, 0.86f, UiFontFamily.MEDIUM)
-            canvas.drawFontText(msg, (ctx.viewportWidth - tw) / 2f, ctx.viewportHeight * 0.42f, pal.textMuted, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
+            val msgY = ctx.viewportHeight * 0.42f
+            canvas.drawFontText(msg, (ctx.viewportWidth - tw) / 2f, msgY, pal.textMuted, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
+            if (q.isNotEmpty()) {
+                val btnLabel = "Clear search"
+                val bw = (canvas.measureFontText(btnLabel, 0.74f, UiFontFamily.MEDIUM) + 18).coerceAtLeast(78)
+                val btnR = UiRect((ctx.viewportWidth - bw) / 2, (msgY + 18f).roundToInt(), bw, 20)
+                val btnHov = ctx.hoveredInLayer(btnR, UiClickLayer.PANELS)
+                UiDrawPrimitives.drawActionButton(
+                    canvas = canvas,
+                    rect = btnR,
+                    label = btnLabel,
+                    bgArgb = if (btnHov) pal.rowHoverBg else pal.panelBg,
+                    borderArgb = if (btnHov) pal.borderStrong else pal.borderSubtle,
+                    textArgb = if (btnHov) pal.textPrimary else pal.textSecondary,
+                    radius = 4f,
+                    scale = 0.74f,
+                )
+                ctx.addClick(btnR, UiClickLayer.PANELS, onLeft = {
+                    ctx.controller.searchQuery = ""
+                    ctx.controller.searchCaret.syncToEnd("")
+                    ctx.setSearchFocused(false)
+                })
+            }
             return
         }
 
@@ -49,12 +76,27 @@ internal object ClickGuiPanelRenderer {
             }
         }
 
-        val measured = ordered.map { measurePanel(ctx, it) }
+        val autoStacking = ctx.controller.autoArrangePanels || ctx.controller.searchQuery.isNotBlank()
+        val measured = ordered.map { vm ->
+            val maxBottomOverride = if (autoStacking) {
+                ordered
+                    .filter { other ->
+                        other.state.panelId != vm.state.panelId &&
+                            kotlin.math.abs(other.state.x - vm.state.x) < 4 &&
+                            other.state.y > vm.state.y + HEADER_H + FEATURE_ROW_H
+                    }
+                    .minOfOrNull { it.state.y - 8 }
+            } else {
+                null
+            }
+            measurePanel(ctx, vm, maxBottomOverride)
+        }
 
         // Resolve the single topmost panel under the cursor so overlapped panels never leak hover states or tooltips.
         val mx = ctx.mouseX.toDouble()
         val my = ctx.mouseY.toDouble()
-        ctx.hoveredPanelId = if (ctx.activeLayer == UiClickLayer.PANELS && !ctx.dockRect.contains(mx, my)) {
+        val overDock = if (ctx.dockPillRects.isNotEmpty()) ctx.isOverDockPills(mx, my) else ctx.dockRect.contains(mx, my)
+        ctx.hoveredPanelId = if (ctx.activeLayer == UiClickLayer.PANELS && !overDock) {
             measured.asReversed().firstOrNull { it.panelRect.contains(mx, my) }?.vm?.state?.panelId
         } else {
             null
@@ -65,7 +107,7 @@ internal object ClickGuiPanelRenderer {
         }
     }
 
-    private fun measurePanel(ctx: ClickGuiFrameContext, vm: PanelViewModel): MeasuredPanel {
+    private fun measurePanel(ctx: ClickGuiFrameContext, vm: PanelViewModel, maxBottomOverride: Int? = null): MeasuredPanel {
         val st = vm.state
         val controller = ctx.controller
         val searching = controller.searchQuery.isNotBlank()
@@ -100,7 +142,12 @@ internal object ClickGuiPanelRenderer {
             totalContentH += FEATURE_ROW_H + curH
         }
 
-        val maxBodyH = computeMaxBodyHeight(st.y, ctx.dockRect.y)
+        val dockMaxBodyH = computeMaxBodyHeight(st.y, ctx.dockRect.y)
+        val maxBodyH = if (maxBottomOverride != null) {
+            min(dockMaxBodyH, (maxBottomOverride - (st.y + HEADER_H)).coerceAtLeast(FEATURE_ROW_H))
+        } else {
+            dockMaxBodyH
+        }
         val visibleBodyH = min(totalContentH, maxBodyH)
         val rawAnimatedBodyH = (visibleBodyH * openProgress).roundToInt()
         val animatedBodyH = if (rawAnimatedBodyH < 4) 0 else rawAnimatedBodyH
@@ -137,18 +184,7 @@ internal object ClickGuiPanelRenderer {
         val panelAccent = pal.accent
         val headerRect = UiRect(st.x, st.y, st.width, HEADER_H)
         val radius = 4f
-
-        UiDrawPrimitives.drawSoftShadow(
-            canvas,
-            panelRect.x.toFloat(),
-            panelRect.y.toFloat(),
-            panelRect.w.toFloat(),
-            panelRect.h.toFloat(),
-            radius,
-            offsetY = 3f,
-            spread = 6f,
-            maxAlpha = 0x52,
-        )
+        val isDragging = (controller.activeDrag as? ActiveDragTarget.PanelDrag)?.panelId == st.panelId
 
         if (animatedBodyH > 0) {
             UiDrawPrimitives.fillRoundedRect(
@@ -172,7 +208,7 @@ internal object ClickGuiPanelRenderer {
             headerRect.w.toFloat(),
             headerRect.h.toFloat(),
             radius,
-            if (headerHover) pal.rowHoverBg else pal.headerBg,
+            if (headerHover || isDragging) pal.rowHoverBg else pal.headerBg,
             roundTop = true,
             roundBottom = animatedBodyH <= 0,
         )
@@ -180,13 +216,13 @@ internal object ClickGuiPanelRenderer {
         canvas.fillRect(headerRect.x + 3, headerRect.y, (headerRect.w - 6).coerceAtLeast(2), 1, panelAccent)
         canvas.fillRect(headerRect.x + 2, headerRect.y + 1, (headerRect.w - 4).coerceAtLeast(2), 1, panelAccent)
 
-        val chevronRect = UiRect(headerRect.right - 16, headerRect.y + 3, 14, HEADER_H - 6)
+        val chevronRect = UiRect(headerRect.right - 16, headerRect.y + 4, 14, HEADER_H - 6)
         UiDrawPrimitives.drawChevron(
             canvas,
             chevronRect.centerX.toFloat(),
             chevronRect.centerY.toFloat(),
             expanded = !effectiveCollapsed,
-            argb = if (headerHover) pal.textPrimary else pal.textMuted,
+            argb = if (headerHover || isDragging) pal.textPrimary else pal.textMuted,
         )
 
         val titleX = headerRect.x + 8
@@ -315,11 +351,26 @@ internal object ClickGuiPanelRenderer {
                         val toggleKb = feat.toggleKeybind?.invoke()
                         val kbRect = if (toggleKb != null && toggleKb.isBound) {
                             val kbTxt = UiTextUtils.formatKeybindChipLabel(toggleKb.encodedCode)
-                            val kw = (canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO) + 6).coerceIn(15, 38)
+                            val kw = (canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO) + 8).coerceIn(16, 42)
                             val kr = UiRect(rightEdge - kw, rowRect.y + 3, kw, rowRect.h - 6)
-                            UiDrawPrimitives.fillRoundedRect(canvas, kr.x.toFloat(), kr.y.toFloat(), kr.w.toFloat(), kr.h.toFloat(), 2.5f, 0x1AFFFFFF)
+                            val kHit = UiRect(kr.x, kr.y.coerceAtLeast(bodyTop), kr.w, (kr.bottom.coerceAtMost(scissorBottom) - kr.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+                            val kbHov = kHit.h > 0 && ctx.hoveredInPanel(st.panelId, kHit)
+                            val toggleSettingId = feat.settings().filterIsInstance<dev.raijin.api.UnifiedSetting.Keybind>()
+                                .firstOrNull { it.isFeatureToggle }?.id ?: ClickGuiController.FEATURE_TOGGLE_KEYBIND_ID
+                            val kbConflict = controller.conflictsForKeybind(feat.modId, feat.id, toggleSettingId, toggleKb.encodedCode).isNotEmpty()
+                            val kbBg = when {
+                                kbConflict -> if (kbHov) 0x4CE05555 else 0x33E05555
+                                kbHov -> 0x2CFFFFFF
+                                else -> 0x1AFFFFFF
+                            }
+                            val kbTextCol = when {
+                                kbConflict -> 0xFFF28B8B.toInt()
+                                kbHov -> pal.textPrimary
+                                else -> pal.textSecondary
+                            }
+                            UiDrawPrimitives.fillRoundedRect(canvas, kr.x.toFloat(), kr.y.toFloat(), kr.w.toFloat(), kr.h.toFloat(), 2.5f, kbBg)
                             val tw = canvas.measureFontText(kbTxt, 0.62f, UiFontFamily.MONO)
-                            UiDrawPrimitives.drawMonoText(canvas, kbTxt, kr.x + (kr.w - tw) / 2f, kr.y + (kr.h - canvas.lineHeight(0.62f)) / 2f, pal.textSecondary, 0.62f)
+                            UiDrawPrimitives.drawMonoText(canvas, kbTxt, kr.x + (kr.w - tw) / 2f, kr.y + (kr.h - canvas.lineHeight(0.62f)) / 2f, kbTextCol, 0.62f)
                             rightEdge = kr.x - 3
                             kr
                         } else null
@@ -435,21 +486,30 @@ internal object ClickGuiPanelRenderer {
 
             if (showScrollbar) {
                 val trackH = (animatedBodyH - 6).coerceAtLeast(8)
-                val thumbH = max(14, ((animatedBodyH.toFloat() / totalContentH.coerceAtLeast(1)) * trackH).roundToInt())
-                val thumbY = bodyTop + 3 + ((st.scrollOffset.toFloat() / st.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
-                UiDrawPrimitives.fillRoundedRect(canvas, (st.x + st.width - 4).toFloat(), thumbY.toFloat(), 2f, thumbH.toFloat(), 1f, 0x55FFFFFF)
+                ClickGuiLayoutMath.drawThinScrollbar(
+                    canvas = canvas,
+                    x = st.x + st.width - 4,
+                    topY = bodyTop + 3,
+                    trackHeight = trackH,
+                    visibleHeight = animatedBodyH,
+                    totalHeight = totalContentH,
+                    scrollOffset = st.scrollOffset,
+                    maxScroll = st.maxScroll,
+                )
             }
         }
 
-        UiDrawPrimitives.strokeRoundedRect(
-            canvas,
-            panelRect.x.toFloat(),
-            panelRect.y.toFloat(),
-            panelRect.w.toFloat(),
-            panelRect.h.toFloat(),
-            radius,
-            if (headerHover) pal.borderStrong else pal.borderSubtle,
-            1f,
-        )
+        if (isDragging) {
+            UiDrawPrimitives.strokeRoundedRect(
+                canvas,
+                panelRect.x.toFloat(),
+                panelRect.y.toFloat(),
+                panelRect.w.toFloat(),
+                panelRect.h.toFloat(),
+                radius,
+                pal.accentBorder,
+                1f,
+            )
+        }
     }
 }

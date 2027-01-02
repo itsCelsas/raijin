@@ -226,11 +226,30 @@ class ClickGuiScreen(
             }
         }
 
-        // 4. Sound Picker search
+        // 4. Selector Popover keyboard navigation
+        controller.selectorPopover?.let {
+            return when (key) {
+                InputConstants.KEY_ESCAPE -> { controller.selectorPopover = null; true }
+                InputConstants.KEY_UP -> controller.moveSelectorHighlight(-1)
+                InputConstants.KEY_DOWN -> controller.moveSelectorHighlight(1)
+                InputConstants.KEY_HOME -> controller.moveSelectorHighlight(0, jumpEdge = -1)
+                InputConstants.KEY_END -> controller.moveSelectorHighlight(0, jumpEdge = 1)
+                InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> controller.confirmHighlightedSelector()
+                else -> false
+            }
+        }
+
+        // 4b. Sound Picker search & keyboard navigation
         controller.soundPopover?.let { pop ->
-            if (key == InputConstants.KEY_ESCAPE) {
-                controller.soundPopover = null
-                return true
+            when (key) {
+                InputConstants.KEY_ESCAPE -> {
+                    controller.soundPopover = null
+                    return true
+                }
+                InputConstants.KEY_UP -> return controller.moveSoundHighlight(-1)
+                InputConstants.KEY_DOWN -> return controller.moveSoundHighlight(1)
+                InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER ->
+                    return controller.confirmHighlightedSound(onPlaySound)
             }
             if (handleCaretEditKey(
                     key = key,
@@ -240,6 +259,7 @@ class ClickGuiScreen(
                     setText = {
                         pop.searchQuery = it
                         pop.scrollOffset = 0
+                        pop.highlightedIndex = 0
                     },
                 )
             ) return true
@@ -271,27 +291,39 @@ class ClickGuiScreen(
             }
         }
 
-        // 6. Keybinds Modal search
-        if (controller.keybindsModalOpen && controller.keybindsSearchFocused) {
-            if (key == InputConstants.KEY_ESCAPE) {
-                controller.keybindsSearchFocused = false
-                if (controller.keybindsSearchQuery.isNotEmpty()) {
-                    controller.keybindsSearchQuery = ""
-                    controller.keybindsSearchCaret.syncToEnd("")
-                }
+        // 6. Keybinds Modal search & shortcuts
+        if (controller.keybindsModalOpen) {
+            if (!controller.keybindsSearchFocused && ((ctrlDown && key == InputConstants.KEY_F) || key == InputConstants.KEY_SLASH)) {
+                controller.keybindsSearchFocused = true
+                controller.keybindsSearchCaret.syncToEnd(controller.keybindsSearchQuery)
+                if (key == InputConstants.KEY_SLASH) suppressNextSlashChar = true
                 return true
             }
-            if (handleCaretEditKey(
-                    key = key,
-                    ctrlDown = ctrlDown,
-                    caret = controller.keybindsSearchCaret,
-                    getText = { controller.keybindsSearchQuery },
-                    setText = {
-                        controller.keybindsSearchQuery = it
-                        controller.keybindsScrollOffset = 0
-                    },
-                )
-            ) return true
+            if (controller.keybindsSearchFocused) {
+                if (key == InputConstants.KEY_ESCAPE) {
+                    controller.keybindsSearchFocused = false
+                    if (controller.keybindsSearchQuery.isNotEmpty()) {
+                        controller.keybindsSearchQuery = ""
+                        controller.keybindsSearchCaret.syncToEnd("")
+                    }
+                    return true
+                }
+                if (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER) {
+                    controller.keybindsSearchFocused = false
+                    return true
+                }
+                if (handleCaretEditKey(
+                        key = key,
+                        ctrlDown = ctrlDown,
+                        caret = controller.keybindsSearchCaret,
+                        getText = { controller.keybindsSearchQuery },
+                        setText = {
+                            controller.keybindsSearchQuery = it
+                            controller.keybindsScrollOffset = 0
+                        },
+                    )
+                ) return true
+            }
         }
 
         // 7. Layered Escape dismissal
@@ -316,8 +348,13 @@ class ClickGuiScreen(
             }
         }
 
-        // 8. Dock Search shortcuts (`/` or `Ctrl+F` or editing while focused)
+        // 8. Dock Search shortcuts (`/` or `Ctrl+F` or editing while focused) & Ctrl+Tab mod switcher
         if (controller.activeInputLayer() == UiClickLayer.PANELS) {
+            if (ctrlDown && key == InputConstants.KEY_TAB) {
+                val shiftDown = event.hasShiftDown()
+                controller.cycleModFilter(if (shiftDown) -1 else 1)
+                return true
+            }
             if (key == InputConstants.KEY_SLASH && !renderer.searchFocused && controller.searchQuery.isEmpty()) {
                 renderer.searchFocused = true
                 suppressNextSlashChar = true
@@ -325,6 +362,10 @@ class ClickGuiScreen(
             }
             if (ctrlDown && key == InputConstants.KEY_F) {
                 renderer.searchFocused = true
+                return true
+            }
+            if (renderer.searchFocused && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
+                renderer.searchFocused = false
                 return true
             }
             if (renderer.searchFocused || controller.searchQuery.isNotEmpty()) {
@@ -362,12 +403,18 @@ class ClickGuiScreen(
         controller.soundPopover?.let { pop ->
             pop.searchQuery = pop.searchCaret.insert(pop.searchQuery, ch)
             pop.scrollOffset = 0
+            pop.highlightedIndex = 0
             return true
         }
         if (controller.activeTextEdit != null) {
             return controller.appendTextEditChar(ch)
         }
         if (controller.keybindsModalOpen && controller.keybindsSearchFocused) {
+            if (suppressNextSlashChar && ch == "/") {
+                suppressNextSlashChar = false
+                return true
+            }
+            suppressNextSlashChar = false
             controller.keybindsSearchQuery = controller.keybindsSearchCaret.insert(controller.keybindsSearchQuery, ch)
             controller.keybindsScrollOffset = 0
             return true
