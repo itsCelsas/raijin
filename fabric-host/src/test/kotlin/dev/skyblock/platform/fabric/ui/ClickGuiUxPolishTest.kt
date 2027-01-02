@@ -96,6 +96,12 @@ class ClickGuiUxPolishTest {
             nether.x >= dungeon.x + dungeon.width || nether.x + nether.width <= dungeon.x,
             "Nether panel must not horizontally overlap Dungeon panel",
         )
+
+        // Even if every column is stacked and Render grows very tall, Render must scroll cleanly above Nether
+        val renderer = ClickGuiRenderer(controller)
+        val canvas = HeadlessMeasureCanvas()
+        renderer.render(canvas, 480, 270, 0, 0)
+        assertTrue(nether.y >= render.y + ClickGuiPanelRenderer.HEADER_H + ClickGuiPanelRenderer.FEATURE_ROW_H)
         store.shutdown()
     }
 
@@ -273,6 +279,27 @@ class ClickGuiUxPolishTest {
         assertEquals("odin", controller.resolvedModFilter())
         controller.cycleModFilter(-1)
         assertEquals("celaddons", controller.resolvedModFilter())
+        store.shutdown()
+    }
+
+    @Test
+    fun `dock omits empty switcher pill when no mods are registered`(
+        @TempDir tempDir: Path,
+    ) {
+        val store = RaijinHubConfigStore(tempDir.resolve("hub.json"))
+        val controller = ClickGuiController(store)
+        controller.reducedMotion = true
+        val renderer = ClickGuiRenderer(controller)
+        val canvas = HeadlessMeasureCanvas()
+
+        renderer.render(canvas, 960, 540, 0, 0)
+        val dockY = ClickGuiDockRenderer.computeDockRect(960, 540).y
+        val dockShells = renderer.clickRegions
+            .filter { it.layer == UiClickLayer.PANELS && it.rect.y == dockY && it.rect.h == 26 }
+            .map { it.rect }
+            .distinct()
+        assertEquals(2, dockShells.size, "Only search and action pills should render when 0 mods are registered")
+        assertTrue(canvas.drawnTexts.any { it.contains("No mods registered") })
         store.shutdown()
     }
 }

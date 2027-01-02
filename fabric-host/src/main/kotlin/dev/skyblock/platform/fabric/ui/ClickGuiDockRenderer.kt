@@ -76,7 +76,7 @@ internal object ClickGuiDockRenderer {
         )
 
         ctx.dockRect = layout.bounds
-        ctx.dockPillRects = listOf(layout.switcherPill, layout.searchPill, layout.actionsPill)
+        ctx.dockPillRects = listOfNotNull(layout.switcherPill, layout.searchPill, layout.actionsPill)
     }
 
     fun render(ctx: ClickGuiFrameContext, canvas: UiCanvas) {
@@ -111,16 +111,16 @@ internal object ClickGuiDockRenderer {
         }
 
         ctx.dockRect = layout.bounds
-        ctx.dockPillRects = listOf(layout.switcherPill, layout.searchPill, layout.actionsPill)
+        ctx.dockPillRects = listOfNotNull(layout.switcherPill, layout.searchPill, layout.actionsPill)
 
-        renderSwitcherPill(ctx, canvas, layout.switcherPill, usedTabs, activeFilter, layout.tabScale)
+        layout.switcherPill?.let { renderSwitcherPill(ctx, canvas, it, usedTabs, activeFilter, layout.tabScale) }
         renderSearchPill(ctx, canvas, layout.searchPill, layout.tabScale)
         renderActionsPill(ctx, canvas, layout.actionsPill, actions, layout.actionScale)
     }
 
     private data class ComputedLayout(
         val bounds: UiRect,
-        val switcherPill: UiRect,
+        val switcherPill: UiRect?,
         val searchPill: UiRect,
         val actionsPill: UiRect,
         val compact: Boolean,
@@ -208,6 +208,21 @@ internal object ClickGuiDockRenderer {
     ): ComputedLayout {
         val maxTotalW = (viewportWidth - 16).coerceAtLeast(220)
         val rightW = measureActionsWidth(canvas, actions, actionScale)
+
+        // When no mods are registered, omit the empty left switcher pill cleanly so no blank capsule renders.
+        if (tabs.isEmpty()) {
+            val gap = if (compactViewport) 6 else 8
+            val rowH = if (compactViewport) COMPACT_PILL_H else SINGLE_ROW_H
+            val prefSearchW = if (viewportWidth >= 820) 184 else 156
+            val searchW = min(prefSearchW, (maxTotalW - rightW - gap).coerceAtLeast(96))
+            val totalW = searchW + gap + rightW
+            val startX = ((viewportWidth - totalW) / 2).coerceAtLeast(8)
+            val y = (viewportHeight - rowH - BOTTOM_MARGIN).coerceAtLeast(8)
+            val midR = UiRect(startX, y, searchW, rowH)
+            val rightR = UiRect(midR.right + gap, y, rightW, rowH)
+            val bounds = UiRect(midR.x, y, rightR.right - midR.x, rowH)
+            return ComputedLayout(bounds, null, midR, rightR, compact = compactViewport, abbreviated = false, tabScale = tabScale, actionScale = actionScale)
+        }
 
         if (!compactViewport) {
             var abbreviated = false

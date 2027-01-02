@@ -33,7 +33,12 @@ internal object ClickGuiPanelRenderer {
             ctx.hoveredPanelId = null
             val pal = ctx.palette
             val q = ctx.controller.searchQuery.trim()
-            val msg = if (q.isNotEmpty()) "No matches for \"$q\"" else "No features in this view"
+            val hasMods = ctx.controller.visibleMods().isNotEmpty()
+            val msg = when {
+                q.isNotEmpty() -> "No matches for \"$q\""
+                !hasMods -> "No mods registered in Raijin"
+                else -> "No features in this view"
+            }
             val tw = canvas.measureFontText(msg, 0.86f, UiFontFamily.MEDIUM)
             val msgY = ctx.viewportHeight * 0.42f
             canvas.drawFontText(msg, (ctx.viewportWidth - tw) / 2f, msgY, pal.textMuted, 0.86f, shadow = false, family = UiFontFamily.MEDIUM)
@@ -71,7 +76,21 @@ internal object ClickGuiPanelRenderer {
             }
         }
 
-        val measured = ordered.map { measurePanel(ctx, it) }
+        val autoStacking = ctx.controller.autoArrangePanels || ctx.controller.searchQuery.isNotBlank()
+        val measured = ordered.map { vm ->
+            val maxBottomOverride = if (autoStacking) {
+                ordered
+                    .filter { other ->
+                        other.state.panelId != vm.state.panelId &&
+                            kotlin.math.abs(other.state.x - vm.state.x) < 4 &&
+                            other.state.y > vm.state.y + HEADER_H + FEATURE_ROW_H
+                    }
+                    .minOfOrNull { it.state.y - 8 }
+            } else {
+                null
+            }
+            measurePanel(ctx, vm, maxBottomOverride)
+        }
 
         // Resolve the single topmost panel under the cursor so overlapped panels never leak hover states or tooltips.
         val mx = ctx.mouseX.toDouble()
@@ -88,7 +107,7 @@ internal object ClickGuiPanelRenderer {
         }
     }
 
-    private fun measurePanel(ctx: ClickGuiFrameContext, vm: PanelViewModel): MeasuredPanel {
+    private fun measurePanel(ctx: ClickGuiFrameContext, vm: PanelViewModel, maxBottomOverride: Int? = null): MeasuredPanel {
         val st = vm.state
         val controller = ctx.controller
         val searching = controller.searchQuery.isNotBlank()
@@ -123,7 +142,12 @@ internal object ClickGuiPanelRenderer {
             totalContentH += FEATURE_ROW_H + curH
         }
 
-        val maxBodyH = computeMaxBodyHeight(st.y, ctx.dockRect.y)
+        val dockMaxBodyH = computeMaxBodyHeight(st.y, ctx.dockRect.y)
+        val maxBodyH = if (maxBottomOverride != null) {
+            min(dockMaxBodyH, (maxBottomOverride - (st.y + HEADER_H)).coerceAtLeast(FEATURE_ROW_H))
+        } else {
+            dockMaxBodyH
+        }
         val visibleBodyH = min(totalContentH, maxBodyH)
         val rawAnimatedBodyH = (visibleBodyH * openProgress).roundToInt()
         val animatedBodyH = if (rawAnimatedBodyH < 4) 0 else rawAnimatedBodyH
