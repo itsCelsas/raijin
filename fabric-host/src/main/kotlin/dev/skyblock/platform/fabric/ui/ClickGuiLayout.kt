@@ -81,12 +81,12 @@ data class RaijinPalette(
                 inputBg = ((panelAlpha + 6).coerceAtMost(248) shl 24) or inputRgb,
                 popoverBg = (0xF8 shl 24) or popoverRgb,
                 dockBg = (headerAlpha.coerceAtLeast(225) shl 24) or dockRgb,
-                borderSubtle = 0xFF26262C.toInt(),
-                borderStrong = 0xFF383842.toInt(),
+                borderSubtle = 0xFF282830.toInt(),
+                borderStrong = 0xFF3C3C48.toInt(),
                 textPrimary = 0xFFECECEF.toInt(),
-                textSecondary = 0xFFA8A8B3.toInt(),
-                textMuted = 0xFF72727E.toInt(),
-                textDisabled = 0xFF52525C.toInt(),
+                textSecondary = 0xFFB2B2BE.toInt(),
+                textMuted = 0xFF8C8C9A.toInt(),
+                textDisabled = 0xFF686876.toInt(),
                 scrimTop = SCRIM_TOP_ARGB,
                 scrimBottom = SCRIM_BOTTOM_ARGB,
                 panelOpacity = opacity,
@@ -238,7 +238,7 @@ object ClickGuiLayoutMath {
         if (text.isEmpty()) {
             if (placeholder.isNotEmpty()) {
                 val clip = UiTextUtils.truncate(placeholder, availW) { canvas.measureFontText(it, scale, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, tx, ty, palette.textDisabled, scale, shadow = false, family = UiFontFamily.REGULAR)
+                canvas.drawFontText(clip, tx, ty, palette.textMuted, scale, shadow = false, family = UiFontFamily.REGULAR)
             }
             if (focused && (System.currentTimeMillis() / 520L) % 2L == 0L) {
                 canvas.fillRect(rect.x + padLeft, rect.y + caretPadY, 1, caretH, palette.accent)
@@ -282,6 +282,28 @@ object ClickGuiLayoutMath {
             val caretX = (rect.x + padLeft + prefixW).coerceAtMost(rect.right - padRight)
             canvas.fillRect(caretX, rect.y + caretPadY, 1, caretH, palette.accent)
         }
+    }
+
+    fun drawThinScrollbar(
+        canvas: UiCanvas,
+        x: Int,
+        topY: Int,
+        trackHeight: Int,
+        visibleHeight: Int,
+        totalHeight: Int,
+        scrollOffset: Int,
+        maxScroll: Int,
+        accentArgb: Int = 0x66FFFFFF,
+    ) {
+        if (maxScroll <= 0 || trackHeight < 8 || totalHeight <= 0) return
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), topY.toFloat(), 2f, trackHeight.toFloat(), 1f, 0x16FFFFFF)
+        val minThumb = kotlin.math.min(14, trackHeight)
+        val thumbH = ((visibleHeight.toFloat() / totalHeight.coerceAtLeast(1)) * trackHeight)
+            .roundToInt()
+            .coerceIn(minThumb, trackHeight)
+        val travel = (trackHeight - thumbH).coerceAtLeast(0)
+        val thumbY = topY + ((scrollOffset.toFloat() / maxScroll.coerceAtLeast(1)) * travel).roundToInt()
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), thumbY.toFloat(), 2f, thumbH.toFloat(), 1f, accentArgb)
     }
 }
 

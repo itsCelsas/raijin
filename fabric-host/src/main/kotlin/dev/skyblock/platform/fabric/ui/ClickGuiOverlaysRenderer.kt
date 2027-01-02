@@ -28,17 +28,16 @@ internal object ClickGuiOverlaysRenderer {
     }
 
     private fun drawFlatPopup(canvas: UiCanvas, r: UiRect, pal: RaijinPalette, radius: Float = 4f) {
-        UiDrawPrimitives.drawSoftShadow(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), radius, offsetY = 4f, spread = 8f, maxAlpha = 0x6A)
         UiDrawPrimitives.fillRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), radius, pal.popoverBg)
         UiDrawPrimitives.strokeRoundedRect(canvas, r.x.toFloat(), r.y.toFloat(), r.w.toFloat(), r.h.toFloat(), radius, pal.borderStrong, 1f)
     }
 
-    private fun drawSimpleCheckbox(canvas: UiCanvas, x: Int, y: Int, checked: Boolean, pal: RaijinPalette) {
-        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), 10f, 10f, 2.5f, if (checked) pal.accent else pal.inputBg)
+    private fun drawSimpleCheckbox(canvas: UiCanvas, x: Int, y: Int, checked: Boolean, pal: RaijinPalette, hovered: Boolean = false) {
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), 10f, 10f, 2.5f, if (checked) pal.accent else if (hovered) pal.rowHoverBg else pal.inputBg)
         if (checked) {
             UiDrawPrimitives.drawCheckmark(canvas, x.toFloat(), y.toFloat(), 10f, ColorMath.accessibleInkOn(pal.accent))
         } else {
-            UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), 10f, 10f, 2.5f, pal.borderStrong)
+            UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), 10f, 10f, 2.5f, if (hovered) pal.accent else pal.borderStrong)
         }
     }
 
@@ -131,7 +130,11 @@ internal object ClickGuiOverlaysRenderer {
 
         val curIdx = pop.setting.getIndex()
         pop.maxScroll = bounds.maxScroll
+        pop.visibleListHeight = listH
         pop.scrollOffset = pop.scrollOffset.coerceIn(0, pop.maxScroll)
+        if (pop.setting.options.isNotEmpty()) {
+            pop.highlightedIndex = pop.highlightedIndex.coerceIn(0, pop.setting.options.lastIndex)
+        }
         ctx.addScroll(r, UiClickLayer.DROPDOWN_POPOVER) { d ->
             pop.scrollOffset = (pop.scrollOffset + (-d * 18).roundToInt()).coerceIn(0, pop.maxScroll)
             true
@@ -151,12 +154,21 @@ internal object ClickGuiOverlaysRenderer {
                     val hitBot = or.bottom.coerceAtMost(listBottom)
                     val hit = UiRect(or.x, hitTop, or.w, (hitBot - hitTop).coerceAtLeast(0))
                     val sel = idx == curIdx
+                    val kbSel = idx == pop.highlightedIndex
                     val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.DROPDOWN_POPOVER)
-                    if (sel || hov) {
-                        canvas.fillRect(or.x, or.y, or.w, or.h, if (sel) pal.accentSoft else pal.rowHoverBg)
+                    if (sel || hov || kbSel) {
+                        val rowFill = when {
+                            sel -> pal.accentSoft
+                            hov -> pal.rowHoverBg
+                            else -> 0x18FFFFFF
+                        }
+                        canvas.fillRect(or.x, or.y, or.w, or.h, rowFill)
+                    }
+                    if (kbSel && !sel) {
+                        canvas.fillRect(or.x, or.y + 2, 2, (or.h - 4).coerceAtLeast(4), pal.accent)
                     }
                     val clip = UiTextUtils.truncate(opt, or.w - 12) { canvas.measureFontText(it, 0.74f, UiFontFamily.REGULAR) }
-                    canvas.drawFontText(clip, (or.x + 6).toFloat(), or.y + (or.h - canvas.lineHeight(0.74f)) / 2f, if (sel) pal.textPrimary else pal.textSecondary, 0.74f, shadow = false, family = if (sel) UiFontFamily.MEDIUM else UiFontFamily.REGULAR)
+                    canvas.drawFontText(clip, (or.x + 6).toFloat(), or.y + (or.h - canvas.lineHeight(0.74f)) / 2f, if (sel || hov || kbSel) pal.textPrimary else pal.textSecondary, 0.74f, shadow = false, family = if (sel) UiFontFamily.MEDIUM else UiFontFamily.REGULAR)
                     if (hit.h > 0) {
                         ctx.addClick(hit, UiClickLayer.DROPDOWN_POPOVER, onLeft = {
                             pop.setting.setIndex(idx)
@@ -171,10 +183,16 @@ internal object ClickGuiOverlaysRenderer {
         }
 
         if (showScrollbar) {
-            val trackH = (listH - 4).coerceAtLeast(10)
-            val thumbH = max(14, ((listH.toFloat() / totalH.coerceAtLeast(1)) * trackH).roundToInt())
-            val thumbY = r.y + 5 + ((pop.scrollOffset.toFloat() / pop.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
-            UiDrawPrimitives.fillRoundedRect(canvas, (r.right - 4).toFloat(), thumbY.toFloat(), 2f, thumbH.toFloat(), 1f, 0x55FFFFFF)
+            ClickGuiLayoutMath.drawThinScrollbar(
+                canvas = canvas,
+                x = r.right - 4,
+                topY = listTop + 2,
+                trackHeight = (listH - 4).coerceAtLeast(10),
+                visibleHeight = listH,
+                totalHeight = totalH,
+                scrollOffset = pop.scrollOffset,
+                maxScroll = pop.maxScroll,
+            )
         }
     }
 
@@ -259,7 +277,13 @@ internal object ClickGuiOverlaysRenderer {
         val listTop = r.y + 28
         val curId = pop.setting.getSoundId()
         pop.maxScroll = bounds.maxScroll
+        pop.visibleListHeight = listH
         pop.scrollOffset = pop.scrollOffset.coerceIn(0, pop.maxScroll)
+        if (filtered.isNotEmpty()) {
+            pop.highlightedIndex = pop.highlightedIndex.coerceIn(0, filtered.lastIndex)
+        } else {
+            pop.highlightedIndex = 0
+        }
         ctx.addScroll(UiRect(r.x, listTop, r.w, listH), UiClickLayer.SOUND_POPOVER) { d ->
             pop.scrollOffset = (pop.scrollOffset + (-d * 18).roundToInt()).coerceIn(0, pop.maxScroll)
             true
@@ -270,18 +294,32 @@ internal object ClickGuiOverlaysRenderer {
         val listBottom = listTop + listH
         canvas.pushScissor(r.x + 2, listTop, r.w - 4, listH)
         try {
+            if (filtered.isEmpty()) {
+                canvas.drawFontText("No matching sounds", (r.x + 8).toFloat(), (listTop + 5).toFloat(), pal.textMuted, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+            }
             var ry = listTop - pop.scrollOffset
-            for (opt in filtered) {
+            for ((idx, opt) in filtered.withIndex()) {
                 val or = UiRect(r.x + 4, ry, itemW, rowH - 1)
                 if (or.bottom > listTop && or.y < listBottom) {
                     val hitTop = or.y.coerceAtLeast(listTop)
                     val hitBot = or.bottom.coerceAtMost(listBottom)
                     val hit = UiRect(or.x, hitTop, or.w, (hitBot - hitTop).coerceAtLeast(0))
                     val sel = opt.id == curId
+                    val kbSel = idx == pop.highlightedIndex
                     val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.SOUND_POPOVER)
-                    if (sel || hov) canvas.fillRect(or.x, or.y, or.w, or.h, if (sel) pal.accentSoft else pal.rowHoverBg)
+                    if (sel || hov || kbSel) {
+                        val rowFill = when {
+                            sel -> pal.accentSoft
+                            hov -> pal.rowHoverBg
+                            else -> 0x18FFFFFF
+                        }
+                        canvas.fillRect(or.x, or.y, or.w, or.h, rowFill)
+                    }
+                    if (kbSel && !sel) {
+                        canvas.fillRect(or.x, or.y + 2, 2, (or.h - 4).coerceAtLeast(4), pal.accent)
+                    }
                     val clip = UiTextUtils.truncate(opt.displayName, or.w - 10) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                    canvas.drawFontText(clip, (or.x + 5).toFloat(), or.y + (or.h - canvas.lineHeight(0.72f)) / 2f, if (sel) pal.textPrimary else pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                    canvas.drawFontText(clip, (or.x + 5).toFloat(), or.y + (or.h - canvas.lineHeight(0.72f)) / 2f, if (sel || hov || kbSel) pal.textPrimary else pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
                     if (hit.h > 0) {
                         ctx.addClick(hit, UiClickLayer.SOUND_POPOVER, onLeft = {
                             pop.setting.setSoundId(opt.id)
@@ -297,10 +335,16 @@ internal object ClickGuiOverlaysRenderer {
         }
 
         if (showScrollbar) {
-            val trackH = (listH - 4).coerceAtLeast(10)
-            val thumbH = max(14, ((listH.toFloat() / totalListH.coerceAtLeast(1)) * trackH).roundToInt())
-            val thumbY = listTop + 2 + ((pop.scrollOffset.toFloat() / pop.maxScroll.coerceAtLeast(1)) * (trackH - thumbH)).roundToInt()
-            UiDrawPrimitives.fillRoundedRect(canvas, (r.right - 4).toFloat(), thumbY.toFloat(), 2f, thumbH.toFloat(), 1f, 0x55FFFFFF)
+            ClickGuiLayoutMath.drawThinScrollbar(
+                canvas = canvas,
+                x = r.right - 4,
+                topY = listTop + 2,
+                trackHeight = (listH - 4).coerceAtLeast(10),
+                visibleHeight = listH,
+                totalHeight = totalListH,
+                scrollOffset = pop.scrollOffset,
+                maxScroll = pop.maxScroll,
+            )
         }
     }
 
@@ -357,7 +401,11 @@ internal object ClickGuiOverlaysRenderer {
         canvas.drawFontText(titleClip, (pop.x + 10).toFloat(), (pop.y + 8).toFloat(), pal.textPrimary, 0.80f, shadow = false, family = UiFontFamily.SEMIBOLD)
 
         val closeR = UiRect(pop.right - 20, pop.y + 6, 14, 14)
-        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, pal.textMuted)
+        val closeHov = ctx.hoveredInLayer(closeR, UiClickLayer.COLOR_PICKER)
+        if (closeHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, closeR.x.toFloat(), closeR.y.toFloat(), closeR.w.toFloat(), closeR.h.toFloat(), 3f, 0x1AFFFFFF)
+        }
+        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, if (closeHov) pal.textPrimary else pal.textMuted)
         ctx.addClick(closeR, UiClickLayer.COLOR_PICKER, onLeft = { controller.closeColorPicker() })
 
         val sv = layout.svBoxRect
@@ -380,8 +428,9 @@ internal object ClickGuiOverlaysRenderer {
         val hueR = layout.hueBarRect
         canvas.drawHsvHueStrip(hueR.x, hueR.y, hueR.w, hueR.h)
         UiDrawPrimitives.strokeRoundedRect(canvas, hueR.x.toFloat(), hueR.y.toFloat(), hueR.w.toFloat(), hueR.h.toFloat(), 2f, pal.borderStrong)
-        val hueTx = (hueR.x + (picker.hue / 360f) * hueR.w - 1.5f).coerceIn(hueR.x.toFloat(), (hueR.right - 3).toFloat())
-        canvas.fillRect(hueTx.roundToInt(), hueR.y - 1, 3, hueR.h + 2, 0xFFFFFFFF.toInt())
+        val hueTx = (hueR.x + (picker.hue / 360f) * hueR.w - 1.5f).coerceIn(hueR.x.toFloat(), (hueR.right - 3).toFloat()).roundToInt()
+        canvas.fillRect((hueTx - 1).coerceAtLeast(hueR.x - 1), hueR.y - 2, 5, hueR.h + 4, 0xCC0A0A0C.toInt())
+        canvas.fillRect(hueTx, hueR.y - 1, 3, hueR.h + 2, 0xFFFFFFFF.toInt())
         ctx.addClick(hueR, UiClickLayer.COLOR_PICKER, onLeft = {
             controller.beginColorPickerDrag(ColorPickerDragChannel.HUE_BAR, hueR, ctx.mouseX.toDouble(), ctx.mouseY.toDouble())
         })
@@ -392,29 +441,63 @@ internal object ClickGuiOverlaysRenderer {
                 canvas.fillRect(alphaR.x, alphaR.y, alphaR.w, alphaR.h, curArgb)
             }
             UiDrawPrimitives.strokeRoundedRect(canvas, alphaR.x.toFloat(), alphaR.y.toFloat(), alphaR.w.toFloat(), alphaR.h.toFloat(), 2f, pal.borderStrong)
-            val aTx = (alphaR.x + (picker.alpha / 255f) * alphaR.w - 1.5f).coerceIn(alphaR.x.toFloat(), (alphaR.right - 3).toFloat())
-            canvas.fillRect(aTx.roundToInt(), alphaR.y - 1, 3, alphaR.h + 2, 0xFFFFFFFF.toInt())
+            val aTx = (alphaR.x + (picker.alpha / 255f) * alphaR.w - 1.5f).coerceIn(alphaR.x.toFloat(), (alphaR.right - 3).toFloat()).roundToInt()
+            canvas.fillRect((aTx - 1).coerceAtLeast(alphaR.x - 1), alphaR.y - 2, 5, alphaR.h + 4, 0xCC0A0A0C.toInt())
+            canvas.fillRect(aTx, alphaR.y - 1, 3, alphaR.h + 2, 0xFFFFFFFF.toInt())
             ctx.addClick(alphaR, UiClickLayer.COLOR_PICKER, onLeft = {
                 controller.beginColorPickerDrag(ColorPickerDragChannel.ALPHA_BAR, alphaR, ctx.mouseX.toDouble(), ctx.mouseY.toDouble())
             })
         }
 
+        // Live color preview swatch (with alpha checker when alpha is enabled)
+        val previewR = layout.previewSwatchRect
+        if (picker.allowAlpha) {
+            canvas.drawAlphaChecker(previewR.x, previewR.y, previewR.w, previewR.h)
+        }
+        UiDrawPrimitives.fillRoundedRect(canvas, previewR.x.toFloat(), previewR.y.toFloat(), previewR.w.toFloat(), previewR.h.toFloat(), 3f, curArgb)
+        UiDrawPrimitives.strokeRoundedRect(canvas, previewR.x.toFloat(), previewR.y.toFloat(), previewR.w.toFloat(), previewR.h.toFloat(), 3f, pal.borderStrong)
+
         val hexR = layout.hexBoxRect
+        val hexHov = ctx.hoveredInLayer(hexR, UiClickLayer.COLOR_PICKER)
         UiDrawPrimitives.fillRoundedRect(canvas, hexR.x.toFloat(), hexR.y.toFloat(), hexR.w.toFloat(), hexR.h.toFloat(), 3f, pal.inputBg)
-        UiDrawPrimitives.strokeRoundedRect(canvas, hexR.x.toFloat(), hexR.y.toFloat(), hexR.w.toFloat(), hexR.h.toFloat(), 3f, if (picker.hexFocused) pal.accent else pal.borderSubtle)
-        ClickGuiLayoutMath.drawEditableText(canvas, hexR, picker.hexBuffer, picker.hexCaret.clamp(picker.hexBuffer), picker.hexCaret.selectAll, picker.hexFocused, "#RRGGBB", pal, 0.74f, UiFontFamily.MONO, padLeft = 5, padRight = 5)
+        UiDrawPrimitives.strokeRoundedRect(canvas, hexR.x.toFloat(), hexR.y.toFloat(), hexR.w.toFloat(), hexR.h.toFloat(), 3f, if (picker.hexFocused) pal.accent else if (hexHov) pal.borderStrong else pal.borderSubtle)
+        ClickGuiLayoutMath.drawEditableText(canvas, hexR, picker.hexBuffer, picker.hexCaret.clamp(picker.hexBuffer), picker.hexCaret.selectAll, picker.hexFocused, "#RRGGBB", pal, 0.72f, UiFontFamily.MONO, padLeft = 4, padRight = 4)
         ctx.addClick(hexR, UiClickLayer.COLOR_PICKER, onLeft = {
-            picker.hexFocused = true
-            picker.hexCaret.syncToEnd(picker.hexBuffer)
+            if (!picker.hexFocused) {
+                picker.hexFocused = true
+                picker.hexCaret.armSelectAll(picker.hexBuffer)
+            } else {
+                picker.hexCaret.syncToEnd(picker.hexBuffer)
+            }
         })
 
         val copied = System.currentTimeMillis() < picker.copiedUntilMs
-        UiDrawPrimitives.drawActionButton(canvas, layout.copyBtnRect, if (copied) "OK" else "Copy", pal.inputBg, pal.borderSubtle, pal.textSecondary, 3f, 0.70f)
+        val copyHov = ctx.hoveredInLayer(layout.copyBtnRect, UiClickLayer.COLOR_PICKER)
+        UiDrawPrimitives.drawActionButton(
+            canvas,
+            layout.copyBtnRect,
+            if (copied) "Copied" else "Copy",
+            if (copied) pal.accentSoft else if (copyHov) pal.rowHoverBg else pal.inputBg,
+            if (copied) pal.accentBorder else if (copyHov) pal.borderStrong else pal.borderSubtle,
+            if (copied || copyHov) pal.textPrimary else pal.textSecondary,
+            3f,
+            0.68f,
+        )
         ctx.addClick(layout.copyBtnRect, UiClickLayer.COLOR_PICKER, onLeft = {
             ctx.onCopyText(ColorMath.formatHex(curArgb, picker.allowAlpha))
             picker.copiedUntilMs = System.currentTimeMillis() + 1200L
         })
-        UiDrawPrimitives.drawActionButton(canvas, layout.resetBtnRect, "Reset", pal.inputBg, pal.borderSubtle, pal.textSecondary, 3f, 0.70f)
+        val resetHov = ctx.hoveredInLayer(layout.resetBtnRect, UiClickLayer.COLOR_PICKER)
+        UiDrawPrimitives.drawActionButton(
+            canvas,
+            layout.resetBtnRect,
+            "Reset",
+            if (resetHov) pal.rowHoverBg else pal.inputBg,
+            if (resetHov) pal.borderStrong else pal.borderSubtle,
+            if (resetHov) pal.textPrimary else pal.textSecondary,
+            3f,
+            0.68f,
+        )
         ctx.addClick(layout.resetBtnRect, UiClickLayer.COLOR_PICKER, onLeft = { controller.resetColorPickerToDefault() })
 
         val curRgb = curArgb and 0x00FFFFFF
@@ -436,7 +519,7 @@ internal object ClickGuiOverlaysRenderer {
         if (layout.savedPresetRects.isNotEmpty()) {
             val hint = "R-click remove"
             val hw = canvas.measureFontText(hint, 0.62f, UiFontFamily.REGULAR)
-            canvas.drawFontText(hint, (pop.right - 10 - hw).toFloat(), layout.savedPresetsLabelY.toFloat(), pal.textDisabled, 0.62f, shadow = false, family = UiFontFamily.REGULAR)
+            canvas.drawFontText(hint, (pop.right - 10 - hw).toFloat(), layout.savedPresetsLabelY.toFloat(), pal.textMuted, 0.62f, shadow = false, family = UiFontFamily.REGULAR)
         }
 
         val addR = layout.addPresetBtnRect
@@ -481,6 +564,15 @@ internal object ClickGuiOverlaysRenderer {
                     controller.removeColorPreset(sCol)
                 },
             )
+            if (hov) {
+                ctx.requestTooltip(
+                    title = ColorMath.formatHex(displayCol, picker.allowAlpha),
+                    subtitle = null,
+                    bodyLines = emptyList(),
+                    hint = "L-Click apply · R-Click remove",
+                    avoidRect = sr,
+                )
+            }
         }
     }
 
@@ -515,10 +607,10 @@ internal object ClickGuiOverlaysRenderer {
         }
 
         val rowH = 24
-        val contentH = if (entries.isEmpty()) 28 else entries.size * (rowH + 2)
+        val contentH = if (entries.isEmpty()) 26 else entries.size * (rowH + 2)
         val w = min(400, (ctx.viewportWidth - 24).coerceAtLeast(260))
-        val desiredH = (86 + contentH + 10).coerceIn(146, 330)
-        val h = min(desiredH, (ctx.viewportHeight - 28).coerceAtLeast(146))
+        val desiredH = (86 + contentH + 8).coerceIn(136, 330)
+        val h = min(desiredH, (ctx.viewportHeight - 28).coerceAtLeast(136))
         val x = ((ctx.viewportWidth - w) / 2).coerceAtLeast(12)
         val y = ((ctx.viewportHeight - h) / 2).coerceAtLeast(12)
         val box = UiRect(x, y, w, h)
@@ -533,25 +625,36 @@ internal object ClickGuiOverlaysRenderer {
 
         canvas.drawFontText("Keybinds", innerX.toFloat(), curY.toFloat(), pal.textPrimary, 0.90f, shadow = false, family = UiFontFamily.SEMIBOLD)
         val closeR = UiRect(box.right - pad - 14, curY, 14, 14)
-        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, pal.textMuted)
+        val closeHov = ctx.hoveredInLayer(closeR, UiClickLayer.KEYBINDS_MODAL)
+        if (closeHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, closeR.x.toFloat(), closeR.y.toFloat(), closeR.w.toFloat(), closeR.h.toFloat(), 3f, 0x1AFFFFFF)
+        }
+        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, if (closeHov) pal.textPrimary else pal.textMuted)
         ctx.addClick(closeR, UiClickLayer.KEYBINDS_MODAL, onLeft = {
             controller.keybindsModalOpen = false
             controller.keybindsSearchFocused = false
         })
         curY += 20
 
-        // Filter row
+        // Filter row with live conflict count
+        val conflictCount = allEntries.count { it.conflictsWith.isNotEmpty() }
         var fx = innerX
         for (mode in KeybindFilterMode.entries) {
             val active = controller.keybindsFilter == mode
-            val tw = canvas.measureFontText(mode.label, 0.72f, if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
+            val tabLabel = if (mode == KeybindFilterMode.CONFLICTS && conflictCount > 0) "${mode.label} ($conflictCount)" else mode.label
+            val tw = canvas.measureFontText(tabLabel, 0.72f, if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
             val fr = UiRect(fx, curY, tw + 12, 18)
             val hov = ctx.hoveredInLayer(fr, UiClickLayer.KEYBINDS_MODAL)
             if (active || hov) {
                 UiDrawPrimitives.fillRoundedRect(canvas, fr.x.toFloat(), fr.y.toFloat(), fr.w.toFloat(), fr.h.toFloat(), 3f, if (active) pal.rowHoverBg else 0x10FFFFFF)
             }
-            canvas.drawFontText(mode.label, fr.x + 6f, fr.y + (fr.h - canvas.lineHeight(0.72f)) / 2f, if (active) pal.textPrimary else pal.textMuted, 0.72f, shadow = false, family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
-            if (active) canvas.fillRect(fr.x + 4, fr.bottom - 2, fr.w - 8, 2, pal.accent)
+            val tabTextCol = when {
+                mode == KeybindFilterMode.CONFLICTS && conflictCount > 0 && !active -> 0xFFE06C75.toInt()
+                active || hov -> pal.textPrimary
+                else -> pal.textMuted
+            }
+            canvas.drawFontText(tabLabel, fr.x + 6f, fr.y + (fr.h - canvas.lineHeight(0.72f)) / 2f, tabTextCol, 0.72f, shadow = false, family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR)
+            if (active) canvas.fillRect(fr.x + 4, fr.bottom - 2, fr.w - 8, 2, if (mode == KeybindFilterMode.CONFLICTS && conflictCount > 0) 0xFFE06C75.toInt() else pal.accent)
             ctx.addClick(fr, UiClickLayer.KEYBINDS_MODAL, onLeft = {
                 controller.keybindsFilter = mode
                 controller.keybindsScrollOffset = 0
@@ -561,13 +664,25 @@ internal object ClickGuiOverlaysRenderer {
         curY += 23
 
         val searchR = UiRect(innerX, curY, innerW, 19)
+        val searchHov = ctx.hoveredInLayer(searchR, UiClickLayer.KEYBINDS_MODAL)
         UiDrawPrimitives.fillRoundedRect(canvas, searchR.x.toFloat(), searchR.y.toFloat(), searchR.w.toFloat(), searchR.h.toFloat(), 3f, pal.inputBg)
-        UiDrawPrimitives.strokeRoundedRect(canvas, searchR.x.toFloat(), searchR.y.toFloat(), searchR.w.toFloat(), searchR.h.toFloat(), 3f, if (controller.keybindsSearchFocused) pal.accent else pal.borderSubtle)
-        ClickGuiLayoutMath.drawEditableText(canvas, searchR, controller.keybindsSearchQuery, controller.keybindsSearchCaret.clamp(controller.keybindsSearchQuery), controller.keybindsSearchCaret.selectAll, controller.keybindsSearchFocused, "Search keybinds...", pal, 0.74f)
+        UiDrawPrimitives.strokeRoundedRect(canvas, searchR.x.toFloat(), searchR.y.toFloat(), searchR.w.toFloat(), searchR.h.toFloat(), 3f, if (controller.keybindsSearchFocused) pal.accent else if (searchHov) pal.borderStrong else pal.borderSubtle)
+        val clearReserve = if (controller.keybindsSearchQuery.isNotEmpty()) 18 else 6
+        ClickGuiLayoutMath.drawEditableText(canvas, searchR, controller.keybindsSearchQuery, controller.keybindsSearchCaret.clamp(controller.keybindsSearchQuery), controller.keybindsSearchCaret.selectAll, controller.keybindsSearchFocused, "Search keybinds...", pal, 0.74f, padRight = clearReserve)
         ctx.addClick(searchR, UiClickLayer.KEYBINDS_MODAL, onLeft = {
             controller.keybindsSearchFocused = true
             controller.keybindsSearchCaret.syncToEnd(controller.keybindsSearchQuery)
         }, keepsActiveTextEdit = true)
+        if (controller.keybindsSearchQuery.isNotEmpty()) {
+            val clrR = UiRect(searchR.right - 17, searchR.y + 3, 13, 13)
+            val clrHov = ctx.hoveredInLayer(clrR, UiClickLayer.KEYBINDS_MODAL)
+            UiDrawPrimitives.drawCloseIcon(canvas, clrR.centerX.toFloat(), clrR.centerY.toFloat(), 2.5f, if (clrHov) pal.textPrimary else pal.textMuted)
+            ctx.addClick(clrR, UiClickLayer.KEYBINDS_MODAL, onLeft = {
+                controller.keybindsSearchQuery = ""
+                controller.keybindsSearchCaret.syncToEnd("")
+                controller.keybindsScrollOffset = 0
+            })
+        }
         curY += 24
 
         val listTop = curY
@@ -578,14 +693,18 @@ internal object ClickGuiOverlaysRenderer {
         controller.keybindsScrollOffset = controller.keybindsScrollOffset.coerceIn(0, controller.keybindsMaxScroll)
         ctx.addScroll(UiRect(innerX, listTop, innerW, listH), UiClickLayer.KEYBINDS_MODAL) { d -> controller.scrollKeybinds(d) }
 
+        val showScrollbar = controller.keybindsMaxScroll > 0
+        val rowW = if (showScrollbar) innerW - 6 else innerW
+
         canvas.pushScissor(innerX, listTop, innerW, listH)
         try {
             if (entries.isEmpty()) {
-                canvas.drawFontText("No keybinds", (innerX + 4).toFloat(), (listTop + 8).toFloat(), pal.textMuted, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
+                val emptyText = if (q.isNotEmpty()) "No matching keybinds" else if (controller.keybindsFilter == KeybindFilterMode.CONFLICTS) "No keybind conflicts" else "No keybinds"
+                canvas.drawFontText(emptyText, (innerX + 4).toFloat(), (listTop + 8).toFloat(), pal.textMuted, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
             } else {
                 var ry = listTop - controller.keybindsScrollOffset
                 for (entry in entries) {
-                    val rr = UiRect(innerX, ry, innerW, rowH)
+                    val rr = UiRect(innerX, ry, rowW, rowH)
                     if (rr.bottom > listTop && rr.y < listBottom) {
                         val hit = UiRect(rr.x, rr.y.coerceAtLeast(listTop), rr.w, (rr.bottom.coerceAtMost(listBottom) - rr.y.coerceAtLeast(listTop)).coerceAtLeast(0))
                         val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.KEYBINDS_MODAL)
@@ -594,7 +713,8 @@ internal object ClickGuiOverlaysRenderer {
                         canvas.fillRect(rr.x, rr.y, rr.w, rr.h, if (hov) pal.rowHoverBg else pal.inputBg)
                         UiDrawPrimitives.fillRoundedRect(canvas, (rr.x + 2).toFloat(), (rr.y + (rr.h - 10) / 2f), 2f, 10f, 1f, modCol)
 
-                        val kbW = 42
+                        val kbLabel = UiTextUtils.formatKeybindChipLabel(entry.keyCode)
+                        val kbW = (canvas.measureFontText(kbLabel, 0.68f, UiFontFamily.MONO) + 12).coerceIn(38, 68)
                         val kbR = UiRect(rr.right - kbW - 4, rr.y + 3, kbW, 18)
                         UiDrawPrimitives.drawKeybindChip(canvas, kbR, entry.keyCode, pal, hov, capturing = false, conflict = hasConf, textScale = 0.68f, compact = true)
 
@@ -602,12 +722,27 @@ internal object ClickGuiOverlaysRenderer {
                         val textMaxW = (kbR.x - textX - 6).coerceAtLeast(48)
                         val title = UiTextUtils.truncate(entry.featureName, textMaxW) { canvas.measureFontText(it, 0.76f, UiFontFamily.MEDIUM) }
                         canvas.drawFontText(title, textX.toFloat(), (rr.y + 2).toFloat(), pal.textPrimary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
-                        val subTxt = if (hasConf) "Conflicts with ${entry.conflictsWith.first()}" else "${entry.modName} · ${entry.bindLabel}"
+                        val subTxt = if (hasConf) {
+                            val extra = if (entry.conflictsWith.size > 1) " (+${entry.conflictsWith.size - 1})" else ""
+                            "Conflicts with ${entry.conflictsWith.first()}$extra"
+                        } else {
+                            "${entry.modName} · ${entry.bindLabel}"
+                        }
                         val sub = UiTextUtils.truncate(subTxt, textMaxW) { canvas.measureFontText(it, 0.66f, UiFontFamily.REGULAR) }
                         canvas.drawFontText(sub, textX.toFloat(), (rr.y + 13).toFloat(), if (hasConf) 0xFFE06C75.toInt() else pal.textMuted, 0.66f, shadow = false, family = UiFontFamily.REGULAR)
 
                         if (hit.h > 0) {
                             ctx.addClick(hit, UiClickLayer.KEYBINDS_MODAL, onLeft = { controller.beginAuditKeybindCapture(entry) }, onRight = { entry.resetter() })
+                            if (hov) {
+                                val body = if (hasConf) entry.conflictsWith.map { "Shared with $it" } else emptyList()
+                                ctx.requestTooltip(
+                                    title = "${entry.featureName} (${entry.modName})",
+                                    subtitle = entry.bindLabel,
+                                    bodyLines = body,
+                                    hint = "L-Click rebind · R-Click reset",
+                                    avoidRect = rr,
+                                )
+                            }
                         }
                     }
                     ry += rowH + 2
@@ -615,6 +750,19 @@ internal object ClickGuiOverlaysRenderer {
             }
         } finally {
             canvas.popScissor()
+        }
+
+        if (showScrollbar) {
+            ClickGuiLayoutMath.drawThinScrollbar(
+                canvas = canvas,
+                x = innerX + innerW - 3,
+                topY = listTop + 2,
+                trackHeight = (listH - 4).coerceAtLeast(10),
+                visibleHeight = listH,
+                totalHeight = totalH,
+                scrollOffset = controller.keybindsScrollOffset,
+                maxScroll = controller.keybindsMaxScroll,
+            )
         }
     }
 
@@ -631,11 +779,12 @@ internal object ClickGuiOverlaysRenderer {
         })
 
         val reports = controller.adapterReportsProvider()
-        val adaptersContentH = if (reports.isNotEmpty()) 26 + reports.size * 14 else 0
+        val adaptersContentH = if (reports.isNotEmpty()) 25 + reports.size * 14 else 0
         val dragModeRowH = if (controller.autoArrangePanels) 22 else 0
-        val totalH = 182 + dragModeRowH + adaptersContentH
+        // Exact sum of rows inside body: Accent(26) + Opacity(28) + Scale(30) + 3 toggles(63) + dragMode + Reset(25) + Adapters
+        val totalH = 172 + dragModeRowH + adaptersContentH
         val w = min(306, (ctx.viewportWidth - 24).coerceAtLeast(240))
-        val h = min(30 + totalH + 10, (ctx.viewportHeight - 28).coerceAtLeast(180))
+        val h = min(30 + totalH + 10, (ctx.viewportHeight - 28).coerceAtLeast(160))
         val x = ((ctx.viewportWidth - w) / 2).coerceAtLeast(12)
         val y = ((ctx.viewportHeight - h) / 2).coerceAtLeast(12)
         val box = UiRect(x, y, w, h)
@@ -645,10 +794,14 @@ internal object ClickGuiOverlaysRenderer {
 
         val pad = 12
         val innerX = box.x + pad
-        val innerW = box.w - pad * 2
+        val baseInnerW = box.w - pad * 2
         canvas.drawFontText("Settings", innerX.toFloat(), (box.y + 10).toFloat(), pal.textPrimary, 0.90f, shadow = false, family = UiFontFamily.SEMIBOLD)
         val closeR = UiRect(box.right - pad - 14, box.y + 10, 14, 14)
-        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, pal.textMuted)
+        val closeHov = ctx.hoveredInLayer(closeR, UiClickLayer.THEME_MODAL)
+        if (closeHov) {
+            UiDrawPrimitives.fillRoundedRect(canvas, closeR.x.toFloat(), closeR.y.toFloat(), closeR.w.toFloat(), closeR.h.toFloat(), 3f, 0x1AFFFFFF)
+        }
+        UiDrawPrimitives.drawCloseIcon(canvas, closeR.centerX.toFloat(), closeR.centerY.toFloat(), 3f, if (closeHov) pal.textPrimary else pal.textMuted)
         ctx.addClick(closeR, UiClickLayer.THEME_MODAL, onLeft = { controller.themeModalOpen = false })
 
         val bodyTop = box.y + 30
@@ -657,6 +810,8 @@ internal object ClickGuiOverlaysRenderer {
         controller.themeMaxScroll = (totalH - bodyH).coerceAtLeast(0)
         controller.themeScrollOffset = controller.themeScrollOffset.coerceIn(0, controller.themeMaxScroll)
         ctx.addScroll(UiRect(box.x, bodyTop, box.w, bodyH), UiClickLayer.THEME_MODAL) { d -> controller.scrollTheme(d) }
+        val showScrollbar = controller.themeMaxScroll > 0
+        val innerW = if (showScrollbar) baseInnerW - 6 else baseInnerW
 
         canvas.pushScissor(box.x + 2, bodyTop, box.w - 4, bodyH)
         try {
@@ -668,7 +823,7 @@ internal object ClickGuiOverlaysRenderer {
             val accentHit = UiRect(accentRow.x, accentRow.y.coerceAtLeast(bodyTop), accentRow.w, (accentRow.bottom.coerceAtMost(bodyBottom) - accentRow.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
             val accentHov = accentHit.h > 0 && ctx.hoveredInLayer(accentHit, UiClickLayer.THEME_MODAL)
             if (accentRow.bottom > bodyTop && accentRow.y < bodyBottom) {
-                canvas.drawFontText("Accent Color", innerX.toFloat(), accentRow.y + (accentRow.h - canvas.lineHeight(0.76f)) / 2f, pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
+                canvas.drawFontText("Accent Color", innerX.toFloat(), accentRow.y + (accentRow.h - canvas.lineHeight(0.76f)) / 2f, if (accentHov) pal.textPrimary else pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
                 val accentArgb = 0xFF000000.toInt() or (cfg.accentRgb and 0x00FFFFFF)
                 val hexText = ColorMath.formatHex(accentArgb, includeAlpha = false)
                 val hexW = canvas.measureFontText(hexText, 0.70f, UiFontFamily.MONO)
@@ -687,11 +842,22 @@ internal object ClickGuiOverlaysRenderer {
                     )
                 }
             }
-            curY += 28
+            curY += 26
 
             // Background Opacity slider
             val opNorm = ((cfg.panelOpacity - 0.50) / 0.50).coerceIn(0.0, 1.0)
-            drawSimpleSlider(ctx, canvas, UiRect(innerX, curY, innerW, 22), "Panel Opacity", opNorm, "${(cfg.panelOpacity * 100).roundToInt()}%", bodyTop, bodyBottom) { tx, tw, mx ->
+            drawSimpleSlider(
+                ctx = ctx,
+                canvas = canvas,
+                rect = UiRect(innerX, curY, innerW, 24),
+                label = "Panel Opacity",
+                norm = opNorm,
+                valueText = "${(cfg.panelOpacity * 100).roundToInt()}%",
+                bodyTop = bodyTop,
+                bodyBottom = bodyBottom,
+                dragging = controller.activeDrag is ActiveDragTarget.ThemeOpacitySlider,
+                onRight = { controller.resetThemeOpacity() },
+            ) { tx, tw, mx ->
                 controller.beginThemeOpacitySliderDrag(tx, tw, mx)
             }
             curY += 28
@@ -701,7 +867,10 @@ internal object ClickGuiOverlaysRenderer {
             val scaleNorm = ((shownScale - ClickGuiController.SCALE_MIN) / (ClickGuiController.SCALE_MAX - ClickGuiController.SCALE_MIN)).coerceIn(0.0, 1.0)
             val scaleRect = UiRect(innerX, curY, innerW, 24)
             if (scaleRect.bottom > bodyTop && scaleRect.y < bodyBottom) {
-                canvas.drawFontText("ClickGUI Scale", scaleRect.x.toFloat(), (scaleRect.y + 1).toFloat(), pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
+                val sliderHit = UiRect(scaleRect.x, scaleRect.y.coerceAtLeast(bodyTop), scaleRect.w, (scaleRect.bottom.coerceAtMost(bodyBottom) - scaleRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+                val scaleHov = sliderHit.h > 0 && ctx.hoveredInLayer(sliderHit, UiClickLayer.THEME_MODAL)
+                val scaleDragging = controller.activeDrag is ActiveDragTarget.ThemeScaleSlider
+                canvas.drawFontText("ClickGUI Scale", scaleRect.x.toFloat(), (scaleRect.y + 1).toFloat(), if (scaleHov || scaleDragging) pal.textPrimary else pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
 
                 val autoW = (canvas.measureFontText("Auto", 0.66f, UiFontFamily.MEDIUM) + 10).coerceAtLeast(30)
                 val autoR = UiRect(scaleRect.right - autoW, scaleRect.y, autoW, 13)
@@ -709,9 +878,9 @@ internal object ClickGuiOverlaysRenderer {
                 val autoHit = UiRect(autoR.x, autoR.y.coerceAtLeast(bodyTop), autoR.w, (autoR.bottom.coerceAtMost(bodyBottom) - autoR.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                 val autoHov = autoHit.h > 0 && ctx.hoveredInLayer(autoHit, UiClickLayer.THEME_MODAL)
                 UiDrawPrimitives.fillRoundedRect(canvas, autoR.x.toFloat(), autoR.y.toFloat(), autoR.w.toFloat(), autoR.h.toFloat(), 3f, if (autoActive) pal.accentSoft else if (autoHov) pal.rowHoverBg else pal.inputBg)
-                UiDrawPrimitives.strokeRoundedRect(canvas, autoR.x.toFloat(), autoR.y.toFloat(), autoR.w.toFloat(), autoR.h.toFloat(), 3f, if (autoActive) pal.accent else pal.borderSubtle)
+                UiDrawPrimitives.strokeRoundedRect(canvas, autoR.x.toFloat(), autoR.y.toFloat(), autoR.w.toFloat(), autoR.h.toFloat(), 3f, if (autoActive) pal.accent else if (autoHov) pal.borderStrong else pal.borderSubtle)
                 val atw = canvas.measureFontText("Auto", 0.66f, UiFontFamily.MEDIUM)
-                canvas.drawFontText("Auto", autoR.x + (autoR.w - atw) / 2f, autoR.y + (autoR.h - canvas.lineHeight(0.66f)) / 2f, if (autoActive) pal.textPrimary else pal.textSecondary, 0.66f, shadow = false, family = UiFontFamily.MEDIUM)
+                canvas.drawFontText("Auto", autoR.x + (autoR.w - atw) / 2f, autoR.y + (autoR.h - canvas.lineHeight(0.66f)) / 2f, if (autoActive || autoHov) pal.textPrimary else pal.textSecondary, 0.66f, shadow = false, family = UiFontFamily.MEDIUM)
 
                 val valText = String.format("%.2fx", shownScale)
                 val vw = canvas.measureFontText(valText, 0.70f, UiFontFamily.MONO)
@@ -721,9 +890,9 @@ internal object ClickGuiOverlaysRenderer {
                 val fillW = (scaleRect.w * scaleNorm).roundToInt().coerceIn(0, scaleRect.w)
                 canvas.fillRect(scaleRect.x, trackY, scaleRect.w, 3, pal.borderSubtle)
                 if (fillW > 0) canvas.fillRect(scaleRect.x, trackY, fillW, 3, pal.accent)
-                canvas.fillRect((scaleRect.x + fillW - 1).coerceIn(scaleRect.x, scaleRect.right - 2), trackY - 2, 2, 7, 0xFFECECEF.toInt())
+                val handleW = if (scaleDragging || (scaleHov && !autoHov)) 3 else 2
+                canvas.fillRect((scaleRect.x + fillW - handleW / 2).coerceIn(scaleRect.x, scaleRect.right - handleW), trackY - 2, handleW, 7, 0xFFECECEF.toInt())
 
-                val sliderHit = UiRect(scaleRect.x, scaleRect.y.coerceAtLeast(bodyTop), scaleRect.w, (scaleRect.bottom.coerceAtMost(bodyBottom) - scaleRect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
                 if (sliderHit.h > 0) {
                     ctx.addClick(
                         sliderHit,
@@ -753,9 +922,13 @@ internal object ClickGuiOverlaysRenderer {
             for ((lbl, state, toggleFn) in opts) {
                 val tr = UiRect(innerX, curY, innerW, 19)
                 if (tr.bottom > bodyTop && tr.y < bodyBottom) {
-                    canvas.drawFontText(lbl, tr.x.toFloat(), tr.y + (tr.h - canvas.lineHeight(0.76f)) / 2f, pal.textPrimary, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
-                    drawSimpleCheckbox(canvas, tr.right - 12, tr.y + 4, state, pal)
                     val hit = UiRect(tr.x, tr.y.coerceAtLeast(bodyTop), tr.w, (tr.bottom.coerceAtMost(bodyBottom) - tr.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+                    val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.THEME_MODAL)
+                    if (hov) {
+                        UiDrawPrimitives.fillRoundedRect(canvas, (tr.x - 3).toFloat(), tr.y.toFloat(), (tr.w + 6).toFloat(), tr.h.toFloat(), 3f, 0x10FFFFFF)
+                    }
+                    canvas.drawFontText(lbl, tr.x.toFloat(), tr.y + (tr.h - canvas.lineHeight(0.76f)) / 2f, if (state || hov) pal.textPrimary else pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.REGULAR)
+                    drawSimpleCheckbox(canvas, tr.right - 12, tr.y + 4, state, pal, hov)
                     if (hit.h > 0) ctx.addClick(hit, UiClickLayer.THEME_MODAL, onLeft = toggleFn)
                 }
                 curY += 21
@@ -806,7 +979,7 @@ internal object ClickGuiOverlaysRenderer {
             }
 
             // Reset Panel Layout button (moved here from dock right pill)
-            curY += 4
+            curY += 3
             val resetR = UiRect(innerX, curY, innerW, 19)
             if (resetR.bottom > bodyTop && resetR.y < bodyBottom) {
                 val rHit = UiRect(resetR.x, resetR.y.coerceAtLeast(bodyTop), resetR.w, (resetR.bottom.coerceAtMost(bodyBottom) - resetR.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
@@ -823,7 +996,7 @@ internal object ClickGuiOverlaysRenderer {
                 )
                 if (rHit.h > 0) ctx.addClick(rHit, UiClickLayer.THEME_MODAL, onLeft = { controller.resetPanelLayout() })
             }
-            curY += 23
+            curY += 22
 
             if (reports.isNotEmpty()) {
                 curY += 6
@@ -848,6 +1021,19 @@ internal object ClickGuiOverlaysRenderer {
         } finally {
             canvas.popScissor()
         }
+
+        if (showScrollbar) {
+            ClickGuiLayoutMath.drawThinScrollbar(
+                canvas = canvas,
+                x = box.right - 6,
+                topY = bodyTop + 2,
+                trackHeight = (bodyH - 4).coerceAtLeast(10),
+                visibleHeight = bodyH,
+                totalHeight = totalH,
+                scrollOffset = controller.themeScrollOffset,
+                maxScroll = controller.themeMaxScroll,
+            )
+        }
     }
 
     private fun drawSimpleSlider(
@@ -859,20 +1045,31 @@ internal object ClickGuiOverlaysRenderer {
         valueText: String,
         bodyTop: Int,
         bodyBottom: Int,
+        dragging: Boolean = false,
+        onRight: (() -> Unit)? = null,
         onDrag: (Int, Int, Double) -> Unit,
     ) {
         if (rect.bottom <= bodyTop || rect.y >= bodyBottom) return
         val pal = ctx.palette
-        canvas.drawFontText(label, rect.x.toFloat(), (rect.y + 1).toFloat(), pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
+        val hit = UiRect(rect.x, rect.y.coerceAtLeast(bodyTop), rect.w, (rect.bottom.coerceAtMost(bodyBottom) - rect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
+        val hov = hit.h > 0 && ctx.hoveredInLayer(hit, UiClickLayer.THEME_MODAL)
+        canvas.drawFontText(label, rect.x.toFloat(), (rect.y + 1).toFloat(), if (hov || dragging) pal.textPrimary else pal.textSecondary, 0.76f, shadow = false, family = UiFontFamily.MEDIUM)
         val vw = canvas.measureFontText(valueText, 0.72f, UiFontFamily.MONO)
         UiDrawPrimitives.drawMonoText(canvas, valueText, (rect.right - vw).toFloat(), (rect.y + 1).toFloat(), pal.textPrimary, 0.72f)
-        val trackY = rect.y + 15
+        val trackY = rect.y + 17
         val fillW = (rect.w * norm.coerceIn(0.0, 1.0)).roundToInt().coerceIn(0, rect.w)
         canvas.fillRect(rect.x, trackY, rect.w, 3, pal.borderSubtle)
         if (fillW > 0) canvas.fillRect(rect.x, trackY, fillW, 3, pal.accent)
-        canvas.fillRect((rect.x + fillW - 1).coerceIn(rect.x, rect.right - 2), trackY - 2, 2, 7, 0xFFECECEF.toInt())
-        val hit = UiRect(rect.x, rect.y.coerceAtLeast(bodyTop), rect.w, (rect.bottom.coerceAtMost(bodyBottom) - rect.y.coerceAtLeast(bodyTop)).coerceAtLeast(0))
-        if (hit.h > 0) ctx.addClick(hit, UiClickLayer.THEME_MODAL, onLeft = { onDrag(rect.x, rect.w, ctx.mouseX.toDouble()) })
+        val handleW = if (dragging || hov) 3 else 2
+        canvas.fillRect((rect.x + fillW - handleW / 2).coerceIn(rect.x, rect.right - handleW), trackY - 2, handleW, 7, 0xFFECECEF.toInt())
+        if (hit.h > 0) {
+            ctx.addClick(
+                hit,
+                UiClickLayer.THEME_MODAL,
+                onLeft = { onDrag(rect.x, rect.w, ctx.mouseX.toDouble()) },
+                onRight = onRight,
+            )
+        }
     }
 
     // =========================================================================
@@ -898,7 +1095,8 @@ internal object ClickGuiOverlaysRenderer {
         ctx.addClick(UiRect(0, 0, ctx.viewportWidth, ctx.viewportHeight), UiClickLayer.COMMAND_PALETTE, onLeft = { controller.closeCommandPalette() })
         ctx.addClick(box, UiClickLayer.COMMAND_PALETTE, onLeft = {})
 
-        val inputRect = UiRect(box.x + 8, box.y + 5, box.w - 16, 22)
+        UiDrawPrimitives.drawSearchIcon(canvas, (box.x + 14).toFloat(), (box.y + 16).toFloat(), pal.accent)
+        val inputRect = UiRect(box.x + 22, box.y + 5, box.w - 30, 22)
         ClickGuiLayoutMath.drawEditableText(
             canvas, inputRect, controller.commandPaletteQuery, controller.commandPaletteCaret.clamp(controller.commandPaletteQuery),
             controller.commandPaletteCaret.selectAll, true, "Jump to feature or setting...", pal, 0.84f, UiFontFamily.REGULAR,
@@ -910,14 +1108,32 @@ internal object ClickGuiOverlaysRenderer {
             canvas.drawFontText("No matches", (box.x + 10).toFloat(), (listY + 7).toFloat(), pal.textMuted, 0.78f, shadow = false, family = UiFontFamily.REGULAR)
         } else {
             val selIdx = controller.commandPaletteSelectedIdx.coerceIn(0, entries.lastIndex)
-            val startIdx = (selIdx - maxVisible + 1).coerceAtLeast(0)
+            val maxScrollItems = (entries.size - maxVisible).coerceAtLeast(0)
+            if (selIdx < controller.commandPaletteScrollOffset) {
+                controller.commandPaletteScrollOffset = selIdx
+            } else if (selIdx >= controller.commandPaletteScrollOffset + maxVisible) {
+                controller.commandPaletteScrollOffset = selIdx - maxVisible + 1
+            }
+            controller.commandPaletteScrollOffset = controller.commandPaletteScrollOffset.coerceIn(0, maxScrollItems)
+            val startIdx = controller.commandPaletteScrollOffset
+            val showScrollbar = maxScrollItems > 0
+            val itemW = if (showScrollbar) box.w - 14 else box.w - 8
+
+            if (showScrollbar) {
+                ctx.addScroll(UiRect(box.x, listY, box.w, listH), UiClickLayer.COMMAND_PALETTE) { d ->
+                    controller.scrollCommandPalette(d, entries.size, maxVisible)
+                }
+            }
+
             for (vi in 0 until maxVisible) {
                 val ei = startIdx + vi
                 val entry = entries.getOrNull(ei) ?: break
-                val r = UiRect(box.x + 4, listY + vi * rowH, box.w - 8, rowH - 1)
+                val r = UiRect(box.x + 4, listY + vi * rowH, itemW, rowH - 1)
                 val selected = ei == selIdx
                 val hov = ctx.hoveredInLayer(r, UiClickLayer.COMMAND_PALETTE)
-                if (selected || hov) canvas.fillRect(r.x, r.y, r.w, r.h, pal.rowHoverBg)
+                if (selected || hov) {
+                    canvas.fillRect(r.x, r.y, r.w, r.h, if (selected) pal.accentSoft else pal.rowHoverBg)
+                }
 
                 val modCol = entry.modAccentRgb?.let { 0xFF000000.toInt() or (it and 0x00FFFFFF) } ?: pal.accent
                 UiDrawPrimitives.fillRoundedRect(canvas, (r.x + 2).toFloat(), (r.y + (r.h - 10) / 2f), 2f, 10f, 1f, if (selected) modCol else UiDrawPrimitives.multiplyAlpha(modCol, 0.55))
@@ -935,6 +1151,19 @@ internal object ClickGuiOverlaysRenderer {
                 val sClip = UiTextUtils.truncate(entry.subtitle, maxTitleW) { canvas.measureFontText(it, 0.66f, UiFontFamily.REGULAR) }
                 canvas.drawFontText(sClip, (r.x + 9).toFloat(), (r.y + 13).toFloat(), pal.textMuted, 0.66f, shadow = false, family = UiFontFamily.REGULAR)
                 ctx.addClick(r, UiClickLayer.COMMAND_PALETTE, onLeft = { entry.onExecute() })
+            }
+
+            if (showScrollbar) {
+                ClickGuiLayoutMath.drawThinScrollbar(
+                    canvas = canvas,
+                    x = box.right - 6,
+                    topY = listY + 2,
+                    trackHeight = (listH - 4).coerceAtLeast(10),
+                    visibleHeight = maxVisible,
+                    totalHeight = entries.size,
+                    scrollOffset = controller.commandPaletteScrollOffset,
+                    maxScroll = maxScrollItems,
+                )
             }
         }
     }

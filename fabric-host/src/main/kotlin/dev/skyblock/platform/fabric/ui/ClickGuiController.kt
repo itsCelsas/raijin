@@ -100,6 +100,8 @@ data class SelectorPopoverState(
     var scrollOffset: Int = 0,
     var maxScroll: Int = 0,
     val anchorTopY: Int = anchorY,
+    var highlightedIndex: Int = setting.getIndex().coerceIn(0, (setting.options.size - 1).coerceAtLeast(0)),
+    var visibleListHeight: Int = 120,
 )
 
 data class ColorCodePopoverState(
@@ -120,6 +122,8 @@ data class SoundPopoverState(
     var scrollOffset: Int = 0,
     var maxScroll: Int = 0,
     val anchorTopY: Int = anchorY,
+    var highlightedIndex: Int = 0,
+    var visibleListHeight: Int = 120,
 )
 
 data class HudPickerEntry(
@@ -221,6 +225,7 @@ class ClickGuiController(
     var commandPaletteQuery: String = ""
     val commandPaletteCaret: UiCaretState = UiCaretState()
     var commandPaletteSelectedIdx: Int = 0
+    var commandPaletteScrollOffset: Int = 0
 
     var keybindsModalOpen: Boolean = false
     var keybindsFilter: KeybindFilterMode = KeybindFilterMode.ALL
@@ -349,6 +354,15 @@ class ClickGuiController(
         lastViewportH = -1
     }
 
+    fun cycleModFilter(delta: Int) {
+        val visible = visibleMods()
+        if (visible.size <= 1) return
+        val current = resolvedModFilter()
+        val idx = visible.indexOfFirst { it.id == current }.coerceAtLeast(0)
+        val nextIdx = ((idx + delta) % visible.size + visible.size) % visible.size
+        selectModFilter(visible[nextIdx].id)
+    }
+
     fun availableMods(): List<UnifiedMod> = api.mods()
 
     /**
@@ -376,7 +390,11 @@ class ClickGuiController(
     fun isShowingMultipleMods(): Boolean =
         searchQuery.isNotBlank() && visibleMods().size > 1
 
-    fun buildPanelViewModels(viewportWidth: Int, viewportHeight: Int): List<PanelViewModel> {
+    fun buildPanelViewModels(
+        viewportWidth: Int,
+        viewportHeight: Int,
+        dockTopOverride: Int? = null,
+    ): List<PanelViewModel> {
         val filter = resolvedModFilter()
         val includeDev = configStore.showDevFeatures
         val q = searchQuery.trim().lowercase()
@@ -477,7 +495,29 @@ class ClickGuiController(
         } else {
             stateList
         }
-        layoutPanels(activeStates, viewportWidth, viewportHeight, forceAutoArrange = searching)
+        val estimatedHeights = HashMap<String, Int>(activeStates.size)
+        for (st in activeStates) {
+            val g = groupById[st.panelId] ?: continue
+            val matched = if (q.isEmpty()) g.allFeatures else g.allFeatures.filter { matchesFeatureSearch(it, q) }
+            val collapsed = st.collapsed && !searching
+            val bodyH = if (collapsed) {
+                0
+            } else {
+                matched.sumOf { feat ->
+                    ClickGuiPanelRenderer.FEATURE_ROW_H +
+                        if (isFeatureExpanded(feat)) ClickGuiSettingRenderer.measureExpandedHeight(this, feat) else 0
+                }
+            }
+            estimatedHeights[st.panelId] = ClickGuiPanelRenderer.HEADER_H + bodyH
+        }
+        layoutPanels(
+            panels = activeStates,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            forceAutoArrange = searching,
+            dockTopOverride = dockTopOverride,
+            estimatedHeights = estimatedHeights,
+        )
 
         val vms = mutableListOf<PanelViewModel>()
         for (st in activeStates.sortedBy { it.zIndex }) {
@@ -530,43 +570,67 @@ class ClickGuiController(
         viewportWidth: Int,
         viewportHeight: Int,
         forceAutoArrange: Boolean = false,
+        dockTopOverride: Int? = null,
+        estimatedHeights: Map<String, Int> = emptyMap(),
     ) {
         if (panels.isEmpty()) return
         val marginX = 14
         val topY = 14
         val gapX = 10
-        val dockTop = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
+        val gapY = 10
+        val dockTop = dockTopOverride ?: ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
         val panelW = panelWidthFor(viewportWidth)
         val availW = (viewportWidth - marginX * 2).coerceAtLeast(panelW)
         val colsPerRow = max(1, (availW + gapX) / (panelW + gapX))
 
         val autoActive = forceAutoArrange || autoArrangePanels
         val panelsToArrange = if (autoActive) panels else panels.filter { !it.userPositioned }
+        val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
         if (panelsToArrange.isNotEmpty()) {
-            val rowCount = max(1, (panelsToArrange.size + colsPerRow - 1) / colsPerRow)
-            val usableH = (dockTop - 10 - topY - ClickGuiPanelRenderer.HEADER_H).coerceAtLeast(48)
-            val rowStride = if (rowCount <= 1) 190 else min(190, max(32, usableH / rowCount))
-            for ((idx, panel) in panelsToArrange.withIndex()) {
-                val col = idx % colsPerRow
-                val row = idx / colsPerRow
-                val itemsInRow = if (row == rowCount - 1) {
-                    val rem = panelsToArrange.size % colsPerRow
-                    if (rem == 0) colsPerRow else rem
-                } else colsPerRow
-                val rowW = itemsInRow * panelW + (itemsInRow - 1) * gapX
-                val startX = ((viewportWidth - rowW) / 2).coerceAtLeast(marginX)
-                panel.width = panelW
-                panel.x = startX + col * (panelW + gapX)
-                panel.y = topY + row * rowStride
-                if (!autoActive) {
-                    panel.userPositioned = true
+            val cols = min(colsPerRow, panelsToArrange.size).coerceAtLeast(1)
+            val rowW = cols * panelW + (cols - 1) * gapX
+            val startX = ((viewportWidth - rowW) / 2).coerceAtLeast(marginX)
+
+            if (panelsToArrange.size <= cols) {
+                for ((idx, panel) in panelsToArrange.withIndex()) {
+                    panel.width = panelW
+                    panel.x = startX + idx * (panelW + gapX)
+                    panel.y = topY
+                    if (!autoActive) {
+                        panel.userPositioned = true
+                    }
+                }
+            } else {
+                // Column-aligned masonry stacking: first row fills columns left-to-right,
+                // wrapped panels stack cleanly into the shortest column with zero overlap.
+                val colBottom = IntArray(cols) { topY }
+                val maxColHeight = (dockTop - 10 - topY).coerceAtLeast(ClickGuiPanelRenderer.HEADER_H + ClickGuiPanelRenderer.FEATURE_ROW_H)
+                for ((idx, panel) in panelsToArrange.withIndex()) {
+                    val col = if (idx < cols) {
+                        idx
+                    } else {
+                        var best = 0
+                        for (c in 1 until cols) {
+                            if (colBottom[c] < colBottom[best]) best = c
+                        }
+                        best
+                    }
+                    val py = colBottom[col].coerceIn(topY, maxY)
+                    panel.width = panelW
+                    panel.x = startX + col * (panelW + gapX)
+                    panel.y = py
+                    val estH = (estimatedHeights[panel.panelId] ?: (ClickGuiPanelRenderer.HEADER_H + ClickGuiPanelRenderer.FEATURE_ROW_H * 4))
+                        .coerceIn(ClickGuiPanelRenderer.HEADER_H, maxColHeight)
+                    colBottom[col] = py + estH + gapY
+                    if (!autoActive) {
+                        panel.userPositioned = true
+                    }
                 }
             }
         }
 
         // Clamp ALL panels (including user-positioned ones) safely inside viewport bounds
         val maxX = (viewportWidth - panelW - 8).coerceAtLeast(8)
-        val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
         for (panel in panels) {
             panel.width = panelW
             panel.x = panel.x.coerceIn(8, maxX)
@@ -755,6 +819,81 @@ class ClickGuiController(
         configStore.updateTint(configStore.currentConfig().copy(panelOpacity = opacity))
     }
 
+    fun resetThemeOpacity() {
+        configStore.updateTint(configStore.currentConfig().copy(panelOpacity = GeneralUiTintConfig().panelOpacity))
+    }
+
+    fun moveSelectorHighlight(delta: Int, jumpEdge: Int? = null): Boolean {
+        val pop = selectorPopover ?: return false
+        val size = pop.setting.options.size
+        if (size <= 0) return false
+        pop.highlightedIndex = when {
+            jumpEdge != null && jumpEdge < 0 -> 0
+            jumpEdge != null && jumpEdge > 0 -> size - 1
+            else -> ((pop.highlightedIndex + delta) % size + size) % size
+        }
+        val rowH = 19
+        val itemTop = pop.highlightedIndex * rowH
+        val itemBot = itemTop + rowH
+        val visH = pop.visibleListHeight.coerceAtLeast(rowH)
+        if (itemTop < pop.scrollOffset) {
+            pop.scrollOffset = itemTop.coerceIn(0, pop.maxScroll)
+        } else if (itemBot > pop.scrollOffset + visH) {
+            pop.scrollOffset = (itemBot - visH).coerceIn(0, pop.maxScroll)
+        }
+        return true
+    }
+
+    fun confirmHighlightedSelector(): Boolean {
+        val pop = selectorPopover ?: return false
+        val size = pop.setting.options.size
+        if (size <= 0) return false
+        val idx = pop.highlightedIndex.coerceIn(0, size - 1)
+        pop.setting.setIndex(idx)
+        selectorPopover = null
+        return true
+    }
+
+    fun filteredSoundsFor(pop: SoundPopoverState): List<SoundOption> {
+        val all = pop.setting.availableSounds()
+        val q = pop.searchQuery.trim().lowercase()
+        return if (q.isEmpty()) all else all.filter {
+            it.displayName.lowercase().contains(q) || it.id.lowercase().contains(q)
+        }
+    }
+
+    fun moveSoundHighlight(delta: Int, jumpEdge: Int? = null): Boolean {
+        val pop = soundPopover ?: return false
+        val filtered = filteredSoundsFor(pop)
+        if (filtered.isEmpty()) return false
+        pop.highlightedIndex = when {
+            jumpEdge != null && jumpEdge < 0 -> 0
+            jumpEdge != null && jumpEdge > 0 -> filtered.lastIndex
+            else -> ((pop.highlightedIndex + delta) % filtered.size + filtered.size) % filtered.size
+        }
+        val rowH = 19
+        val itemTop = pop.highlightedIndex * rowH
+        val itemBot = itemTop + rowH
+        val visH = pop.visibleListHeight.coerceAtLeast(rowH)
+        if (itemTop < pop.scrollOffset) {
+            pop.scrollOffset = itemTop.coerceIn(0, pop.maxScroll)
+        } else if (itemBot > pop.scrollOffset + visH) {
+            pop.scrollOffset = (itemBot - visH).coerceIn(0, pop.maxScroll)
+        }
+        return true
+    }
+
+    fun confirmHighlightedSound(onPlaySound: (String) -> Unit = {}): Boolean {
+        val pop = soundPopover ?: return false
+        val filtered = filteredSoundsFor(pop)
+        if (filtered.isEmpty()) return false
+        val opt = filtered[pop.highlightedIndex.coerceIn(0, filtered.lastIndex)]
+        pop.setting.setSoundId(opt.id)
+        pop.setting.playPreview?.invoke() ?: onPlaySound(opt.id)
+        soundPopover = null
+        return true
+    }
+
     fun beginThemeScaleSliderDrag(trackX: Int, trackWidth: Int, mouseX: Double) {
         activeDrag = ActiveDragTarget.ThemeScaleSlider(trackX, trackWidth)
         updateThemeScaleAt(trackX, trackWidth, mouseX)
@@ -888,6 +1027,14 @@ class ClickGuiController(
     fun deleteForwardColorPickerHex() {
         val picker = colorPickerPopover ?: return
         picker.hexBuffer = picker.hexCaret.deleteForward(picker.hexBuffer)
+        ColorMath.parseHex(picker.hexBuffer, picker.allowAlpha, picker.alpha, allowShorthand = false)?.let { parsed ->
+            val h = ColorMath.argbToHsva(parsed)
+            if (h.saturation > 0.001f) picker.hue = h.hue
+            picker.saturation = h.saturation
+            picker.value = h.value
+            picker.alpha = if (picker.allowAlpha) h.alpha else 255
+            applyColorPickerArgb(picker.currentArgb())
+        }
     }
 
     fun commitColorPickerHex() {
@@ -907,10 +1054,10 @@ class ClickGuiController(
                 val bucket = if (searchQuery.isNotBlank()) SEARCH_PANEL_BUCKET else resolvedModFilter()
                 val panel = panelsByFilter[bucket]?.firstOrNull { it.panelId == drag.panelId } ?: return false
                 val dockTop = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight).y
-                val maxX = (viewportWidth - panel.width - 6).coerceAtLeast(6)
+                val maxX = (viewportWidth - panel.width - 8).coerceAtLeast(8)
                 val maxY = (dockTop - 10 - ClickGuiPanelRenderer.HEADER_H - ClickGuiPanelRenderer.FEATURE_ROW_H).coerceAtLeast(8)
-                panel.x = (mouseX.roundToInt() - drag.offsetX).coerceIn(6, maxX)
-                panel.y = (mouseY.roundToInt() - drag.offsetY).coerceIn(6, maxY)
+                panel.x = (mouseX.roundToInt() - drag.offsetX).coerceIn(8, maxX)
+                panel.y = (mouseY.roundToInt() - drag.offsetY).coerceIn(8, maxY)
                 return true
             }
             is ActiveDragTarget.NumberSliderDrag -> {
@@ -1325,12 +1472,23 @@ class ClickGuiController(
         commandPaletteQuery = ""
         commandPaletteCaret.syncToEnd("")
         commandPaletteSelectedIdx = 0
+        commandPaletteScrollOffset = 0
     }
 
     fun closeCommandPalette() {
         commandPaletteOpen = false
         commandPaletteQuery = ""
         commandPaletteSelectedIdx = 0
+        commandPaletteScrollOffset = 0
+    }
+
+    fun scrollCommandPalette(delta: Double, totalItems: Int, maxVisible: Int): Boolean {
+        val maxOff = (totalItems - maxVisible).coerceAtLeast(0)
+        if (maxOff <= 0) return false
+        val step = if (delta < 0) 1 else -1
+        val before = commandPaletteScrollOffset
+        commandPaletteScrollOffset = (commandPaletteScrollOffset + step).coerceIn(0, maxOff)
+        return commandPaletteScrollOffset != before
     }
 
     fun commandPaletteItems(): List<CommandPaletteEntry> {

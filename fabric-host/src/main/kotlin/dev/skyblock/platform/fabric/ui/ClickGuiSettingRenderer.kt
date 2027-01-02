@@ -16,6 +16,27 @@ internal object ClickGuiSettingRenderer {
     private const val TEXT_ROW_H = 29
     private const val HUD_ROW_H = 20
 
+    internal fun formatSliderValue(value: Double, step: Double, isInteger: Boolean, unitSuffix: String): String {
+        if (isInteger) return "${value.roundToInt()}$unitSuffix"
+        val absStep = kotlin.math.abs(step)
+        val decimals = when {
+            absStep >= 1.0 && kotlin.math.abs(value - value.roundToInt()) < 0.005 -> 0
+            absStep >= 0.1 - 1e-6 && kotlin.math.abs(value * 10.0 - (value * 10.0).roundToInt()) < 0.02 -> 1
+            else -> 2
+        }
+        val zeroEps = when (decimals) {
+            0 -> 0.5
+            1 -> 0.05
+            else -> 0.005
+        }
+        val clean = if (kotlin.math.abs(value) < zeroEps) 0.0 else value
+        return when (decimals) {
+            0 -> "${clean.roundToInt()}$unitSuffix"
+            1 -> String.format("%.1f%s", clean, unitSuffix)
+            else -> String.format("%.2f%s", clean, unitSuffix)
+        }
+    }
+
     fun visibleSettingsFor(feature: UnifiedFeature): List<UnifiedSetting> {
         val out = mutableListOf<UnifiedSetting>()
         for (s in feature.settings()) {
@@ -75,13 +96,44 @@ internal object ClickGuiSettingRenderer {
         return UiRect(r.x, y0, r.w, (y1 - y0).coerceAtLeast(0))
     }
 
-    private fun drawCheckbox(canvas: UiCanvas, x: Int, y: Int, checked: Boolean, accent: Int, pal: RaijinPalette) {
+    private fun drawCheckbox(canvas: UiCanvas, x: Int, y: Int, checked: Boolean, accent: Int, pal: RaijinPalette, hovered: Boolean = false) {
         val sz = 10f
-        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), sz, sz, 2.5f, if (checked) accent else pal.inputBg)
+        UiDrawPrimitives.fillRoundedRect(canvas, x.toFloat(), y.toFloat(), sz, sz, 2.5f, if (checked) accent else if (hovered) pal.rowHoverBg else pal.inputBg)
         if (checked) {
             UiDrawPrimitives.drawCheckmark(canvas, x.toFloat(), y.toFloat(), sz, ColorMath.accessibleInkOn(accent))
         } else {
-            UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), sz, sz, 2.5f, pal.borderStrong)
+            UiDrawPrimitives.strokeRoundedRect(canvas, x.toFloat(), y.toFloat(), sz, sz, 2.5f, if (hovered) accent else pal.borderStrong)
+        }
+    }
+
+    private fun drawSettingLabel(
+        canvas: UiCanvas,
+        text: String,
+        query: String,
+        x: Float,
+        y: Float,
+        maxWidth: Int,
+        color: Int,
+        accent: Int,
+        scale: Float = 0.72f,
+        family: UiFontFamily = UiFontFamily.REGULAR,
+    ) {
+        if (query.isNotEmpty() && text.contains(query, ignoreCase = true)) {
+            UiDrawPrimitives.drawTextTruncatedHighlighted(
+                canvas,
+                text,
+                query,
+                x,
+                y,
+                maxWidth,
+                color,
+                accent,
+                scale,
+                bold = family == UiFontFamily.SEMIBOLD || family == UiFontFamily.BOLD,
+            )
+        } else {
+            val clip = UiTextUtils.truncate(text, maxWidth) { canvas.measureFontText(it, scale, family) }
+            canvas.drawFontText(clip, x, y, color, scale, shadow = false, family = family)
         }
     }
 
@@ -184,6 +236,7 @@ internal object ClickGuiSettingRenderer {
     ) {
         val pal = ctx.palette
         val controller = ctx.controller
+        val q = controller.searchQuery.trim()
         val rowRect = UiRect(x, y, w, h)
         val hit = clipHit(rowRect, clipTop, clipBottom)
         val hovered = hit.h > 0 && ctx.hoveredInPanel(panelId, hit)
@@ -193,14 +246,17 @@ internal object ClickGuiSettingRenderer {
             canvas.fillRect(x, y, w, h, 0x10FFFFFF)
         }
 
-        fun maybeTooltip() {
-            if (!hovered || setting.description.isBlank()) return
+        fun maybeTooltip(triggerHovered: Boolean = hovered, anchorRect: UiRect = rowRect) {
+            if (!triggerHovered) return
+            val modified = try { setting.isModified() } catch (_: Throwable) { false }
+            val hasDesc = setting.description.isNotBlank()
+            if (!hasDesc && !modified) return
             ctx.requestTooltip(
                 title = setting.name,
                 subtitle = null,
-                bodyLines = listOf(setting.description),
-                hint = null,
-                avoidRect = rowRect,
+                bodyLines = if (hasDesc) listOf(setting.description) else emptyList(),
+                hint = if (modified) "R-Click to reset" else null,
+                avoidRect = anchorRect,
             )
         }
 
@@ -216,17 +272,17 @@ internal object ClickGuiSettingRenderer {
                 val boxX = x + w - 12
                 val boxY = y + (h - 10) / 2
                 val labelMaxW = (boxX - x - 5).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(
-                    clip,
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
                     (x + 2).toFloat(),
                     y + (h - canvas.lineHeight(0.72f)) / 2f,
-                    if (value) pal.textPrimary else pal.textSecondary,
-                    0.72f,
-                    shadow = false,
-                    family = UiFontFamily.REGULAR,
+                    labelMaxW,
+                    if (value || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
                 )
-                drawCheckbox(canvas, boxX, boxY, value, accent, pal)
+                drawCheckbox(canvas, boxX, boxY, value, accent, pal, hovered)
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { setting.set(!value) }, onRight = { setting.reset() })
                 }
@@ -235,17 +291,21 @@ internal object ClickGuiSettingRenderer {
 
             is UnifiedSetting.DropdownGroup -> {
                 val expanded = setting.isExpanded()
-                val clip = UiTextUtils.truncate(setting.name, (w - 16).coerceAtLeast(24)) { canvas.measureFontText(it, 0.72f, UiFontFamily.SEMIBOLD) }
-                canvas.drawFontText(
-                    clip,
+                if (!hovered) {
+                    canvas.fillRect(x, y, w, h - 1, 0x09FFFFFF)
+                }
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
                     (x + 2).toFloat(),
                     y + (h - canvas.lineHeight(0.72f)) / 2f,
-                    if (expanded) pal.textPrimary else pal.textSecondary,
-                    0.72f,
-                    shadow = false,
+                    (w - 16).coerceAtLeast(24),
+                    if (expanded || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
                     family = UiFontFamily.SEMIBOLD,
                 )
-                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + h / 2).toFloat(), expanded, if (expanded) accent else pal.textMuted)
+                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + h / 2).toFloat(), expanded, if (expanded) accent else if (hovered) pal.textPrimary else pal.textMuted)
                 canvas.fillRect(x + 1, y + h - 1, w - 2, 1, pal.borderSubtle)
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { setting.setExpanded(!expanded) }, onRight = { setting.setExpanded(!expanded) })
@@ -257,16 +317,23 @@ internal object ClickGuiSettingRenderer {
                 val cur = setting.get()
                 val ownerKey = "num:${feature.qualifiedId}:${setting.id}"
                 val editing = controller.activeTextEdit?.ownerKey == ownerKey
-                val formatted = setting.formatValue?.invoke(cur) ?: if (setting.isInteger) {
-                    "${cur.roundToInt()}${setting.unitSuffix}"
-                } else {
-                    String.format("%.2f%s", cur, setting.unitSuffix)
-                }
+                val draggingThis = (controller.activeDrag as? ActiveDragTarget.NumberSliderDrag)?.setting === setting
+                val formatted = setting.formatValue?.invoke(cur) ?: formatSliderValue(cur, setting.step, setting.isInteger, setting.unitSuffix)
                 val valW = (canvas.measureFontText(formatted, 0.68f, UiFontFamily.MONO) + 6).coerceIn(26, w / 2)
                 val valRect = UiRect(x + w - valW - 1, y + 1, valW, 12)
+                val valHit = clipHit(valRect, clipTop, clipBottom)
+                val valHov = valHit.h > 0 && ctx.hoveredInPanel(panelId, valHit)
                 val labelMaxW = (valRect.x - x - 4).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), (y + 2).toFloat(), pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    (y + 2).toFloat(),
+                    labelMaxW,
+                    if (draggingThis || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
                 if (editing) {
                     val ed = controller.activeTextEdit!!
@@ -274,11 +341,14 @@ internal object ClickGuiSettingRenderer {
                     UiDrawPrimitives.strokeRoundedRect(canvas, valRect.x.toFloat(), valRect.y.toFloat(), valRect.w.toFloat(), valRect.h.toFloat(), 2.5f, accent)
                     ClickGuiLayoutMath.drawEditableText(canvas, valRect, ed.buffer, ed.caretIndex, ed.selectAll, true, "", pal, 0.68f, UiFontFamily.MONO, padLeft = 2, padRight = 2)
                 } else {
+                    if (valHov && !draggingThis) {
+                        UiDrawPrimitives.fillRoundedRect(canvas, valRect.x.toFloat(), valRect.y.toFloat(), valRect.w.toFloat(), valRect.h.toFloat(), 2.5f, 0x1EFFFFFF)
+                    }
                     val tw = canvas.measureFontText(formatted, 0.68f, UiFontFamily.MONO)
-                    UiDrawPrimitives.drawMonoText(canvas, formatted, (valRect.right - tw - 1).toFloat(), (y + 2f), pal.textPrimary, 0.68f)
+                    UiDrawPrimitives.drawMonoText(canvas, formatted, (valRect.right - tw - 2).toFloat(), (y + 2f), if (valHov || draggingThis) 0xFFFFFFFF.toInt() else pal.textPrimary, 0.68f)
                 }
 
-                // Clean slim flat slider bar with crisp 2px tick handle
+                // Clean slim flat slider bar with responsive tick handle
                 val trackX = x + 2
                 val trackW = (w - 4).coerceAtLeast(36)
                 val trackY = y + h - 6
@@ -286,20 +356,22 @@ internal object ClickGuiSettingRenderer {
                 val fillW = (trackW * norm).roundToInt().coerceIn(0, trackW)
                 canvas.fillRect(trackX, trackY, trackW, 3, pal.borderSubtle)
                 if (fillW > 0) canvas.fillRect(trackX, trackY, fillW, 3, accent)
-                canvas.fillRect((trackX + fillW - 1).coerceIn(trackX, trackX + trackW - 2), trackY - 2, 2, 7, 0xFFECECEF.toInt())
+                val handleW = if (draggingThis || (hovered && !valHov)) 3 else 2
+                val handleX = (trackX + fillW - handleW / 2).coerceIn(trackX, trackX + trackW - handleW)
+                canvas.fillRect(handleX, trackY - 2, handleW, 7, if (draggingThis) 0xFFFFFFFF.toInt() else 0xFFECECEF.toInt())
 
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { controller.beginNumberSliderDrag(setting, trackX, trackW, ctx.mouseX.toDouble()) }, onRight = { setting.reset() })
-                    val valHit = clipHit(valRect, clipTop, clipBottom)
                     if (valHit.h > 0) {
                         ctx.addClick(
                             valHit,
                             UiClickLayer.PANELS,
                             onLeft = {
-                                val initStr = if (setting.isInteger) cur.roundToInt().toString() else String.format("%.2f", cur)
+                                val initStr = formatSliderValue(cur, setting.step, setting.isInteger, "")
                                 controller.beginInlineTextEdit(ownerKey, initStr, 16) { raw ->
                                     raw.trim().toDoubleOrNull()?.let { parsed -> setting.set(parsed.coerceIn(setting.min, setting.max)) }
                                 }
+                                controller.selectAllTextEdit()
                             },
                             onRight = { setting.reset() },
                             keepsActiveTextEdit = editing,
@@ -313,6 +385,7 @@ internal object ClickGuiSettingRenderer {
             is UnifiedSetting.RangeSlider -> {
                 val lo = setting.getStart()
                 val hi = setting.getEnd()
+                val draggingThis = (controller.activeDrag as? ActiveDragTarget.RangeSliderDrag)?.setting === setting
                 val rangeLabel = if (setting.isInteger) {
                     "${lo.roundToInt()}-${hi.roundToInt()}${setting.unitSuffix}"
                 } else {
@@ -320,8 +393,16 @@ internal object ClickGuiSettingRenderer {
                 }
                 val lw = canvas.measureFontText(rangeLabel, 0.66f, UiFontFamily.MONO)
                 val labelMaxW = (w - lw - 8).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), (y + 2).toFloat(), pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    (y + 2).toFloat(),
+                    labelMaxW,
+                    if (draggingThis || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
                 UiDrawPrimitives.drawMonoText(canvas, rangeLabel, (x + w - lw - 2).toFloat(), (y + 2f), pal.textPrimary, 0.66f)
 
                 val trackX = x + 2
@@ -334,8 +415,9 @@ internal object ClickGuiSettingRenderer {
                 if (x2 > x1) {
                     canvas.fillRect(x1, trackY, (x2 - x1).coerceAtLeast(1), 3, accent)
                 }
-                canvas.fillRect(x1.coerceIn(trackX, trackX + trackW - 2), trackY - 2, 2, 7, 0xFFECECEF.toInt())
-                canvas.fillRect((x2 - 1).coerceIn(trackX, trackX + trackW - 2), trackY - 2, 2, 7, 0xFFECECEF.toInt())
+                val handleW = if (draggingThis || hovered) 3 else 2
+                canvas.fillRect(x1.coerceIn(trackX, trackX + trackW - handleW), trackY - 2, handleW, 7, 0xFFECECEF.toInt())
+                canvas.fillRect((x2 - 1).coerceIn(trackX, trackX + trackW - handleW), trackY - 2, handleW, 7, 0xFFECECEF.toInt())
 
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { controller.beginRangeSliderDrag(setting, trackX, trackW, ctx.mouseX.toDouble()) }, onRight = { setting.reset() })
@@ -345,32 +427,45 @@ internal object ClickGuiSettingRenderer {
 
             is UnifiedSetting.Selector -> {
                 val curOpt = setting.currentOption()
+                val isOpen = controller.selectorPopover?.let { it.featureQualifiedId == feature.qualifiedId && it.setting === setting } == true
                 val chipW = (canvas.measureFontText(curOpt, 0.68f, UiFontFamily.MEDIUM) + 18).coerceIn(38, (w * 0.56f).roundToInt())
                 val chipRect = UiRect(x + w - chipW - 1, y + 2, chipW, h - 4)
                 val labelMaxW = (chipRect.x - x - 5).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    if (isOpen || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
-                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, pal.inputBg)
-                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (hovered) pal.borderStrong else pal.borderSubtle)
+                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (hovered) pal.rowHoverBg else pal.inputBg)
+                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (isOpen) accent else if (hovered) pal.borderStrong else pal.borderSubtle)
                 val optClip = UiTextUtils.truncate(curOpt, (chipRect.w - 16).coerceAtLeast(14)) { canvas.measureFontText(it, 0.68f, UiFontFamily.MEDIUM) }
                 canvas.drawFontText(optClip, (chipRect.x + 4).toFloat(), chipRect.y + (chipRect.h - canvas.lineHeight(0.68f)) / 2f, pal.textPrimary, 0.68f, shadow = false, family = UiFontFamily.MEDIUM)
-                UiDrawPrimitives.drawChevron(canvas, (chipRect.right - 6).toFloat(), chipRect.centerY.toFloat(), expanded = true, argb = pal.textMuted)
+                UiDrawPrimitives.drawChevron(canvas, (chipRect.right - 6).toFloat(), chipRect.centerY.toFloat(), expanded = true, argb = if (isOpen) accent else if (hovered) pal.textSecondary else pal.textMuted)
 
                 if (hit.h > 0) {
                     ctx.addClick(
                         hit,
                         UiClickLayer.PANELS,
                         onLeft = {
-                            controller.closePopovers()
-                            controller.selectorPopover = SelectorPopoverState(
-                                featureQualifiedId = feature.qualifiedId,
-                                setting = setting,
-                                anchorX = chipRect.x,
-                                anchorY = chipRect.bottom + 2,
-                                width = max(chipRect.w, 108),
-                                anchorTopY = chipRect.y - 2,
-                            )
+                            if (isOpen) {
+                                controller.selectorPopover = null
+                            } else {
+                                controller.closePopovers()
+                                controller.selectorPopover = SelectorPopoverState(
+                                    featureQualifiedId = feature.qualifiedId,
+                                    setting = setting,
+                                    anchorX = chipRect.x,
+                                    anchorY = chipRect.bottom + 2,
+                                    width = max(chipRect.w, 108),
+                                    anchorTopY = chipRect.y - 2,
+                                )
+                            }
                         },
                         onRight = { setting.reset() },
                     )
@@ -380,15 +475,26 @@ internal object ClickGuiSettingRenderer {
 
             is UnifiedSetting.Color -> {
                 val argb = setting.getArgb()
+                val isOpen = (controller.colorPickerPopover?.target as? ColorPickerTarget.SettingColor)?.let {
+                    it.modId == feature.modId && it.featureId == feature.id && it.setting === setting
+                } == true
                 val swW = 20
                 val swRect = UiRect(x + w - swW - 2, y + 3, swW, h - 6)
                 val labelMaxW = (swRect.x - x - 5).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    if (isOpen || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
                 if (setting.allowAlpha) canvas.drawAlphaChecker(swRect.x, swRect.y, swRect.w, swRect.h)
                 UiDrawPrimitives.fillRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 2.5f, argb)
-                UiDrawPrimitives.strokeRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 2.5f, if (hovered) 0xFFFFFFFF.toInt() else pal.borderStrong)
+                UiDrawPrimitives.strokeRoundedRect(canvas, swRect.x.toFloat(), swRect.y.toFloat(), swRect.w.toFloat(), swRect.h.toFloat(), 2.5f, if (isOpen) accent else if (hovered) 0xFFFFFFFF.toInt() else pal.borderStrong)
 
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { controller.openColorPicker(feature.modId, feature.id, setting, swRect.right + 6, swRect.y, x - 6) }, onRight = { setting.reset() })
@@ -398,14 +504,23 @@ internal object ClickGuiSettingRenderer {
 
             is UnifiedSetting.ColorCode -> {
                 val opt = setting.currentOption()
+                val isOpen = controller.colorCodePopover?.let { it.featureQualifiedId == feature.qualifiedId && it.setting === setting } == true
                 val chipW = 34
                 val chipRect = UiRect(x + w - chipW - 2, y + 2, chipW, h - 4)
                 val labelMaxW = (chipRect.x - x - 5).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    if (isOpen || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
-                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 2.5f, pal.inputBg)
-                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 2.5f, if (hovered) pal.borderStrong else pal.borderSubtle)
+                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 2.5f, if (hovered) pal.rowHoverBg else pal.inputBg)
+                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 2.5f, if (isOpen) accent else if (hovered) pal.borderStrong else pal.borderSubtle)
                 UiDrawPrimitives.fillRoundedRect(canvas, (chipRect.x + 3).toFloat(), (chipRect.y + 3).toFloat(), 8f, 8f, 2f, opt.argb)
                 UiDrawPrimitives.drawMonoText(canvas, opt.formattedTag, (chipRect.x + 14).toFloat(), chipRect.y + (chipRect.h - canvas.lineHeight(0.66f)) / 2f, pal.textPrimary, 0.66f)
 
@@ -414,8 +529,12 @@ internal object ClickGuiSettingRenderer {
                         hit,
                         UiClickLayer.PANELS,
                         onLeft = {
-                            controller.closePopovers()
-                            controller.colorCodePopover = ColorCodePopoverState(feature.qualifiedId, setting, chipRect.right + 6, chipRect.y)
+                            if (isOpen) {
+                                controller.colorCodePopover = null
+                            } else {
+                                controller.closePopovers()
+                                controller.colorCodePopover = ColorCodePopoverState(feature.qualifiedId, setting, chipRect.right + 6, chipRect.y)
+                            }
                         },
                         onRight = { setting.reset() },
                     )
@@ -426,15 +545,26 @@ internal object ClickGuiSettingRenderer {
             is UnifiedSetting.Keybind -> {
                 val kb = setting.getKeybind()
                 val code = kb.encodedCode
+                val isCapturing = controller.capturingKeybind?.let {
+                    it.modId == feature.modId && it.featureId == feature.id && it.settingId == setting.id
+                } == true
                 val hasConflict = controller.conflictsForKeybind(feature.modId, feature.id, setting.id, code).isNotEmpty()
                 val label = UiTextUtils.formatKeybindChipLabel(code)
                 val chipW = (canvas.measureFontText(label, 0.66f, UiFontFamily.MONO) + 10).coerceIn(30, 60)
                 val chipRect = UiRect(x + w - chipW - 1, y + 2, chipW, h - 4)
                 val labelMaxW = (chipRect.x - x - 5).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    if (isCapturing || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
-                UiDrawPrimitives.drawKeybindChip(canvas, chipRect, code, pal, hovered, capturing = false, conflict = hasConflict, textScale = 0.66f, compact = true)
+                UiDrawPrimitives.drawKeybindChip(canvas, chipRect, code, pal, hovered, capturing = isCapturing, conflict = hasConflict, textScale = 0.66f, compact = true)
                 if (hit.h > 0) {
                     ctx.addClick(hit, UiClickLayer.PANELS, onLeft = { controller.beginSettingKeybindCapture(feature, setting) }, onRight = { setting.reset() })
                 }
@@ -445,15 +575,25 @@ internal object ClickGuiSettingRenderer {
                 val cur = setting.get()
                 val ownerKey = "txt:${feature.qualifiedId}:${setting.id}"
                 val editing = controller.activeTextEdit?.ownerKey == ownerKey
-                val clip = UiTextUtils.truncate(setting.name, w - 4) { canvas.measureFontText(it, 0.70f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), (y + 1).toFloat(), pal.textMuted, 0.70f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    (y + 1).toFloat(),
+                    w - 4,
+                    if (editing || hovered) pal.textSecondary else pal.textMuted,
+                    accent,
+                    scale = 0.70f,
+                )
 
                 val box = UiRect(x + 1, y + 11, w - 2, 15)
+                val boxHit = clipHit(box, clipTop, clipBottom)
+                val boxHov = boxHit.h > 0 && ctx.hoveredInPanel(panelId, boxHit)
                 UiDrawPrimitives.fillRoundedRect(canvas, box.x.toFloat(), box.y.toFloat(), box.w.toFloat(), box.h.toFloat(), 3f, pal.inputBg)
-                UiDrawPrimitives.strokeRoundedRect(canvas, box.x.toFloat(), box.y.toFloat(), box.w.toFloat(), box.h.toFloat(), 3f, if (editing) accent else pal.borderSubtle)
+                UiDrawPrimitives.strokeRoundedRect(canvas, box.x.toFloat(), box.y.toFloat(), box.w.toFloat(), box.h.toFloat(), 3f, if (editing) accent else if (boxHov) pal.borderStrong else pal.borderSubtle)
                 val ed = if (editing) controller.activeTextEdit else null
                 ClickGuiLayoutMath.drawEditableText(canvas, box, ed?.buffer ?: cur, ed?.caretIndex ?: cur.length, ed?.selectAll == true, editing, setting.placeholder.ifBlank { "..." }, pal, 0.70f, padLeft = 4, padRight = 4)
-                val boxHit = clipHit(box, clipTop, clipBottom)
                 if (boxHit.h > 0) {
                     ctx.addClick(
                         boxHit,
@@ -487,32 +627,54 @@ internal object ClickGuiSettingRenderer {
 
             is UnifiedSetting.Sound -> {
                 val pretty = setting.getPrettyName()
-                val chipW = (canvas.measureFontText(pretty, 0.66f, UiFontFamily.REGULAR) + 12).coerceIn(40, (w * 0.56f).roundToInt())
+                val hasPicker = setting.availableSounds().isNotEmpty()
+                val isOpen = controller.soundPopover?.let { it.featureQualifiedId == feature.qualifiedId && it.setting === setting } == true
+                val chevReserve = if (hasPicker) 12 else 0
+                val chipW = (canvas.measureFontText(pretty, 0.66f, UiFontFamily.REGULAR) + 12 + chevReserve).coerceIn(44, (w * 0.56f).roundToInt())
                 val chipRect = UiRect(x + w - chipW - 1, y + 2, chipW, h - 4)
                 val labelMaxW = (chipRect.x - x - 4).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    if (isOpen || hovered) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
 
-                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, pal.inputBg)
-                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (hovered) pal.borderStrong else pal.borderSubtle)
-                val sClip = UiTextUtils.truncate(pretty, chipRect.w - 8) { canvas.measureFontText(it, 0.66f, UiFontFamily.REGULAR) }
+                UiDrawPrimitives.fillRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (hovered) pal.rowHoverBg else pal.inputBg)
+                UiDrawPrimitives.strokeRoundedRect(canvas, chipRect.x.toFloat(), chipRect.y.toFloat(), chipRect.w.toFloat(), chipRect.h.toFloat(), 3f, if (isOpen) accent else if (hovered) pal.borderStrong else pal.borderSubtle)
+                val sClip = UiTextUtils.truncate(pretty, (chipRect.w - 8 - chevReserve).coerceAtLeast(14)) { canvas.measureFontText(it, 0.66f, UiFontFamily.REGULAR) }
                 canvas.drawFontText(sClip, (chipRect.x + 4).toFloat(), chipRect.y + (chipRect.h - canvas.lineHeight(0.66f)) / 2f, pal.textPrimary, 0.66f, shadow = false, family = UiFontFamily.REGULAR)
+                if (hasPicker) {
+                    UiDrawPrimitives.drawChevron(canvas, (chipRect.right - 6).toFloat(), chipRect.centerY.toFloat(), expanded = true, argb = if (isOpen) accent else if (hovered) pal.textSecondary else pal.textMuted)
+                }
 
                 if (hit.h > 0) {
                     ctx.addClick(
                         hit,
                         UiClickLayer.PANELS,
                         onLeft = {
-                            if (setting.availableSounds().isNotEmpty()) {
-                                controller.closePopovers()
-                                controller.soundPopover = SoundPopoverState(
-                                    featureQualifiedId = feature.qualifiedId,
-                                    setting = setting,
-                                    anchorX = chipRect.x,
-                                    anchorY = chipRect.bottom + 2,
-                                    width = 160,
-                                    anchorTopY = chipRect.y - 2,
-                                )
+                            if (hasPicker) {
+                                if (isOpen) {
+                                    controller.soundPopover = null
+                                } else {
+                                    controller.closePopovers()
+                                    val available = setting.availableSounds()
+                                    val curId = setting.getSoundId()
+                                    val curIdx = available.indexOfFirst { it.id == curId }.coerceAtLeast(0)
+                                    controller.soundPopover = SoundPopoverState(
+                                        featureQualifiedId = feature.qualifiedId,
+                                        setting = setting,
+                                        anchorX = chipRect.x,
+                                        anchorY = chipRect.bottom + 2,
+                                        width = 160,
+                                        anchorTopY = chipRect.y - 2,
+                                        highlightedIndex = curIdx,
+                                    )
+                                }
                             } else {
                                 setting.playPreview?.invoke() ?: ctx.onPlaySound(setting.getSoundId())
                             }
@@ -529,14 +691,23 @@ internal object ClickGuiSettingRenderer {
                 val togW = if (setting.isToggleable) 10 else 0
                 val rightReserve = editW + (if (editW > 0 && togW > 0) 6 else 0) + togW + 4
                 val labelMaxW = (w - rightReserve - 4).coerceAtLeast(24)
-                val clip = UiTextUtils.truncate(setting.name, labelMaxW) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (h - canvas.lineHeight(0.72f)) / 2f, pal.textPrimary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (h - canvas.lineHeight(0.72f)) / 2f,
+                    labelMaxW,
+                    pal.textPrimary,
+                    accent,
+                )
 
                 var rx = x + w - 2
                 if (setting.isToggleable) {
                     val tr = UiRect(rx - 10, y + (h - 10) / 2, 10, 10)
-                    drawCheckbox(canvas, tr.x, tr.y, hudOn, accent, pal)
                     val tHit = clipHit(tr, clipTop, clipBottom)
+                    val tHov = tHit.h > 0 && ctx.hoveredInPanel(panelId, tHit)
+                    drawCheckbox(canvas, tr.x, tr.y, hudOn, accent, pal, tHov)
                     if (tHit.h > 0) ctx.addClick(tHit, UiClickLayer.PANELS, onLeft = { setting.setHudEnabled(!hudOn) }, onRight = { setting.reset() })
                     rx = tr.x - 5
                 }
@@ -545,7 +716,7 @@ internal object ClickGuiSettingRenderer {
                     val er = UiRect(rx - editW, y + 3, editW, h - 6)
                     val eHit = clipHit(er, clipTop, clipBottom)
                     val eHov = eHit.h > 0 && ctx.hoveredInPanel(panelId, eHit)
-                    UiDrawPrimitives.drawActionButton(canvas, er, "Edit", if (eHov) pal.rowHoverBg else pal.inputBg, if (eHov) pal.borderStrong else pal.borderSubtle, pal.textSecondary, 2.5f, 0.66f)
+                    UiDrawPrimitives.drawActionButton(canvas, er, "Edit", if (eHov) pal.rowHoverBg else pal.inputBg, if (eHov) pal.borderStrong else pal.borderSubtle, if (eHov) pal.textPrimary else pal.textSecondary, 2.5f, 0.66f)
                     if (eHit.h > 0) {
                         ctx.addClick(eHit, UiClickLayer.PANELS, onLeft = {
                             controller.saveAll()
@@ -563,15 +734,24 @@ internal object ClickGuiSettingRenderer {
                 val checkedCount = opts.count { setting.isChecked(it) }
                 val headR = UiRect(x, y, w, ROW_H)
                 val headHit = clipHit(headR, clipTop, clipBottom)
-                if (headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)) {
+                val headHov = headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)
+                if (headHov) {
                     canvas.fillRect(headR.x, headR.y, headR.w, headR.h, 0x10FFFFFF)
                 }
                 val badge = "$checkedCount/${opts.size}"
                 val bw = canvas.measureFontText(badge, 0.66f, UiFontFamily.MONO)
-                val clip = UiTextUtils.truncate(setting.name, (w - bw - 18).coerceAtLeast(24)) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (ROW_H - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (ROW_H - canvas.lineHeight(0.72f)) / 2f,
+                    (w - bw - 18).coerceAtLeast(24),
+                    if (headHov) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
                 UiDrawPrimitives.drawMonoText(canvas, badge, (x + w - bw - 13).toFloat(), y + (ROW_H - canvas.lineHeight(0.66f)) / 2f, pal.textMuted, 0.66f)
-                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, pal.textMuted)
+                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, if (expanded) accent else pal.textMuted)
                 if (headHit.h > 0) {
                     ctx.addClick(
                         headHit,
@@ -586,19 +766,20 @@ internal object ClickGuiSettingRenderer {
                         val or = UiRect(x + 4, oy, w - 6, 14)
                         val oHit = clipHit(or, clipTop, clipBottom)
                         if (oHit.h > 0) {
-                            if (ctx.hoveredInPanel(panelId, oHit)) {
+                            val oHov = ctx.hoveredInPanel(panelId, oHit)
+                            if (oHov) {
                                 canvas.fillRect(or.x, or.y, or.w, or.h, 0x10FFFFFF)
                             }
                             val on = setting.isChecked(opt)
-                            drawCheckbox(canvas, or.x + 1, or.y + 2, on, accent, pal)
+                            drawCheckbox(canvas, or.x + 1, or.y + 2, on, accent, pal, oHov)
                             val oClip = UiTextUtils.truncate(opt, or.w - 15) { canvas.measureFontText(it, 0.68f, UiFontFamily.REGULAR) }
-                            canvas.drawFontText(oClip, (or.x + 14).toFloat(), or.y + (or.h - canvas.lineHeight(0.68f)) / 2f, if (on) pal.textPrimary else pal.textSecondary, 0.68f, shadow = false, family = UiFontFamily.REGULAR)
+                            canvas.drawFontText(oClip, (or.x + 14).toFloat(), or.y + (or.h - canvas.lineHeight(0.68f)) / 2f, if (on || oHov) pal.textPrimary else pal.textSecondary, 0.68f, shadow = false, family = UiFontFamily.REGULAR)
                             ctx.addClick(oHit, UiClickLayer.PANELS, onLeft = { setting.setChecked(opt, !on) })
                         }
                         oy += 15
                     }
                 }
-                maybeTooltip()
+                maybeTooltip(headHov, headR)
             }
 
             is UnifiedSetting.ListEditor -> {
@@ -607,15 +788,24 @@ internal object ClickGuiSettingRenderer {
                 val items = setting.getItems()
                 val headR = UiRect(x, y, w, ROW_H)
                 val headHit = clipHit(headR, clipTop, clipBottom)
-                if (headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)) {
+                val headHov = headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)
+                if (headHov) {
                     canvas.fillRect(headR.x, headR.y, headR.w, headR.h, 0x10FFFFFF)
                 }
                 val badge = "${items.size}"
                 val bw = canvas.measureFontText(badge, 0.66f, UiFontFamily.MONO)
-                val clip = UiTextUtils.truncate(setting.name, (w - bw - 18).coerceAtLeast(24)) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (ROW_H - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (ROW_H - canvas.lineHeight(0.72f)) / 2f,
+                    (w - bw - 18).coerceAtLeast(24),
+                    if (headHov) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
                 UiDrawPrimitives.drawMonoText(canvas, badge, (x + w - bw - 13).toFloat(), y + (ROW_H - canvas.lineHeight(0.66f)) / 2f, pal.textMuted, 0.66f)
-                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, pal.textMuted)
+                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, if (expanded) accent else pal.textMuted)
                 if (headHit.h > 0) {
                     ctx.addClick(headHit, UiClickLayer.PANELS, onLeft = { if (expanded) controller.expandedListEditors.remove(key) else controller.expandedListEditors.add(key) })
                 }
@@ -630,8 +820,12 @@ internal object ClickGuiSettingRenderer {
                             canvas.drawFontText(ic, (ir.x + 4).toFloat(), ir.y + (ir.h - canvas.lineHeight(0.68f)) / 2f, pal.textSecondary, 0.68f, shadow = false, family = UiFontFamily.REGULAR)
                             if (setting.canEdit) {
                                 val delR = UiRect(ir.right - 12, ir.y + 1, 11, 12)
-                                UiDrawPrimitives.drawCloseIcon(canvas, delR.centerX.toFloat(), delR.centerY.toFloat(), 2.5f, 0xFFE06C75.toInt())
                                 val dHit = clipHit(delR, clipTop, clipBottom)
+                                val dHov = dHit.h > 0 && ctx.hoveredInPanel(panelId, dHit)
+                                if (dHov) {
+                                    UiDrawPrimitives.fillRoundedRect(canvas, delR.x.toFloat(), delR.y.toFloat(), delR.w.toFloat(), delR.h.toFloat(), 2f, 0x33E06C75)
+                                }
+                                UiDrawPrimitives.drawCloseIcon(canvas, delR.centerX.toFloat(), delR.centerY.toFloat(), 2.5f, if (dHov) 0xFFFFFFFF.toInt() else 0xFFE06C75.toInt())
                                 if (dHit.h > 0) {
                                     ctx.addClick(dHit, UiClickLayer.PANELS, onLeft = {
                                         val next = items.toMutableList().apply { removeAt(idx) }
@@ -648,8 +842,9 @@ internal object ClickGuiSettingRenderer {
                         val addR = UiRect(x + 4, iy + 1, w - 6, 15)
                         val aHit = clipHit(addR, clipTop, clipBottom)
                         if (aHit.h > 0) {
+                            val aHov = ctx.hoveredInPanel(panelId, aHit)
                             UiDrawPrimitives.fillRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, pal.inputBg)
-                            UiDrawPrimitives.strokeRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, if (editing) accent else pal.borderSubtle)
+                            UiDrawPrimitives.strokeRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, if (editing) accent else if (aHov) pal.borderStrong else pal.borderSubtle)
                             val ed = if (editing) controller.activeTextEdit else null
                             ClickGuiLayoutMath.drawEditableText(canvas, addR, ed?.buffer ?: "", ed?.caretIndex ?: 0, ed?.selectAll == true, editing, "Add item...", pal, 0.68f, padLeft = 4, padRight = 4)
                             ctx.addClick(aHit, UiClickLayer.PANELS, onLeft = {
@@ -661,6 +856,7 @@ internal object ClickGuiSettingRenderer {
                         }
                     }
                 }
+                maybeTooltip(headHov, headR)
             }
 
             is UnifiedSetting.MapEditor -> {
@@ -669,15 +865,24 @@ internal object ClickGuiSettingRenderer {
                 val entries = setting.getEntries()
                 val headR = UiRect(x, y, w, ROW_H)
                 val headHit = clipHit(headR, clipTop, clipBottom)
-                if (headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)) {
+                val headHov = headHit.h > 0 && ctx.hoveredInPanel(panelId, headHit)
+                if (headHov) {
                     canvas.fillRect(headR.x, headR.y, headR.w, headR.h, 0x10FFFFFF)
                 }
                 val badge = "${entries.size}"
                 val bw = canvas.measureFontText(badge, 0.66f, UiFontFamily.MONO)
-                val clip = UiTextUtils.truncate(setting.name, (w - bw - 18).coerceAtLeast(24)) { canvas.measureFontText(it, 0.72f, UiFontFamily.REGULAR) }
-                canvas.drawFontText(clip, (x + 2).toFloat(), y + (ROW_H - canvas.lineHeight(0.72f)) / 2f, pal.textSecondary, 0.72f, shadow = false, family = UiFontFamily.REGULAR)
+                drawSettingLabel(
+                    canvas,
+                    setting.name,
+                    q,
+                    (x + 2).toFloat(),
+                    y + (ROW_H - canvas.lineHeight(0.72f)) / 2f,
+                    (w - bw - 18).coerceAtLeast(24),
+                    if (headHov) pal.textPrimary else pal.textSecondary,
+                    accent,
+                )
                 UiDrawPrimitives.drawMonoText(canvas, badge, (x + w - bw - 13).toFloat(), y + (ROW_H - canvas.lineHeight(0.66f)) / 2f, pal.textMuted, 0.66f)
-                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, pal.textMuted)
+                UiDrawPrimitives.drawChevron(canvas, (x + w - 7).toFloat(), (y + ROW_H / 2).toFloat(), expanded, if (expanded) accent else pal.textMuted)
                 if (headHit.h > 0) {
                     ctx.addClick(headHit, UiClickLayer.PANELS, onLeft = { if (expanded) controller.expandedMapEditors.remove(key) else controller.expandedMapEditors.add(key) })
                 }
@@ -692,8 +897,12 @@ internal object ClickGuiSettingRenderer {
                             UiDrawPrimitives.drawMonoText(canvas, ic, (ir.x + 4).toFloat(), ir.y + (ir.h - canvas.lineHeight(0.66f)) / 2f, pal.textSecondary, 0.66f)
                             if (setting.canEdit) {
                                 val delR = UiRect(ir.right - 12, ir.y + 1, 11, 12)
-                                UiDrawPrimitives.drawCloseIcon(canvas, delR.centerX.toFloat(), delR.centerY.toFloat(), 2.5f, 0xFFE06C75.toInt())
                                 val dHit = clipHit(delR, clipTop, clipBottom)
+                                val dHov = dHit.h > 0 && ctx.hoveredInPanel(panelId, dHit)
+                                if (dHov) {
+                                    UiDrawPrimitives.fillRoundedRect(canvas, delR.x.toFloat(), delR.y.toFloat(), delR.w.toFloat(), delR.h.toFloat(), 2f, 0x33E06C75)
+                                }
+                                UiDrawPrimitives.drawCloseIcon(canvas, delR.centerX.toFloat(), delR.centerY.toFloat(), 2.5f, if (dHov) 0xFFFFFFFF.toInt() else 0xFFE06C75.toInt())
                                 if (dHit.h > 0) ctx.addClick(dHit, UiClickLayer.PANELS, onLeft = { setting.removeEntry(ek) })
                             }
                         }
@@ -705,8 +914,9 @@ internal object ClickGuiSettingRenderer {
                         val addR = UiRect(x + 4, iy + 1, w - 6, 15)
                         val aHit = clipHit(addR, clipTop, clipBottom)
                         if (aHit.h > 0) {
+                            val aHov = ctx.hoveredInPanel(panelId, aHit)
                             UiDrawPrimitives.fillRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, pal.inputBg)
-                            UiDrawPrimitives.strokeRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, if (editing) accent else pal.borderSubtle)
+                            UiDrawPrimitives.strokeRoundedRect(canvas, addR.x.toFloat(), addR.y.toFloat(), addR.w.toFloat(), addR.h.toFloat(), 2.5f, if (editing) accent else if (aHov) pal.borderStrong else pal.borderSubtle)
                             val ed = if (editing) controller.activeTextEdit else null
                             ClickGuiLayoutMath.drawEditableText(canvas, addR, ed?.buffer ?: "", ed?.caretIndex ?: 0, ed?.selectAll == true, editing, "key=value...", pal, 0.68f, padLeft = 4, padRight = 4)
                             ctx.addClick(aHit, UiClickLayer.PANELS, onLeft = {
@@ -722,6 +932,7 @@ internal object ClickGuiSettingRenderer {
                         }
                     }
                 }
+                maybeTooltip(headHov, headR)
             }
         }
     }

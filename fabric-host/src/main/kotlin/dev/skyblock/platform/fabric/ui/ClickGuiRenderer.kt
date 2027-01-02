@@ -71,18 +71,20 @@ class ClickGuiRenderer(
         frameCtx.mouseX = mouseX
         frameCtx.mouseY = mouseY
         frameCtx.activeLayer = controller.activeInputLayer()
-        frameCtx.dockRect = ClickGuiDockRenderer.computeDockRect(viewportWidth, viewportHeight)
 
         val cfg = controller.configStore.currentConfig()
         val pal = RaijinPalette.from(controller.configStore.currentTokens(), cfg.panelOpacity, cfg.surfaceTintIntensity)
         frameCtx.palette = pal
+
+        // Measure the exact 3-pill dock layout first so panel height caps and dock-gap hover checks are pixel-exact
+        ClickGuiDockRenderer.measureAndSync(frameCtx, canvas)
 
         // 1. Real backdrop blur + dark scrim
         canvas.blurBackdrop()
         canvas.fillGradient(0, 0, viewportWidth, viewportHeight, pal.scrimTop, pal.scrimBottom)
 
         // 2. Draggable, Collapsible Category Dropdown Panels
-        val panels = controller.buildPanelViewModels(viewportWidth, viewportHeight)
+        val panels = controller.buildPanelViewModels(viewportWidth, viewportHeight, dockTopOverride = frameCtx.dockRect.y)
         ClickGuiPanelRenderer.renderAllPanels(frameCtx, canvas, panels)
 
         // 3. Floating Bottom Raijin Command Dock (drawn above panels so it's always reachable)
@@ -105,9 +107,12 @@ class ClickGuiRenderer(
                 viewportHeight = viewportHeight,
                 accentArgb = pal.accent,
                 avoidRect = tip.avoidRect,
+                bottomLimitY = frameCtx.dockRect.y - 6,
             )
         }
     }
+
+    internal fun lastHoveredPanelIdForTest(): String? = frameCtx.hoveredPanelId
 
     fun handleMouseClicked(mouseX: Double, mouseY: Double, button: Int): Boolean {
         val activeLayer = controller.activeInputLayer()

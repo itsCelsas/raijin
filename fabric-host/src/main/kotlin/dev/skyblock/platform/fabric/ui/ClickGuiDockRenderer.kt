@@ -50,14 +50,42 @@ internal object ClickGuiDockRenderer {
         return UiRect(x, y, dockW, dockH)
     }
 
-    fun render(ctx: ClickGuiFrameContext, canvas: UiCanvas) {
-        val pal = ctx.palette
+    fun measureAndSync(ctx: ClickGuiFrameContext, canvas: UiCanvas) {
         val controller = ctx.controller
         val activeFilter = controller.resolvedModFilter()
         val conflictCount = controller.keybindConflictCount()
         val compactViewport = ctx.viewportWidth < COMPACT_BREAKPOINT
 
-        val fullTabs = buildModTabs(controller, pal, activeFilter, abbreviate = compactViewport)
+        val fullTabs = buildModTabs(controller, activeFilter, abbreviate = compactViewport)
+        val actions = buildActionButtons(ctx, controller, conflictCount)
+
+        val pillH = if (compactViewport) COMPACT_PILL_H else SINGLE_ROW_H
+        val textScale = if (compactViewport) 0.70f else 0.74f
+        val actionScale = if (compactViewport) 0.68f else 0.72f
+
+        val layout = computePillsLayout(
+            viewportWidth = ctx.viewportWidth,
+            viewportHeight = ctx.viewportHeight,
+            canvas = canvas,
+            tabs = fullTabs,
+            actions = actions,
+            compactViewport = compactViewport,
+            pillH = pillH,
+            tabScale = textScale,
+            actionScale = actionScale,
+        )
+
+        ctx.dockRect = layout.bounds
+        ctx.dockPillRects = listOf(layout.switcherPill, layout.searchPill, layout.actionsPill)
+    }
+
+    fun render(ctx: ClickGuiFrameContext, canvas: UiCanvas) {
+        val controller = ctx.controller
+        val activeFilter = controller.resolvedModFilter()
+        val conflictCount = controller.keybindConflictCount()
+        val compactViewport = ctx.viewportWidth < COMPACT_BREAKPOINT
+
+        val fullTabs = buildModTabs(controller, activeFilter, abbreviate = compactViewport)
         val actions = buildActionButtons(ctx, controller, conflictCount)
 
         val pillH = if (compactViewport) COMPACT_PILL_H else SINGLE_ROW_H
@@ -77,7 +105,7 @@ internal object ClickGuiDockRenderer {
         )
 
         val usedTabs = if (!layout.compact && layout.abbreviated) {
-            buildModTabs(controller, pal, activeFilter, abbreviate = true)
+            buildModTabs(controller, activeFilter, abbreviate = true)
         } else {
             fullTabs
         }
@@ -103,7 +131,6 @@ internal object ClickGuiDockRenderer {
 
     private fun buildModTabs(
         controller: ClickGuiController,
-        pal: RaijinPalette,
         activeFilter: String,
         abbreviate: Boolean,
     ): List<ModTab> {
@@ -157,8 +184,13 @@ internal object ClickGuiDockRenderer {
         return inner + 8
     }
 
+    private fun measureActionBtnWidth(canvas: UiCanvas, btn: ActionBtn, scale: Float): Int {
+        val dotExtra = if (btn.dot) 8 else 0
+        return (canvas.measureFontText(btn.label, scale, UiFontFamily.MEDIUM) + 14 + dotExtra).coerceAtLeast(34)
+    }
+
     private fun measureActionsWidth(canvas: UiCanvas, actions: List<ActionBtn>, scale: Float): Int {
-        val inner = actions.sumOf { (canvas.measureFontText(it.label, scale, UiFontFamily.MEDIUM) + 14).coerceAtLeast(34) } +
+        val inner = actions.sumOf { measureActionBtnWidth(canvas, it, scale) } +
             (actions.size - 1) * 2
         return inner + 8
     }
@@ -242,17 +274,6 @@ internal object ClickGuiDockRenderer {
         borderArgb: Int,
     ) {
         val radius = rect.h / 2f
-        UiDrawPrimitives.drawSoftShadow(
-            canvas,
-            rect.x.toFloat(),
-            rect.y.toFloat(),
-            rect.w.toFloat(),
-            rect.h.toFloat(),
-            radius,
-            offsetY = 3f,
-            spread = 6f,
-            maxAlpha = 0x52,
-        )
         UiDrawPrimitives.fillRoundedRect(
             canvas,
             rect.x.toFloat(),
@@ -294,9 +315,17 @@ internal object ClickGuiDockRenderer {
         val limitX = pill.right - 4
 
         val searching = controller.searchQuery.isNotBlank()
-        for (tab in tabs) {
+        val availInnerW = (pill.w - 8).coerceAtLeast(24)
+        val rawWidths = tabs.map { measureTabWidth(canvas, it, scale) }
+        val totalRawW = rawWidths.sum() + (tabs.size - 1).coerceAtLeast(0) * 2
+        val maxPerTab = if (totalRawW > availInnerW && tabs.isNotEmpty()) {
+            ((availInnerW - (tabs.size - 1) * 2) / tabs.size).coerceAtLeast(24)
+        } else {
+            Int.MAX_VALUE
+        }
+        for ((idx, tab) in tabs.withIndex()) {
             val active = !searching && tab.id == activeFilter
-            val pw = measureTabWidth(canvas, tab, scale)
+            val pw = min(rawWidths[idx], maxPerTab)
             if (x + pw > limitX + 1) break
             val tr = UiRect(x, itemY, pw, itemH)
             val hov = ctx.hoveredInLayer(tr, UiClickLayer.PANELS)
@@ -329,8 +358,10 @@ internal object ClickGuiDockRenderer {
                 else -> pal.textMuted
             }
             val family = if (active) UiFontFamily.SEMIBOLD else UiFontFamily.REGULAR
+            val maxLblW = (tr.right - textX.toInt() - 4).coerceAtLeast(10)
+            val clippedLabel = UiTextUtils.truncate(tab.label, maxLblW) { canvas.measureFontText(it, scale, family) }
             canvas.drawFontText(
-                tab.label,
+                clippedLabel,
                 textX,
                 tr.y + (tr.h - canvas.lineHeight(scale)) / 2f,
                 textCol,
@@ -392,8 +423,11 @@ internal object ClickGuiDockRenderer {
         )
 
         if (controller.searchQuery.isNotEmpty()) {
-            val clr = UiRect(pill.right - 17, pill.y + (pill.h - 12) / 2, 12, 12)
+            val clr = UiRect(pill.right - 20, pill.y + 3, 16, (pill.h - 6).coerceAtLeast(12))
             val clrHov = ctx.hoveredInLayer(clr, UiClickLayer.PANELS)
+            if (clrHov) {
+                UiDrawPrimitives.fillRoundedRect(canvas, clr.x.toFloat(), clr.y.toFloat(), clr.w.toFloat(), clr.h.toFloat(), clr.h / 2f, 0x1AFFFFFF)
+            }
             UiDrawPrimitives.drawCloseIcon(canvas, clr.centerX.toFloat(), clr.centerY.toFloat(), 2.5f, if (clrHov) pal.textPrimary else pal.textMuted)
             ctx.addClick(clr, UiClickLayer.PANELS, onLeft = {
                 controller.searchQuery = ""
@@ -419,7 +453,7 @@ internal object ClickGuiDockRenderer {
         var x = pill.x + 4
 
         for (btn in actions) {
-            val bw = (canvas.measureFontText(btn.label, scale, UiFontFamily.MEDIUM) + 14).coerceAtLeast(34)
+            val bw = measureActionBtnWidth(canvas, btn, scale)
             val r = UiRect(x, itemY, bw, itemH)
             if (btn.label == "HUD") ctx.hudBtnRect = r
             val hov = ctx.hoveredInLayer(r, UiClickLayer.PANELS)
@@ -432,9 +466,11 @@ internal object ClickGuiDockRenderer {
             }
 
             val tw = canvas.measureFontText(btn.label, scale, UiFontFamily.MEDIUM)
+            val dotGroupW = if (btn.dot) 8 else 0
+            val textX = r.x + (r.w - (tw + dotGroupW)) / 2f
             canvas.drawFontText(
                 btn.label,
-                r.x + (r.w - tw) / 2f,
+                textX,
                 r.y + (r.h - canvas.lineHeight(scale)) / 2f,
                 if (btn.active || hov) pal.textPrimary else pal.textSecondary,
                 scale,
@@ -443,7 +479,7 @@ internal object ClickGuiDockRenderer {
             )
 
             if (btn.dot) {
-                UiDrawPrimitives.fillCircle(canvas, (r.right - 5).toFloat(), (r.y + 5).toFloat(), 2f, 0xFFE06C75.toInt())
+                UiDrawPrimitives.fillCircle(canvas, textX + tw + 4.5f, r.centerY.toFloat(), 2.1f, 0xFFE06C75.toInt())
             }
 
             ctx.addClick(r, UiClickLayer.PANELS, onLeft = btn.onClick)

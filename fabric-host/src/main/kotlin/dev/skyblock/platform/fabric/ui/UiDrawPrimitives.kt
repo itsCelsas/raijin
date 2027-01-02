@@ -864,6 +864,7 @@ object UiDrawPrimitives {
         viewportHeight: Int,
         accentArgb: Int,
         avoidRect: UiRect? = null,
+        bottomLimitY: Int = viewportHeight - 8,
     ) {
         val titleScale = 0.92f
         val bodyScale = 0.82f
@@ -893,6 +894,8 @@ object UiDrawPrimitives {
         if (!hint.isNullOrEmpty()) totalH += 6 + lineHBody
 
         val boxW = (contentW + padX * 2 + 4).coerceIn(112, maxContentW + padX * 2 + 4)
+        val effBottom = min(viewportHeight - 8, bottomLimitY).coerceAtLeast(totalH + 8)
+        val maxTy = (effBottom - totalH).coerceAtLeast(8)
         var tx: Int
         var ty: Int
         if (avoidRect != null) {
@@ -903,13 +906,13 @@ object UiDrawPrimitives {
             when {
                 rightCandidate + boxW <= viewportWidth - 8 -> {
                     tx = rightCandidate
-                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                    ty = (mouseY - 6).coerceIn(8, maxTy)
                 }
                 leftCandidate >= 8 -> {
                     tx = leftCandidate
-                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                    ty = (mouseY - 6).coerceIn(8, maxTy)
                 }
-                belowCandidate + totalH <= viewportHeight - 8 -> {
+                belowCandidate + totalH <= effBottom -> {
                     tx = mouseX.coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
                     ty = belowCandidate
                 }
@@ -919,36 +922,35 @@ object UiDrawPrimitives {
                 }
                 else -> {
                     tx = (mouseX + 14).coerceIn(8, (viewportWidth - boxW - 8).coerceAtLeast(8))
-                    ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+                    ty = (mouseY - 6).coerceIn(8, maxTy)
                 }
             }
         } else {
             tx = mouseX + 14
             if (tx + boxW > viewportWidth - 8) tx = (mouseX - boxW - 12).coerceAtLeast(8)
-            ty = (mouseY - 6).coerceIn(8, (viewportHeight - totalH - 8).coerceAtLeast(8))
+            ty = (mouseY - 6).coerceIn(8, maxTy)
         }
 
-        drawSoftShadow(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, offsetY = 3f, spread = 6f, maxAlpha = 0x60)
-        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xF5121215.toInt())
-        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xFF2B2B32.toInt(), 1f)
+        fillRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xF5141418.toInt())
+        strokeRoundedRect(canvas, tx.toFloat(), ty.toFloat(), boxW.toFloat(), totalH.toFloat(), 4f, 0xFF343440.toInt(), 1f)
 
         var cy = ty + padY
         drawTextTruncated(canvas, title, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFFECECEF.toInt(), titleScale, shadow = false, bold = true)
         cy += lineHTitle
         if (!subtitle.isNullOrEmpty()) {
-            drawTextTruncated(canvas, subtitle, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF888894.toInt(), bodyScale)
+            drawTextTruncated(canvas, subtitle, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF9696A4.toInt(), bodyScale)
             cy += lineHBody
         }
         if (wrappedBody.isNotEmpty()) {
             cy += 2
             for (line in wrappedBody) {
-                canvas.drawText(line, (tx + padX).toFloat(), cy.toFloat(), 0xFFB8B8C2.toInt(), bodyScale)
+                canvas.drawText(line, (tx + padX).toFloat(), cy.toFloat(), 0xFFC2C2CE.toInt(), bodyScale)
                 cy += lineHBody
             }
         }
         if (!hint.isNullOrEmpty()) {
             cy += 3
-            drawTextTruncated(canvas, hint, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF6E6E7A.toInt(), bodyScale)
+            drawTextTruncated(canvas, hint, (tx + padX).toFloat(), cy.toFloat(), boxW - padX * 2, 0xFF8C8C9A.toInt(), bodyScale)
         }
     }
 
